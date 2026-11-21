@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as invoiceService from '../services/invoiceService';
+import * as accountingPosting from '../services/accountingPostingService';
 import { createInvoiceSchema, updateInvoiceSchema, listInvoicesSchema, recordPaymentSchema } from '../validators/invoices';
 import { sendSuccess, sendPaginated } from '../utils/response';
 
@@ -21,6 +22,7 @@ export async function list(req: Request, res: Response, next: NextFunction) {
     const query = listInvoicesSchema.parse(req.query);
     const result = await invoiceService.listInvoices(req.user!.tenantId, {
       status: query.status, customer_name: query.customer_name,
+      trip_id: query.trip_id,
       startDate: query.start_date, endDate: query.end_date,
       page: query.page, pageSize: query.pageSize,
     });
@@ -46,6 +48,7 @@ export async function update(req: Request, res: Response, next: NextFunction) {
 export async function issue(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await invoiceService.issueInvoice(req.user!.tenantId, req.params.id);
+    await accountingPosting.postInvoiceIssued(req.user!.tenantId, req.params.id, req.user!.id);
     sendSuccess(res, result, 'Invoice issued');
   } catch (err) { next(err); }
 }
@@ -61,6 +64,7 @@ export async function pay(req: Request, res: Response, next: NextFunction) {
 export async function cancel(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await invoiceService.cancelInvoice(req.user!.tenantId, req.params.id);
+    await accountingPosting.reverseInvoiceJournal(req.user!.tenantId, req.params.id, 'Invoice cancelled', req.user!.id);
     sendSuccess(res, result, 'Invoice cancelled');
   } catch (err) { next(err); }
 }
@@ -68,6 +72,7 @@ export async function cancel(req: Request, res: Response, next: NextFunction) {
 export async function refund(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await invoiceService.refundInvoice(req.user!.tenantId, req.params.id);
+    await accountingPosting.reverseInvoiceJournal(req.user!.tenantId, req.params.id, 'Invoice refunded', req.user!.id);
     sendSuccess(res, result, 'Invoice refunded');
   } catch (err) { next(err); }
 }

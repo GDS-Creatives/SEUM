@@ -32,6 +32,8 @@
 .statusLabel { text-transform: capitalize; font-size: 11px; vertical-align: middle; }
 .arrow { color: var(--color-text-tertiary); font-size: 14px; }
 .muted { color: var(--color-text-tertiary); }
+.serialCell { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700; color: var(--color-primary); white-space: nowrap; }
+.busChip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; background: #e0e7ff; color: #3730a3; white-space: nowrap; }
 .driverCell { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .confirmBadge { padding: 1px 7px; border-radius: 9999px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
 .confirmBadge[data-status="accepted"] { background: #d1fae5; color: #065f46; }

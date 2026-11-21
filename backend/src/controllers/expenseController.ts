@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as expenseService from '../services/expenseService';
+import * as accountingPosting from '../services/accountingPostingService';
 import { createExpenseSchema, listExpensesSchema } from '../validators/expenses';
 import { sendSuccess, sendPaginated } from '../utils/response';
 
@@ -16,7 +17,7 @@ export async function list(req: Request, res: Response, next: NextFunction) {
     const query = listExpensesSchema.parse(req.query);
     const result = await expenseService.listExpenses(req.user!.tenantId, {
       expense_category: query.expense_category, status: query.status,
-      bus_id: query.bus_id, driver_id: query.driver_id,
+      bus_id: query.bus_id, driver_id: query.driver_id, trip_id: query.trip_id,
       startDate: query.start_date, endDate: query.end_date,
       page: query.page, pageSize: query.pageSize,
     });
@@ -34,6 +35,7 @@ export async function detail(req: Request, res: Response, next: NextFunction) {
 export async function approve(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await expenseService.approveExpense(req.user!.tenantId, req.params.id, req.user!.id);
+    await accountingPosting.postExpenseApproved(req.user!.tenantId, req.params.id, req.user!.id);
     sendSuccess(res, result, 'Expense approved');
   } catch (err) { next(err); }
 }
@@ -41,7 +43,19 @@ export async function approve(req: Request, res: Response, next: NextFunction) {
 export async function reimburse(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await expenseService.reimburseExpense(req.user!.tenantId, req.params.id);
+    await accountingPosting.postExpenseReimbursed(req.user!.tenantId, req.params.id, req.user!.id);
     sendSuccess(res, result, 'Expense reimbursed');
+  } catch (err) { next(err); }
+}
+
+export async function reverse(req: Request, res: Response, next: NextFunction) {
+  try {
+    const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim()
+      : 'Expense reversed';
+    const result = await expenseService.reverseExpense(req.user!.tenantId, req.params.id);
+    await accountingPosting.reverseExpenseJournal(req.user!.tenantId, req.params.id, reason, req.user!.id);
+    sendSuccess(res, result, 'Expense reversed');
   } catch (err) { next(err); }
 }
 

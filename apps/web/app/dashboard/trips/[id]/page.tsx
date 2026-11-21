@@ -29,20 +29,47 @@ export default function TripDetailPage() {
   const [cancelReason, setCancelReason] = useState("");
   const [showDriverAssign, setShowDriverAssign] = useState(false);
   const [showManifest, setShowManifest] = useState(false);
+  const [financials, setFinancials] = useState<any>(null);
+  const [finLoading, setFinLoading] = useState(false);
+  const [error, setError] = useState("");
 
   async function fetchTrip() {
     setLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
-      const res = await fetch(`${API}/operations/trips/${id}`, {
+      let res = await fetch(`${API}/operations/trips/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      let json = await res.json();
+      // If the id passed is actually a leg id (not a trip id), resolve it via the leg endpoint
+      if (!json.success || !json.data) {
+        const legRes = await fetch(`${API}/operations/trip-legs/${id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const legJson = await legRes.json();
+        if (legJson.success && legJson.data?.tripId) {
+          router.replace(`/dashboard/trips/${legJson.data.tripId}`);
+          return;
+        }
+      }
+      if (json.success) { setTrip(json.data.trip || json.data); setPassengers(json.data.passengers || []); }
+      else { setError(json.error?.message || t("trips.detail.notFound")); }
+    } catch (err) { setError(t("trips.detail.notFound")); } finally { setLoading(false); }
+  }
+
+  useEffect(() => { fetchTrip(); fetchFinancials(); }, [id]);
+
+  async function fetchFinancials() {
+    setFinLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/accounting/trip-profitability/${id}/financials`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
-      if (json.success) { setTrip(json.data.trip || json.data); setPassengers(json.data.passengers || []); }
-    } catch {} finally { setLoading(false); }
+      if (json.success) setFinancials(json.data);
+    } catch {} finally { setFinLoading(false); }
   }
-
-  useEffect(() => { fetchTrip(); }, [id]);
 
   async function performAction(action: string, body: any) {
     setActionLoading(action);
@@ -89,7 +116,7 @@ export default function TripDetailPage() {
   }
 
   if (loading) return <div className={styles.page}><p>{t("trips.detail.loading")}</p></div>;
-  if (!trip) return <div className={styles.page}><p>{t("trips.detail.notFound")}</p></div>;
+  if (!trip) return <div className={styles.page}><p>{error || t("trips.detail.notFound")}</p></div>;
 
   const isScheduled = trip.status === "scheduled";
   const isEnRoute = trip.status === "en_route";
@@ -367,6 +394,96 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               rejectionReason={trip.rejectionReason}
             />
           </div>
+
+          {financials && (
+            <div className={styles.card}>
+              <h3 className={styles.cardTitle}>
+                <FileText size={14} /> {t("trips.detail.financeTitle")}
+              </h3>
+              <div className={styles.financeSummary}>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.postedRevenue")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.postedRevenue, lang)}</div>
+                </div>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.postedExpenses")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.postedExpenses, lang)}</div>
+                </div>
+                <div className={`${styles.finStat} ${styles.finProfit}`}>
+                  <div className={styles.finLabel}>{t("trips.detail.tripProfit")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.profit, lang)}</div>
+                </div>
+              </div>
+
+              <div className={styles.financeSection}>
+                <h4 className={styles.financeSectionTitle}>{t("trips.detail.invoices")}</h4>
+                {financials.invoices.length === 0 ? (
+                  <p className={styles.emptyText}>{t("trips.detail.noInvoices")}</p>
+                ) : (
+                  <table className={styles.finTable}>
+                    <thead>
+                      <tr>
+                        <th>{t("trips.detail.colInvoice")}</th>
+                        <th>{t("trips.detail.colStatus")}</th>
+                        <th>{t("trips.detail.colRevenueExVat")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {financials.invoices.map((inv: any) => {
+                        const invBadge = styles.finBadge + " " + styles["finStatus_" + inv.status];
+                        return (
+                          <tr key={inv.id}>
+                            <td>{inv.invoiceNumber}</td>
+                            <td>
+                              <span className={invBadge}>
+                                {inv.posted ? t("trips.detail.posted") : inv.status}
+                              </span>
+                            </td>
+                            <td className={styles.mono}>{formatCurrency(inv.revenueExVat, lang)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              <div className={styles.financeSection}>
+                <h4 className={styles.financeSectionTitle}>{t("trips.detail.expenses")}</h4>
+                {financials.expenses.length === 0 ? (
+                  <p className={styles.emptyText}>{t("trips.detail.noExpenses")}</p>
+                ) : (
+                  <table className={styles.finTable}>
+                    <thead>
+                      <tr>
+                        <th>{t("trips.detail.colDate")}</th>
+                        <th>{t("trips.detail.colCategory")}</th>
+                        <th>{t("trips.detail.colAmount")}</th>
+                        <th>{t("trips.detail.colStatus")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {financials.expenses.map((exp: any) => {
+                        const expBadge = styles.finBadge + " " + styles["finStatus_" + exp.status];
+                        return (
+                          <tr key={exp.id}>
+                            <td>{exp.date}</td>
+                            <td className={styles.muted}>{exp.expenseCategory}</td>
+                            <td className={styles.mono}>{formatCurrency(exp.amount, lang)}</td>
+                            <td>
+                              <span className={expBadge}>
+                                {exp.posted ? t("trips.detail.posted") : exp.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
 
           <div className={styles.card}>
             <h3 className={styles.cardTitle}>{t("trips.detail.passengers")} ({passengers.length})</h3>

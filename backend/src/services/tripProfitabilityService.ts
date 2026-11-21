@@ -1,30 +1,56 @@
 import { query, queryOne } from '../db';
+import { NotFoundError } from '../utils/errors';
+
+const POSTED_INVOICE_STATUSES = ['issued', 'paid', 'overdue'];
+const POSTED_EXPENSE_STATUSES = ['approved', 'reimbursed'];
 
 interface TripProfitRow {
   id: string; tenant_id: string; route_id: string; bus_id: string;
   route_name: string; plate_number: string; driver_name: string;
   trip_type: string; scheduled_date: string; status: string;
+  trip_number?: string | null; trip_title?: string | null;
   estimated_revenue: string;
   fuel_cost: string; maintenance_cost: string; toll_cost: string;
-  total_expenses: string;
+  total_expenses?: string; posted_revenue?: string; posted_expenses?: string;
+  invoice_count?: number; expense_count?: number;
+}
+
+function money(value: unknown): number {
+  const n = parseFloat(String(value ?? '0'));
+  return Number.isFinite(n) ? n : 0;
 }
 
 function mapProfit(r: TripProfitRow) {
-  const revenue = parseFloat(r.estimated_revenue || '0');
-  const expenses = parseFloat(r.total_expenses || '0');
-  const profit = revenue - expenses;
-  const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
+  const estimatedRevenue = money(r.estimated_revenue);
+  const postedRevenue = money(r.posted_revenue ?? r.estimated_revenue);
+  const postedExpenses = money(r.posted_expenses ?? r.total_expenses);
+  const profit = postedRevenue - postedExpenses;
+  const margin = postedRevenue > 0 ? (profit / postedRevenue) * 100 : 0;
   return {
     id: r.id, tenantId: r.tenant_id, routeId: r.route_id, busId: r.bus_id,
+    tripNumber: r.trip_number || null, tripTitle: r.trip_title || null,
     routeName: r.route_name, plateNumber: r.plate_number, driverName: r.driver_name,
     tripType: r.trip_type, scheduledDate: r.scheduled_date, status: r.status,
-    estimatedRevenue: revenue, fuelCost: parseFloat(r.fuel_cost || '0'),
-    maintenanceCost: parseFloat(r.maintenance_cost || '0'),
-    tollCost: parseFloat(r.toll_cost || '0'),
-    totalExpenses: expenses, profit, marginPercent: Math.round(margin * 100) / 100,
+    estimatedRevenue,
+    postedRevenue,
+    fuelCost: money(r.fuel_cost),
+    maintenanceCost: money(r.maintenance_cost),
+    tollCost: money(r.toll_cost),
+    totalExpenses: postedExpenses,
+    postedExpenses,
+    invoiceCount: Number(r.invoice_count || 0),
+    expenseCount: Number(r.expense_count || 0),
+    profit,
+    marginPercent: Math.round(margin * 100) / 100,
   };
 }
 
+/**
+ * Posted revenue excludes VAT and drafts: only issued/paid/overdue invoices
+ * count, and only the line totals (quantity × unit price) are summed.
+ * Posted expenses are approved or reimbursed documents; reversed and pending
+ * expenses are excluded.
+ */
 export async function listTripProfitability(
   tenantId: string, params: {
     status?: string; startDate?: string; endDate?: string; routeId?: string; busId?: string;
@@ -51,14 +77,18 @@ export async function listTripProfitability(
   const total = parseInt(countResult?.count || '0', 10);
 
   const rows = await query<any>(
-    `SELECT t.id, t.tenant_id, t.route_id, t.bus_id, t.scheduled_date, t.status, t.estimated_revenue,
+    `SELECT t.id, t.tenant_id, t.route_id, t.bus_id, t.scheduled_date, t.status,
+            t.trip_number, t.trip_title, t.estimated_revenue,
             r.name AS route_name,
             b.plate_number,
             u.name AS driver_name,
             COALESCE(fuel.total, 0)::text AS fuel_cost,
             COALESCE(maintenance.total, 0)::text AS maintenance_cost,
             COALESCE(tolls.total, 0)::text AS toll_cost,
-            COALESCE(fuel.total, 0) + COALESCE(maintenance.total, 0) + COALESCE(tolls.total, 0) AS total_expenses,
+            COALESCE(rev.revenue, 0)::text AS posted_revenue,
+            COALESCE(rev.invoice_count, 0)::int AS invoice_count,
+            COALESCE(exp.total, 0)::text AS posted_expenses,
+            COALESCE(exp.expense_count, 0)::int AS expense_count,
             COALESCE(pass.count, 0)::int AS passenger_count
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
@@ -66,16 +96,43 @@ export async function listTripProfitability(
      LEFT JOIN users u ON u.id = t.driver_id
      LEFT JOIN LATERAL (
        SELECT COALESCE(SUM(amount), 0) AS total FROM expenses
-       WHERE trip_id = t.id AND expense_category = 'fuel' AND deleted_at IS NULL
+       WHERE trip_id = t.id AND expense_category = 'fuel'
+         AND status IN ('approved', 'reimbursed') AND deleted_at IS NULL
      ) fuel ON true
      LEFT JOIN LATERAL (
        SELECT COALESCE(SUM(amount), 0) AS total FROM expenses
-       WHERE trip_id = t.id AND expense_category = 'maintenance' AND deleted_at IS NULL
+       WHERE trip_id = t.id AND expense_category = 'maintenance'
+         AND status IN ('approved', 'reimbursed') AND deleted_at IS NULL
      ) maintenance ON true
      LEFT JOIN LATERAL (
        SELECT COALESCE(SUM(amount), 0) AS total FROM expenses
-       WHERE trip_id = t.id AND expense_category = 'tolls' AND deleted_at IS NULL
+       WHERE trip_id = t.id AND expense_category = 'tolls'
+         AND status IN ('approved', 'reimbursed') AND deleted_at IS NULL
      ) tolls ON true
+     LEFT JOIN LATERAL (
+       SELECT COALESCE(SUM(li.total), 0) AS revenue,
+              COUNT(DISTINCT i.id)::int AS invoice_count
+       FROM invoices i
+       JOIN invoice_line_items li ON li.invoice_id = i.id
+       WHERE i.tenant_id = t.tenant_id AND i.deleted_at IS NULL
+         AND i.status IN ('issued', 'paid', 'overdue')
+         AND (
+           li.trip_id = t.id
+           OR (
+             li.trip_id IS NULL AND t.id = ANY(i.reference_trip_ids)
+             AND NOT EXISTS (
+               SELECT 1 FROM invoice_line_items z
+               WHERE z.invoice_id = i.id AND z.trip_id = t.id
+             )
+           )
+         )
+     ) rev ON true
+     LEFT JOIN LATERAL (
+       SELECT COALESCE(SUM(e.amount), 0) AS total, COUNT(*)::int AS expense_count
+       FROM expenses e
+       WHERE e.tenant_id = t.tenant_id AND e.deleted_at IS NULL
+         AND e.status IN ('approved', 'reimbursed') AND e.trip_id = t.id
+     ) exp ON true
      LEFT JOIN LATERAL (
        SELECT COUNT(*) FROM trip_passengers WHERE trip_id = t.id
      ) pass ON true
@@ -104,24 +161,42 @@ export async function getProfitAnalytics(tenantId: string, params: {
 
   const where = conditions.join(' AND ');
 
-  // KPIs
+  const revenueJoin = `
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(SUM(li.total), 0) AS revenue
+      FROM invoices i
+      JOIN invoice_line_items li ON li.invoice_id = i.id
+      WHERE i.tenant_id = t.tenant_id AND i.deleted_at IS NULL
+        AND i.status IN ('issued', 'paid', 'overdue')
+        AND (
+          li.trip_id = t.id
+          OR (
+            li.trip_id IS NULL AND t.id = ANY(i.reference_trip_ids)
+            AND NOT EXISTS (
+              SELECT 1 FROM invoice_line_items z
+              WHERE z.invoice_id = i.id AND z.trip_id = t.id
+            )
+          )
+        )
+    ) rev ON true
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(SUM(e.amount), 0) AS total
+      FROM expenses e
+      WHERE e.tenant_id = t.tenant_id AND e.deleted_at IS NULL
+        AND e.status IN ('approved', 'reimbursed') AND e.trip_id = t.id
+    ) exp ON true`;
+
   const kpiRow = await queryOne<any>(
     `SELECT COUNT(*)::int AS trip_count,
-            COALESCE(AVG(t.estimated_revenue), 0)::text AS avg_revenue,
-            COALESCE(AVG(
-              t.estimated_revenue - COALESCE(fuel.total, 0) - COALESCE(maintenance.total, 0) - COALESCE(tolls.total, 0)
-            ), 0)::text AS avg_profit
+            COALESCE(AVG(rev.revenue), 0)::text AS avg_revenue,
+            COALESCE(AVG(rev.revenue - COALESCE(exp.total, 0)), 0)::text AS avg_profit
      FROM trips t
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'fuel' AND deleted_at IS NULL) fuel ON true
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'maintenance' AND deleted_at IS NULL) maintenance ON true
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'tolls' AND deleted_at IS NULL) tolls ON true
+     ${revenueJoin}
      WHERE ${where}`,
     values,
   );
 
-  // Group breakdown
   const groupField = params.groupBy === 'bus' ? 'b.plate_number' : 'r.name';
-  const groupLabel = params.groupBy === 'bus' ? 'plate_number' : 'route_name';
   const groupJoin = params.groupBy === 'bus'
     ? 'LEFT JOIN buses b ON b.id = t.bus_id'
     : 'LEFT JOIN routes r ON r.id = t.route_id';
@@ -129,13 +204,11 @@ export async function getProfitAnalytics(tenantId: string, params: {
   const groupRows = await query<any>(
     `SELECT ${groupField} AS label,
             COUNT(*)::int AS trip_count,
-            COALESCE(SUM(t.estimated_revenue), 0)::text AS total_revenue,
-            COALESCE(SUM(t.estimated_revenue - COALESCE(fuel.total, 0) - COALESCE(maintenance.total, 0) - COALESCE(tolls.total, 0)), 0)::text AS total_profit
+            COALESCE(SUM(rev.revenue), 0)::text AS total_revenue,
+            COALESCE(SUM(rev.revenue - COALESCE(exp.total, 0)), 0)::text AS total_profit
      FROM trips t
      ${groupJoin}
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'fuel' AND deleted_at IS NULL) fuel ON true
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'maintenance' AND deleted_at IS NULL) maintenance ON true
-     LEFT JOIN LATERAL (SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE trip_id = t.id AND expense_category = 'tolls' AND deleted_at IS NULL) tolls ON true
+     ${revenueJoin}
      WHERE ${where}
      GROUP BY ${groupField}
      ORDER BY total_profit DESC`,
@@ -145,15 +218,15 @@ export async function getProfitAnalytics(tenantId: string, params: {
   return {
     kpis: {
       tripCount: kpiRow?.trip_count || 0,
-      avgRevenue: parseFloat(kpiRow?.avg_revenue || '0'),
-      avgProfit: parseFloat(kpiRow?.avg_profit || '0'),
-      avgMargin: parseFloat(kpiRow?.avg_revenue || '0') > 0
-        ? Math.round((parseFloat(kpiRow?.avg_profit || '0') / parseFloat(kpiRow?.avg_revenue || '1')) * 10000) / 100
+      avgRevenue: money(kpiRow?.avg_revenue),
+      avgProfit: money(kpiRow?.avg_profit),
+      avgMargin: money(kpiRow?.avg_revenue) > 0
+        ? Math.round((money(kpiRow?.avg_profit) / money(kpiRow?.avg_revenue)) * 10000) / 100
         : 0,
     },
     breakdown: groupRows.map((r: any) => {
-      const rev = parseFloat(r.total_revenue);
-      const profit = parseFloat(r.total_profit);
+      const rev = money(r.total_revenue);
+      const profit = money(r.total_profit);
       return {
         label: r.label,
         tripCount: r.trip_count,
@@ -165,6 +238,142 @@ export async function getProfitAnalytics(tenantId: string, params: {
   };
 }
 
+/**
+ * Full finance view for the Trip Details screen: the trip serial number plus
+ * every invoice and expense linked to the trip, with posted/draft flags.
+ */
+export async function getTripFinancials(tenantId: string, tripId: string) {
+  const trip = await queryOne<any>(
+    `SELECT t.id, t.trip_number, t.trip_title, t.scheduled_date, t.status, t.no_of_pax,
+            t.selling_price, r.name AS route_name, b.plate_number, u.name AS driver_name
+       FROM trips t
+       LEFT JOIN routes r ON r.id = t.route_id
+       LEFT JOIN buses b ON b.id = t.bus_id
+       LEFT JOIN users u ON u.id = t.driver_id
+      WHERE t.id = $1 AND t.tenant_id = $2 AND t.deleted_at IS NULL`,
+    [tripId, tenantId],
+  );
+  if (!trip) throw new NotFoundError('Trip not found');
+
+  const invoiceRows = await query<any>(
+    `SELECT i.id, i.invoice_number, i.customer_name, i.invoice_date, i.due_date,
+            i.status, i.subtotal, i.tax_amount, i.total, i.paid_amount,
+            COALESCE((
+              SELECT SUM(li.total) FROM invoice_line_items li
+               WHERE li.invoice_id = i.id
+                 AND (
+                   li.trip_id = $2
+                   OR (
+                     li.trip_id IS NULL
+                     AND NOT EXISTS (
+                       SELECT 1 FROM invoice_line_items z
+                        WHERE z.invoice_id = i.id AND z.trip_id = $2
+                     )
+                   )
+                 )
+            ), i.subtotal)::text AS trip_revenue
+       FROM invoices i
+      WHERE i.tenant_id = $1 AND i.deleted_at IS NULL
+        AND (
+          i.id IN (SELECT invoice_id FROM invoice_line_items WHERE trip_id = $2)
+          OR $2 = ANY(i.reference_trip_ids)
+        )
+      ORDER BY i.invoice_date DESC, i.created_at DESC`,
+    [tenantId, tripId],
+  );
+
+  const expenseRows = await query<any>(
+    `SELECT e.*, b.plate_number AS bus_plate, duser.name AS driver_name
+       FROM expenses e
+       LEFT JOIN buses b ON b.id = e.bus_id
+       LEFT JOIN drivers d ON d.id = e.driver_id
+       LEFT JOIN users duser ON duser.id = d.user_id
+      WHERE e.tenant_id = $1 AND e.trip_id = $2 AND e.deleted_at IS NULL
+      ORDER BY e.date DESC, e.created_at DESC`,
+    [tenantId, tripId],
+  );
+
+  const invoices = invoiceRows.map((r: any) => {
+    const posted = POSTED_INVOICE_STATUSES.includes(r.status);
+    return {
+      id: r.id,
+      invoiceNumber: r.invoice_number,
+      customerName: r.customer_name,
+      invoiceDate: r.invoice_date,
+      dueDate: r.due_date,
+      status: r.status,
+      posted,
+      subtotal: money(r.subtotal),
+      taxAmount: money(r.tax_amount),
+      total: money(r.total),
+      paidAmount: money(r.paid_amount),
+      revenueExVat: money(r.trip_revenue),
+      tripSerialNumber: trip.trip_number,
+    };
+  });
+
+  const expenses = expenseRows.map((r: any) => {
+    const posted = POSTED_EXPENSE_STATUSES.includes(r.status);
+    return {
+      id: r.id,
+      expenseCategory: r.expense_category,
+      amount: money(r.amount),
+      description: r.description,
+      date: r.date,
+      status: r.status,
+      posted,
+      busId: r.bus_id,
+      busPlate: r.bus_plate,
+      driverId: r.driver_id,
+      driverName: r.driver_name,
+      receiptUrl: r.receipt_url,
+      tripSerialNumber: trip.trip_number,
+    };
+  });
+
+  const postedRevenue = invoices.filter((i) => i.posted).reduce((s, i) => s + i.revenueExVat, 0);
+  const draftRevenue = invoices.filter((i) => i.status === 'draft').reduce((s, i) => s + i.revenueExVat, 0);
+  const postedExpenses = expenses.filter((e) => e.posted).reduce((s, e) => s + e.amount, 0);
+  const pendingExpenses = expenses.filter((e) => e.status === 'pending').reduce((s, e) => s + e.amount, 0);
+  const vatTotal = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
+  const profit = postedRevenue - postedExpenses;
+
+  return {
+    trip: {
+      id: trip.id,
+      tripNumber: trip.trip_number,
+      tripTitle: trip.trip_title,
+      scheduledDate: trip.scheduled_date,
+      status: trip.status,
+      noOfPax: trip.no_of_pax,
+      sellingPrice: trip.selling_price !== null ? money(trip.selling_price) : null,
+      routeName: trip.route_name,
+      busPlate: trip.plate_number,
+      driverName: trip.driver_name,
+    },
+    summary: {
+      postedRevenue: Math.round(postedRevenue * 100) / 100,
+      postedExpenses: Math.round(postedExpenses * 100) / 100,
+      profit: Math.round(profit * 100) / 100,
+      marginPercent: postedRevenue > 0 ? Math.round((profit / postedRevenue) * 10000) / 100 : 0,
+      vatTotal: Math.round(vatTotal * 100) / 100,
+      draftRevenue: Math.round(draftRevenue * 100) / 100,
+      pendingExpenses: Math.round(pendingExpenses * 100) / 100,
+      postedInvoiceCount: invoices.filter((i) => i.posted).length,
+      draftInvoiceCount: invoices.filter((i) => i.status === 'draft').length,
+      postedExpenseCount: expenses.filter((e) => e.posted).length,
+      pendingExpenseCount: expenses.filter((e) => e.status === 'pending').length,
+    },
+    invoices,
+    expenses,
+  };
+}
+
+/**
+ * Legacy trip-completion journal. Kept for backwards compatibility; trip
+ * revenue is now posted when an invoice is issued so this is no longer called
+ * from the trip lifecycle.
+ */
 export async function createProfitJournalEntry(tenantId: string, tripId: string) {
   const trip = await queryOne<any>(
     `SELECT t.id, t.estimated_revenue, t.scheduled_date,
@@ -180,7 +389,6 @@ export async function createProfitJournalEntry(tenantId: string, tripId: string)
   const revenue = parseFloat(trip.estimated_revenue || '0');
   if (revenue <= 0) return null;
 
-  // Find revenue and expense accounts
   const revenueAccount = await queryOne<any>(
     `SELECT id FROM accounts WHERE tenant_id = $1 AND code = '4000' AND is_active = true AND deleted_at IS NULL`,
     [tenantId],

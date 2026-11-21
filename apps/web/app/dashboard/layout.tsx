@@ -25,10 +25,10 @@ import {
 import {
   canAccess,
   homeFor,
+  NAV_SECTIONS,
   readStoredUser,
   roleLabel,
   storedCapabilities,
-  visibleSections,
 } from "@/lib/access";
 import {
   useLanguage,
@@ -156,7 +156,22 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   const capabilities = useMemo(() => getCapabilitiesFromUser(), []);
-  const sections = useMemo(() => visibleSections(capabilities), [capabilities]);
+  // Render every non-placeholder nav section on the initial (server) render so the
+  // sidebar HTML matches between server and client. Capabilities come from
+  // localStorage (client-only), so filtering by them here causes a hydration
+  // mismatch on every refresh. The route guard below still protects page access.
+  const allSections = useMemo(() => {
+    const seen = new Set<string>();
+    return NAV_SECTIONS.map((section) => ({
+      ...section,
+      items: section.items.filter((item) => {
+        if (item.ready === false) return false;
+        if (seen.has(item.href)) return false;
+        seen.add(item.href);
+        return true;
+      }),
+    }));
+  }, []);
   const user = useMemo(() => getUserFromStorage(), []);
   const { lang, toggleLang, t } = useLanguage();
   const roleLabel = useMemo(() => getRoleLabelFromUser(lang), [lang]);
@@ -233,7 +248,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         {/* Navigation */}
         <nav className={styles.sidebarNav}>
-          {sections.map((section) => (
+          {allSections.map((section) => (
             <div key={section.key} className={styles.navSection}>
               <span className={styles.navSectionLabel}>{navSectionLabel(section.key, section.label, lang)}</span>
               {section.items.map((item) => {

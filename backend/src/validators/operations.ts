@@ -32,6 +32,8 @@ export const routeQuerySchema = z.object({
 
 // ─── Trips ───
 export const TRIP_TYPES = ['single', 'round'] as const;
+export const TRIP_LEG_STATUSES = ['scheduled', 'en_route', 'completed', 'cancelled'] as const;
+export const TRIP_LEG_ROUTE_TYPES = ['arrival', 'departure', 'intercity', 'intracity', 'transfer', 'ziyarah'] as const;
 export const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const TIME_REGEX = /^\d{2}:\d{2}(:\d{2})?$/;
 
@@ -42,8 +44,16 @@ export const tripLegSchema = z.object({
   departureTime: z.string().regex(TIME_REGEX, 'Invalid departure time').optional(),
   arrivalTime: z.string().regex(TIME_REGEX, 'Invalid arrival time').optional(),
   overnightFlag: z.boolean().optional(),
-  routeType: z.enum(['arrival', 'departure', 'intercity', 'intracity']).optional(),
+  routeType: z.enum(TRIP_LEG_ROUTE_TYPES).optional(),
   notes: z.string().max(500).optional(),
+  // Leg-level dispatch metadata (optional so older clients keep working)
+  status: z.enum(TRIP_LEG_STATUSES).optional(),
+  requiredVehicleCount: z.number().int().min(0).max(100).nullable().optional(),
+  vehicleType: z.string().max(100).nullable().optional(),
+  source: z.enum(['auto', 'manual']).optional(),
+  srcId: z.string().max(255).optional(),
+  autoKey: z.string().max(255).optional(),
+  autoSig: z.string().max(255).optional(),
 });
 
 export const flightSchema = z.object({
@@ -139,6 +149,51 @@ export const tripQuerySchema = z.object({
   search: z.string().optional(),
 });
 
+// ─── Leg-level dispatch ───
+export const updateTripLegSchema = z.object({
+  origin: z.string().min(1).max(255).optional(),
+  destination: z.string().min(1).max(255).optional(),
+  legDate: z.string().regex(DATE_REGEX, 'Leg date must be YYYY-MM-DD').optional(),
+  departureTime: z.string().regex(TIME_REGEX, 'Invalid departure time').nullable().optional(),
+  arrivalTime: z.string().regex(TIME_REGEX, 'Invalid arrival time').nullable().optional(),
+  overnightFlag: z.boolean().optional(),
+  routeType: z.enum(TRIP_LEG_ROUTE_TYPES).nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+  requiredVehicleCount: z.number().int().min(0).max(100).nullable().optional(),
+  vehicleType: z.string().max(100).nullable().optional(),
+});
+
+export const tripLegQuerySchema = z.object({
+  date: z.string().regex(DATE_REGEX).optional(),
+  startDate: z.string().regex(DATE_REGEX).optional(),
+  endDate: z.string().regex(DATE_REGEX).optional(),
+  status: z.enum(TRIP_LEG_STATUSES).optional(),
+  tripId: z.string().uuid().optional(),
+  search: z.string().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().positive().max(200).default(100),
+});
+
+export const updateLegStatusSchema = z.object({
+  status: z.enum(TRIP_LEG_STATUSES),
+});
+
+export const legAssignmentSchema = z.object({
+  busId: z.string().uuid('Bus is required'),
+  driverId: z.string().uuid().nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+});
+
+export const updateLegAssignmentSchema = legAssignmentSchema.partial();
+
+export const driverAvailabilityQuerySchema = z.object({
+  date: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),
+  startTime: z.string().regex(TIME_REGEX).optional(),
+  endTime: z.string().regex(TIME_REGEX).optional(),
+  legId: z.string().uuid().optional(),
+  search: z.string().optional(),
+});
+
 export const addPassengerSchema = z.object({
   passengerName: z.string().min(1, 'Passenger name is required').max(255),
   passengerIdNumber: z.string().max(100).optional(),
@@ -156,6 +211,12 @@ export type UpdateTripInput = z.infer<typeof updateTripSchema>;
 export type DelayTripInput = z.infer<typeof delayTripSchema>;
 export type CancelTripInput = z.infer<typeof cancelTripSchema>;
 export type TripQuery = z.infer<typeof tripQuerySchema>;
+export type UpdateTripLegInput = z.infer<typeof updateTripLegSchema>;
+export type TripLegQuery = z.infer<typeof tripLegQuerySchema>;
+export type UpdateLegStatusInput = z.infer<typeof updateLegStatusSchema>;
+export type LegAssignmentInput = z.infer<typeof legAssignmentSchema>;
+export type UpdateLegAssignmentInput = z.infer<typeof updateLegAssignmentSchema>;
+export type DriverAvailabilityQuery = z.infer<typeof driverAvailabilityQuerySchema>;
 export type AddPassengerInput = z.infer<typeof addPassengerSchema>;
 
 // ─── Driver Assignment ───
@@ -188,7 +249,7 @@ export const patternLegSchema = z.object({
   departureTime: z.string().regex(TIME_REGEX, 'Invalid departure time').optional(),
   arrivalTime: z.string().regex(TIME_REGEX, 'Invalid arrival time').optional(),
   overnightFlag: z.boolean().optional(),
-  routeType: z.enum(['arrival', 'departure', 'intercity', 'intracity']).optional(),
+  routeType: z.enum(TRIP_LEG_ROUTE_TYPES).optional(),
   notes: z.string().max(500).optional(),
 });
 

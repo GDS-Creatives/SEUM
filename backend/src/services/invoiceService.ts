@@ -119,7 +119,7 @@ export async function createInvoice(
 
 export async function listInvoices(
   tenantId: string,
-  params: { status?: string; customer_name?: string; startDate?: string; endDate?: string; page: number; pageSize: number },
+  params: { status?: string; customer_name?: string; trip_id?: string; startDate?: string; endDate?: string; page: number; pageSize: number },
 ) {
   const conditions: string[] = ['i.deleted_at IS NULL'];
   const values: any[] = [];
@@ -128,6 +128,12 @@ export async function listInvoices(
   conditions.push(`i.tenant_id = $${idx}`); values.push(tenantId); idx++;
   if (params.status) { conditions.push(`i.status = $${idx}`); values.push(params.status); idx++; }
   if (params.customer_name) { conditions.push(`i.customer_name ILIKE $${idx}`); values.push(`%${params.customer_name}%`); idx++; }
+  if (params.trip_id) {
+    conditions.push(`($${idx} = ANY(i.reference_trip_ids) OR EXISTS (
+      SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = i.id AND li.trip_id = $${idx}
+    ))`);
+    values.push(params.trip_id); idx++;
+  }
   if (params.startDate) { conditions.push(`i.invoice_date >= $${idx}`); values.push(params.startDate); idx++; }
   if (params.endDate) { conditions.push(`i.invoice_date <= $${idx}`); values.push(params.endDate); idx++; }
 

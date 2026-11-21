@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Filter, MapPin, Clock, CalendarDays } from "lucide-react";
+import { Plus, Search, Filter, MapPin, Clock, CalendarDays, Bus, UserRound } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
 import styles from "./page.module.css";
 
@@ -17,34 +17,58 @@ const STATUS_COLORS: Record<string, string> = {
 export default function TripsPage() {
   const router = useRouter();
   const { lang, t } = useLanguage();
+  const [legs, setLegs] = useState<any[]>([]);
   const [trips, setTrips] = useState<any[]>([]);
+  const [showLegs, setShowLegs] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [filterStatus, setFilterStatus] = useState("");
-  const [filterType, setFilterType] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 20;
 
-  async function fetchTrips() {
+  async function fetchData() {
     setLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-      if (filterStatus) params.set("status", filterStatus);
-      if (filterType) params.set("tripType", filterType);
       if (search) params.set("search", search);
-      const res = await fetch(`${API}/operations/trips?${params}`, {
+      if (statusFilter) params.set("status", statusFilter);
+
+      // Prefer per-leg rows from the dispatch API.
+      const legRes = await fetch(`${API}/operations/dispatch?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const json = await res.json();
-      if (json.success) { setTrips(json.data); setTotal(json.meta.total); }
+      const legJson = await legRes.json();
+
+      if (legJson.success && Array.isArray(legJson.data) && legJson.data.length > 0) {
+        setLegs(legJson.data);
+        setTrips([]);
+        setTotal(legJson.meta.total);
+        setShowLegs(true);
+        return;
+      }
+
+      // Fall back to trip-level rows when no legs exist yet.
+      const tripParams = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (search) tripParams.set("search", search);
+      if (statusFilter) tripParams.set("status", statusFilter);
+      const tripRes = await fetch(`${API}/operations/trips?${tripParams}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const tripJson = await tripRes.json();
+      if (tripJson.success) {
+        setLegs([]);
+        setTrips(tripJson.data);
+        setTotal(tripJson.meta.total);
+        setShowLegs(false);
+      }
     } catch {} finally { setLoading(false); }
   }
 
-  useEffect(() => { fetchTrips(); }, [page, filterStatus, filterType]);
+  useEffect(() => { fetchData(); }, [page, search, statusFilter]);
 
-  function handleSearch() { setPage(1); fetchTrips(); }
+  function handleSearch() { setPage(1); fetchData(); }
 
   const totalPages = Math.ceil(total / pageSize);
 
@@ -58,6 +82,9 @@ export default function TripsPage() {
         <div className={styles.headerActions}>
           <Link href="/dashboard/trips/calendar" className={styles.calendarBtn}>
             <CalendarDays size={14} /> {t("trips.list.calendar")}
+          </Link>
+          <Link href="/dashboard/trips/dispatch" className={styles.calendarBtn}>
+            <CalendarDays size={14} /> {t("trips.dispatch.title")}
           </Link>
           <Link href="/dashboard/trips/new" className={styles.createBtn}>
             <Plus size={14} /> {t("trips.list.newTrip")}
@@ -73,7 +100,7 @@ export default function TripsPage() {
         </div>
         <div className={styles.filterSelect}>
           <Filter size={13} />
-          <select value={filterStatus} onChange={(e) => { setFilterStatus(e.target.value); setPage(1); }}>
+          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
             <option value="">{t("trips.list.allStatus")}</option>
             <option value="scheduled">{t("trips.list.scheduled")}</option>
             <option value="en_route">{t("trips.list.enRoute")}</option>
@@ -82,59 +109,83 @@ export default function TripsPage() {
             <option value="cancelled">{t("trips.list.cancelled")}</option>
           </select>
         </div>
-        <div className={styles.filterSelect}>
-          <select value={filterType} onChange={(e) => { setFilterType(e.target.value); setPage(1); }}>
-            <option value="">{t("trips.list.allTypes")}</option>
-            <option value="single">{t("trips.list.singleTrip")}</option>
-            <option value="round">{t("trips.list.roundTrip")}</option>
-          </select>
-        </div>
       </div>
 
       <div className={styles.tableWrap}>
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>{t("trips.list.colRoute")}</th>
-              <th>{t("trips.list.colBus")}</th>
-              <th>{t("trips.list.colDriver")}</th>
-              <th>{t("trips.list.colDate")}</th>
-              <th>{t("trips.list.colTime")}</th>
-              <th>{t("trips.list.colType")}</th>
-              <th>{t("trips.list.colStatus")}</th>
-              <th style={{ width: 50 }}></th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colTripSerial")}</th>
+              <th style={{ width: 95 }}>{showLegs ? t("trips.dispatch.colSerial") : t("trips.list.colLegs")}</th>
+              <th style={{ width: 95 }}>{t("trips.dispatch.colDate")}</th>
+              <th style={{ width: 70 }}>{t("trips.dispatch.colTime")}</th>
+              <th>{t("trips.dispatch.colOrigin")}</th>
+              <th>{t("trips.dispatch.colDestination")}</th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colBus")}</th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colDriver")}</th>
+              <th style={{ width: 100 }}>{t("trips.dispatch.colStatus")}</th>
+              <th style={{ width: 60 }}></th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={8} className={styles.tableEmpty}>{t("common.loading")}</td></tr>
-            ) : trips.length === 0 ? (
-              <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.list.empty")}</td></tr>
-            ) : trips.map((trip) => (
-              <tr key={trip.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${trip.id}`)}>
-                <td className={styles.routeCell}>
-                  <MapPin size={12} />
-                  {trip.tripTitle || trip.routeName || <span className={styles.muted}>—</span>}
-                </td>
-                <td>{trip.busPlate || <span className={styles.muted}>—</span>}</td>
-                <td>
-                  <div className={styles.driverCell}>
-                    <span>{trip.driverName || <span className={styles.muted}>—</span>}</span>
-                    {trip.driverConfirmationStatus && trip.driverConfirmationStatus !== "pending" && (
-                      <span className={styles.confirmBadge} data-status={trip.driverConfirmationStatus}>
-                        {trip.driverConfirmationStatus}
-                      </span>
-                    )}
-                  </div>
-                </td>
-                <td>{trip.scheduledDate ? formatDate(trip.scheduledDate, lang) : "—"}</td>
+              <tr><td colSpan={10} className={styles.tableEmpty}>{t("common.loading")}</td></tr>
+            ) : (showLegs ? legs : trips).length === 0 ? (
+              <tr><td colSpan={10} className={styles.tableEmpty}>
+                {showLegs ? t("trips.dispatch.noLegs") : t("trips.list.empty")}
+              </td></tr>
+            ) : showLegs ? legs.map((leg) => (
+              <tr key={leg.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${leg.tripId || leg.id}`)}>
+                <td className={styles.serialCell}>{leg.tripNumber || "—"}</td>
+                <td className={styles.serialCell}>{leg.legCode || `S${leg.legNo ?? ""}`}</td>
+                <td>{formatDate(leg.legDate, lang)}</td>
                 <td className={styles.timeCell}>
-                  <Clock size={11} />
+                  <Clock size={10} />
+                  {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
+                </td>
+                <td className={styles.routeCell}><MapPin size={11} /> {leg.origin}</td>
+                <td className={styles.routeCell}>{leg.destination}</td>
+                <td>
+                  {leg.assignedBusCount === 0 ? (
+                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
+                  ) : (
+                    (leg.assignments || []).map((a: any) => <span key={a.id} className={styles.busChip}>
+                      {a.plateNumber || a.busId}
+                    </span>))
+                  }
+                </td>
+                <td>
+                  {leg.assignedDriverCount === 0 ? (
+                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
+                  ) : (
+                    (leg.assignments || []).map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
+                  )}
+                </td>
+                <td>
+                  <span className={styles.statusDot} style={{ background: STATUS_COLORS[leg.status] || "#6b7280" }} />
+                  <span className={styles.statusLabel}>{leg.status.replace("_", " ")}</span>
+                </td>
+                <td>
+                  <span className={styles.arrow}>→</span>
+                </td>
+              </tr>
+            )) : trips.map((trip) => (
+              <tr key={trip.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${trip.id}`)}>
+                <td className={styles.serialCell}>{trip.tripNumber || "—"}</td>
+                <td className={styles.serialCell}>
+                  {trip.legCount ? `${trip.legCount} ${t("trips.list.legs")}` : t("trips.list.singleLeg")}
+                </td>
+                <td>{formatDate(trip.scheduledDate, lang)}</td>
+                <td className={styles.timeCell}>
+                  <Clock size={10} />
                   {trip.scheduledStartTime?.slice(0, 5) || "—"}
                 </td>
-                <td>
-                  <span className={styles.typeTag}>{trip.tripType === "round" ? <>{t("trips.list.roundShort")}{trip.legCount ? ` · ${trip.legCount} ${t("trips.list.legs")}` : ""}</> : t("trips.list.singleShort")}</span>
+                <td className={styles.routeCell}>
+                  <MapPin size={11} /> {(trip.origin || trip.routeName || "—")}
                 </td>
+                <td className={styles.routeCell}>{trip.destination || "—"}</td>
+                <td>{trip.busPlate || <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>}</td>
+                <td>{trip.driverName || <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>}</td>
                 <td>
                   <span className={styles.statusDot} style={{ background: STATUS_COLORS[trip.status] || "#6b7280" }} />
                   <span className={styles.statusLabel}>{trip.status.replace("_", " ")}</span>

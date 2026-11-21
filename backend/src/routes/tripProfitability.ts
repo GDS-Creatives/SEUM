@@ -9,5 +9,6 @@ router.use(authenticate);
 
 router.get('/', requireRole(...CAP.financeRead), profitController.list);
 router.get('/analytics', requireRole(...CAP.financeWrite), profitController.analytics);
+router.get('/:tripId/financials', requireRole(...CAP.financeRead), profitController.financials);
 
 export default router;

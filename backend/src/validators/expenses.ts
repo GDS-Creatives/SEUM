@@ -15,9 +15,10 @@ export const createExpenseSchema = z.object({
 
 export const listExpensesSchema = z.object({
   expense_category: z.enum(CATEGORIES).optional(),
-  status: z.enum(['pending', 'approved', 'reimbursed']).optional(),
+  status: z.enum(['pending', 'approved', 'reimbursed', 'reversed']).optional(),
   bus_id: z.string().uuid().optional(),
   driver_id: z.string().uuid().optional(),
+  trip_id: z.string().uuid().optional(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().positive().default(1),

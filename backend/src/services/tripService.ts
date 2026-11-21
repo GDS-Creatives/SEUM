@@ -5,7 +5,7 @@ import { config } from '../config';
 import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
 import { checkBusReadiness } from './fleetService';
-import { createProfitJournalEntry } from './tripProfitabilityService';
+import { progressFromCounts } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput } from '../validators/operations';
@@ -38,6 +38,9 @@ interface TripLegRow {
   origin: string; destination: string;
   leg_date: string; departure_time: string | null; arrival_time: string | null;
   overnight_flag: boolean; route_type: string | null; notes: string | null;
+  status: string | null; required_vehicle_count: number | null; vehicle_type: string | null;
+  source: string | null; src_id: string | null; auto_key: string | null; auto_sig: string | null;
+  started_at: string | null; completed_at: string | null;
 }
 
 /** Next trip number TR-YYYY-NNNN per tenant (mirrors invoice numbering). */
@@ -73,6 +76,16 @@ function mapLeg(row: TripLegRow) {
     arrivalTime: row.arrival_time, overnightFlag: row.overnight_flag,
     routeType: row.route_type || undefined,
     notes: row.notes,
+    status: row.status || 'scheduled',
+    requiredVehicleCount: row.required_vehicle_count ?? null,
+    vehicleType: row.vehicle_type || null,
+    source: row.source || null,
+    srcId: row.src_id || null,
+    autoKey: row.auto_key || null,
+    autoSig: row.auto_sig || null,
+    startedAt: row.started_at || null,
+    completedAt: row.completed_at || null,
+    assignments: [] as any[],
   };
 }
 
@@ -217,11 +230,16 @@ export async function createTrip(tenantId: string, userId: string, input: Create
         const leg = input.legs[i] as any;
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
-            leg_date, departure_time, arrival_time, overnight_flag, route_type, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+            leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
+            status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                   $14, $15, $16, $17, $18, $19, $20)`,
           [uuid(), tenantId, tripId, i + 1, `${tripNumber}-S${i + 1}`, leg.origin, leg.destination,
            leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
-           leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null]
+           leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
+           leg.status || 'scheduled', leg.requiredVehicleCount ?? (input as any).vehicleCount ?? null,
+           leg.vehicleType ?? input.vehicleType ?? null, leg.source || 'manual',
+           leg.srcId || null, leg.autoKey || null, leg.autoSig || null]
         );
       }
     }
@@ -337,7 +355,14 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
             u.name AS driver_name,
             c.id AS agent_id, c.name AS agent_name, c.company_name AS agent_company_name,
             c.phone AS agent_phone, c.email AS agent_email,
-            (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id) AS leg_count
+            (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id) AS leg_count,
+            (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id AND tl.status <> 'cancelled') AS leg_total,
+            (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id AND tl.status = 'completed') AS leg_completed,
+            (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id AND tl.status = 'cancelled') AS leg_cancelled,
+            (SELECT COUNT(*)::int FROM trip_legs tl
+              WHERE tl.trip_id = t.id AND tl.status <> 'cancelled'
+                AND EXISTS (SELECT 1 FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id AND a.driver_id IS NOT NULL)
+            ) AS leg_assigned
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
      LEFT JOIN buses b ON b.id = t.bus_id
@@ -365,6 +390,8 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
       tripNumber: r.trip_number || null,
       agent: r.agent, agentId: r.agent_id, agentName: r.agent_name,
       agentCompanyName: r.agent_company_name, agentPhone: r.agent_phone, agentEmail: r.agent_email,
+      ...progressFromCounts(r),
+      progress: progressFromCounts(r),
     })),
     meta: { total, page: queryParams.page, pageSize: queryParams.pageSize },
   };
@@ -388,7 +415,38 @@ export async function getTripById(tenantId: string, tripId: string) {
 
   const stops = await query<any>('SELECT * FROM route_stops WHERE route_id = $1 ORDER BY stop_order', [row.route_id]);
   const passengers = await query<PassengerRow>('SELECT * FROM trip_passengers WHERE trip_id = $1 ORDER BY seat_number NULLS LAST, passenger_name', [tripId]);
-  const legs = await query<TripLegRow>('SELECT * FROM trip_legs WHERE trip_id = $1 ORDER BY leg_no', [tripId]);
+  const legs = await query<any>(
+    `SELECT tl.*, agg.assignment_json
+       FROM trip_legs tl
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+                  'id', a.id, 'busId', b.id, 'plateNumber', b.plate_number,
+                  'make', b.make, 'model', b.model, 'vehicleType', b.vehicle_type,
+                  'capacitySeated', b.capacity_seated, 'driverId', a.driver_id,
+                  'driverName', du.name, 'driverLicenseExpiry', d.license_expiry,
+                  'notes', a.notes
+                ) ORDER BY b.plate_number) AS assignment_json
+           FROM trip_leg_assignments a
+           JOIN buses b ON b.id = a.bus_id
+           LEFT JOIN users du ON du.id = a.driver_id
+           LEFT JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+          WHERE a.trip_leg_id = tl.id
+       ) agg ON true
+      WHERE tl.trip_id = $1
+      ORDER BY tl.leg_no`,
+    [tripId],
+  );
+  const legList = legs || [];
+  const progress = progressFromCounts({
+    leg_total: legList.length,
+    leg_completed: legList.filter((l: any) => l.status === 'completed').length,
+    leg_cancelled: legList.filter((l: any) => l.status === 'cancelled').length,
+    leg_assigned: legList.filter((l: any) =>
+      l.status !== 'cancelled'
+      && Array.isArray(l.assignment_json)
+      && l.assignment_json.some((a: any) => a.driverId),
+    ).length,
+  });
 
   return {
     id: row.id, tenantId: row.tenant_id, routeId: row.route_id, busId: row.bus_id,
@@ -405,15 +463,20 @@ export async function getTripById(tenantId: string, tripId: string) {
     createdAt: row.created_at, updatedAt: row.updated_at,
     routeName: row.route_name, origin: row.origin, destination: row.destination,
     busPlate: row.plate_number, driverName: row.driver_name,
-    stops: stops.map((s: any) => ({
+    stops: (stops || []).map((s: any) => ({
       id: s.id, stopName: s.stop_name, stopOrder: s.stop_order,
       latitude: s.latitude ? parseFloat(s.latitude) : null,
       longitude: s.longitude ? parseFloat(s.longitude) : null,
       estimatedArrivalMinutes: s.estimated_arrival_minutes,
     })),
-    passengers: passengers.map(mapPassenger),
-    legs: legs.map(mapLeg),
-    legCount: legs.length,
+    passengers: (passengers || []).map(mapPassenger),
+    legs: legList.map((l: any) => ({
+      ...mapLeg(l),
+      assignments: Array.isArray(l.assignment_json) ? l.assignment_json : [],
+    })),
+    legCount: legList.length,
+    ...progress,
+    progress,
   };
 }
 
@@ -491,24 +554,62 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
     params.push(input.hotels ? JSON.stringify(input.hotels) : null);
   }
 
-  // Replace legs if provided (full replacement of the leg set)
+  // Replace legs if provided. When the leg count is unchanged we update rows
+  // in place so leg IDs (and therefore vehicle/driver assignments) survive
+  // date or route edits.
   if (input.legs !== undefined) {
     const parent = await queryOne<{ trip_number: string | null }>(
       'SELECT trip_number FROM trips WHERE id = $1 AND tenant_id = $2', [tripId, tenantId]
     );
     const parentNo = parent?.trip_number || 'TRIP';
     await transaction(async (client) => {
-      await client.query('DELETE FROM trip_legs WHERE trip_id = $1', [tripId]);
-      for (let i = 0; i < (input.legs || []).length; i++) {
-        const leg = input.legs![i] as any;
-        await client.query(
-          `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
-            leg_date, departure_time, arrival_time, overnight_flag, route_type, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-          [uuid(), tenantId, tripId, i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination,
-           leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
-           leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null]
-        );
+      const existingRes = await client.query(
+        'SELECT id, leg_no FROM trip_legs WHERE trip_id = $1 ORDER BY leg_no', [tripId]
+      );
+      const existingLegs: any[] = existingRes.rows || [];
+      const incoming = input.legs || [];
+
+      if (existingLegs.length === incoming.length) {
+        for (let i = 0; i < incoming.length; i++) {
+          const leg = incoming[i] as any;
+          await client.query(
+            `UPDATE trip_legs
+                SET origin = $1, destination = $2, leg_date = $3,
+                    departure_time = $4, arrival_time = $5, overnight_flag = $6,
+                    route_type = $7, notes = $8,
+                    status = COALESCE($9, status),
+                    required_vehicle_count = COALESCE($10, required_vehicle_count),
+                    vehicle_type = COALESCE($11, vehicle_type),
+                    source = COALESCE($12, source), src_id = COALESCE($13, src_id),
+                    auto_key = COALESCE($14, auto_key), auto_sig = COALESCE($15, auto_sig),
+                    updated_at = NOW()
+              WHERE id = $16`,
+            [leg.origin, leg.destination, leg.legDate,
+             leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
+             leg.routeType || null, leg.notes || null,
+             leg.status || null, leg.requiredVehicleCount ?? null,
+             leg.vehicleType ?? null, leg.source || null, leg.srcId || null,
+             leg.autoKey || null, leg.autoSig || null, existingLegs[i].id],
+          );
+        }
+      } else {
+        await client.query('DELETE FROM trip_legs WHERE trip_id = $1', [tripId]);
+        for (let i = 0; i < incoming.length; i++) {
+          const leg = incoming[i] as any;
+          await client.query(
+            `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
+              leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
+              status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                     $14, $15, $16, $17, $18, $19, $20)`,
+            [uuid(), tenantId, tripId, i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination,
+             leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
+             leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
+             leg.status || 'scheduled', leg.requiredVehicleCount ?? null,
+             leg.vehicleType ?? null, leg.source || 'manual',
+             leg.srcId || null, leg.autoKey || null, leg.autoSig || null]
+          );
+        }
       }
     });
   }
@@ -573,9 +674,6 @@ export async function completeTrip(tenantId: string, tripId: string) {
     `UPDATE trips SET status = 'completed', actual_end_time = NOW(), updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
     [tripId, tenantId]
   );
-
-  // Auto-create journal entry for trip revenue
-  createProfitJournalEntry(tenantId, tripId).catch(() => {});
 
   const completed = await getTripById(tenantId, tripId);
   emitToTenant(tenantId, REALTIME_EVENTS.TRIP_STATUS_CHANGED, {
@@ -647,27 +745,112 @@ export async function removePassenger(tenantId: string, tripId: string, passenge
 // ─── Calendar ───
 
 export async function getTripCalendar(tenantId: string, startDate: string, endDate: string) {
-  const rows = await query<any>(
-    `SELECT t.id, t.scheduled_date, t.scheduled_start_time, t.scheduled_end_time,
-            t.status, t.trip_type, t.bus_id, t.route_id, t.driver_id,
+  const legRows = await query<any>(
+    `SELECT tl.id AS leg_id, tl.trip_id, tl.leg_no, tl.leg_code, tl.origin, tl.destination,
+            tl.leg_date, tl.departure_time, tl.arrival_time, tl.route_type,
+            tl.status AS leg_status,
+            t.trip_number, t.trip_title, t.status AS trip_status, t.trip_type,
+            t.bus_id, t.route_id, t.driver_id,
+            r.name AS route_name, b.plate_number, u.name AS driver_name,
+            agg.assignment_json
+       FROM trip_legs tl
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN routes r ON r.id = t.route_id
+       LEFT JOIN buses b ON b.id = t.bus_id
+       LEFT JOIN users u ON u.id = t.driver_id
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+                  'id', a.id, 'busId', b2.id, 'plateNumber', b2.plate_number,
+                  'driverId', a.driver_id, 'driverName', du.name
+                ) ORDER BY b2.plate_number) AS assignment_json
+           FROM trip_leg_assignments a
+           JOIN buses b2 ON b2.id = a.bus_id
+           LEFT JOIN users du ON du.id = a.driver_id
+          WHERE a.trip_leg_id = tl.id
+       ) agg ON true
+      WHERE tl.tenant_id = $1 AND tl.leg_date >= $2 AND tl.leg_date <= $3
+        AND tl.status <> 'cancelled'
+      ORDER BY tl.leg_date, tl.departure_time NULLS LAST, t.trip_number, tl.leg_no`,
+    [tenantId, startDate, endDate],
+  );
+
+  // Trips without leg rows still appear on their scheduled date (legacy data).
+  const tripRows = await query<any>(
+    `SELECT t.id AS trip_id, t.scheduled_date, t.scheduled_start_time, t.scheduled_end_time,
+            t.status AS trip_status, t.trip_type, t.trip_number, t.trip_title,
+            t.bus_id, t.route_id, t.driver_id,
             r.name AS route_name, r.origin, r.destination,
             b.plate_number, u.name AS driver_name
-     FROM trips t
-     LEFT JOIN routes r ON r.id = t.route_id
-     LEFT JOIN buses b ON b.id = t.bus_id
-     LEFT JOIN users u ON u.id = t.driver_id
-     WHERE t.tenant_id = $1 AND t.deleted_at IS NULL
-       AND t.scheduled_date >= $2 AND t.scheduled_date <= $3
-     ORDER BY t.scheduled_date, t.scheduled_start_time`,
-    [tenantId, startDate, endDate]
+       FROM trips t
+       LEFT JOIN routes r ON r.id = t.route_id
+       LEFT JOIN buses b ON b.id = t.bus_id
+       LEFT JOIN users u ON u.id = t.driver_id
+      WHERE t.tenant_id = $1 AND t.deleted_at IS NULL
+        AND t.scheduled_date >= $2 AND t.scheduled_date <= $3
+        AND NOT EXISTS (SELECT 1 FROM trip_legs tl WHERE tl.trip_id = t.id)
+      ORDER BY t.scheduled_date, t.scheduled_start_time`,
+    [tenantId, startDate, endDate],
   );
-  return rows.map((r: any) => ({
-    id: r.id, scheduledDate: r.scheduled_date, scheduledStartTime: r.scheduled_start_time,
-    scheduledEndTime: r.scheduled_end_time, status: r.status, tripType: r.trip_type,
-    busId: r.bus_id, routeId: r.route_id, driverId: r.driver_id,
-    routeName: r.route_name, origin: r.origin, destination: r.destination,
-    busPlate: r.plate_number, driverName: r.driver_name,
+
+  const legs = (legRows || []).map((r: any) => ({
+    id: r.leg_id,
+    legId: r.leg_id,
+    tripId: r.trip_id,
+    tripNumber: r.trip_number,
+    tripTitle: r.trip_title,
+    legNo: r.leg_no,
+    legCode: r.leg_code,
+    legDate: r.leg_date,
+    scheduledDate: r.leg_date,
+    departureTime: r.departure_time,
+    arrivalTime: r.arrival_time,
+    origin: r.origin,
+    destination: r.destination,
+    routeType: r.route_type,
+    status: r.leg_status,
+    legStatus: r.leg_status,
+    tripStatus: r.trip_status,
+    tripType: r.trip_type,
+    busId: r.bus_id,
+    routeId: r.route_id,
+    driverId: r.driver_id,
+    routeName: r.route_name,
+    busPlate: r.plate_number,
+    driverName: r.driver_name,
+    assignments: r.assignment_json || [],
   }));
+
+  const synthetic = (tripRows || []).map((r: any) => ({
+    id: `trip-${r.trip_id}`,
+    legId: null,
+    tripId: r.trip_id,
+    tripNumber: r.trip_number,
+    tripTitle: r.trip_title,
+    legNo: 1,
+    legCode: r.trip_number ? `${r.trip_number}-S1` : null,
+    legDate: r.scheduled_date,
+    scheduledDate: r.scheduled_date,
+    departureTime: r.scheduled_start_time,
+    arrivalTime: r.scheduled_end_time,
+    origin: r.origin,
+    destination: r.destination,
+    routeType: null,
+    status: r.trip_status,
+    legStatus: null,
+    tripStatus: r.trip_status,
+    tripType: r.trip_type,
+    busId: r.bus_id,
+    routeId: r.route_id,
+    driverId: r.driver_id,
+    routeName: r.route_name,
+    busPlate: r.plate_number,
+    driverName: r.driver_name,
+    assignments: [],
+  }));
+
+  return [...legs, ...synthetic].sort((a, b) =>
+    `${a.legDate} ${a.departureTime || ''}`.localeCompare(`${b.legDate} ${b.departureTime || ''}`),
+  );
 }
 
 // ─── Driver Assignment ───

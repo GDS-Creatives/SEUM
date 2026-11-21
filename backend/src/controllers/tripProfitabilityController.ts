@@ -41,3 +41,10 @@ export async function analytics(req: Request, res: Response, next: NextFunction)
     sendSuccess(res, result, 'Profit analytics fetched');
   } catch (err) { next(err); }
 }
+
+export async function financials(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await profitService.getTripFinancials(req.user!.tenantId, req.params.tripId);
+    sendSuccess(res, result, 'Trip financials fetched');
+  } catch (err) { next(err); }
+}

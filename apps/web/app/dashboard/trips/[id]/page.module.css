@@ -88,3 +88,39 @@
 .manifestTable td { border-bottom: 1px solid #ddd; padding: 4px 6px; }
 .manifestActions { padding: 12px 16px; border-top: 1px solid var(--color-border); display: flex; justify-content: flex-end; }
 .manifestPrintBtn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border: none; border-radius: var(--radius-sm); background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+
+/* ─── Progress indicators ─── */
+.progressRow { display: flex; gap: 12px; margin: 16px 0; flex-wrap: wrap; }
+.progressCard { flex: 1; min-width: 200px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); padding: 12px 14px; }
+.progressLabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-bottom: 6px; }
+.progressValue { font-size: 18px; font-weight: 800; color: var(--color-primary); margin-bottom: 4px; }
+.progressBar { height: 6px; border-radius: 3px; background: var(--color-bg); overflow: hidden; margin-bottom: 4px; }
+.progressFill { height: 100%; border-radius: 3px; background: var(--color-primary); transition: width 0.3s ease; }
+.progressSub { font-size: 10px; color: var(--color-text-tertiary); }
+
+/* ─── Finance panel ─── */
+.financeSummary { display: flex; gap: 12px; margin: 10px 0 14px; flex-wrap: wrap; }
+.finStat { flex: 1; min-width: 150px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); padding: 10px 12px; }
+.finStat.finProfit { border-color: var(--color-primary); }
+.finLabel { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-bottom: 4px; }
+.finValue { font-size: 16px; font-weight: 800; color: var(--color-text); margin-bottom: 2px; }
+.finSub { font-size: 9.5px; color: var(--color-text-tertiary); }
+.financeSection { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); margin-bottom: 12px; overflow: hidden; }
+.financeSectionTitle { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); padding: 8px 12px; margin: 0; border-bottom: 1px solid var(--color-border); background: var(--color-bg-subtle); }
+.finTable { width: 100%; border-collapse: collapse; font-size: 11px; }
+.finTable th { text-align: left; font-size: 10px; font-weight: 600; color: var(--color-text-secondary); padding: 6px 10px; border-bottom: 1px solid var(--color-border); background: var(--color-bg-subtle); }
+.finTable td { padding: 6px 10px; border-bottom: 1px solid var(--color-border); color: var(--color-text); vertical-align: middle; }
+.finTable tbody tr:last-child td { border-bottom: none; }
+.finBadge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.finStatus_draft { background: #fef3c7; color: #92400e; }
+.finStatus_issued { background: #dbeafe; color: #1e40af; }
+.finStatus_paid { background: #d1fae5; color: #065f46; }
+.finStatus_overdue { background: #fee2e2; color: #991b1b; }
+.finStatus_cancelled { background: #f3f4f6; color: #6b7280; }
+.finStatus_refunded { background: #f3f4f6; color: #6b7280; }
+.finStatus_pending { background: #fef3c7; color: #92400e; }
+.finStatus_approved { background: #dbeafe; color: #1e40af; }
+.finStatus_reimbursed { background: #d1fae5; color: #065f46; }
+.finStatus_reversed { background: #e2e8f0; color: #475569; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--color-primary); }
+

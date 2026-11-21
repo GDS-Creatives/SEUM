@@ -14,6 +14,7 @@ router.get('/', requireRole(...CAP.financeRead), expenseController.list);
 router.get('/:id', requireRole(...CAP.financeRead), expenseController.detail);
 router.patch('/:id/approve', requireRole(...CAP.financeWrite), expenseController.approve);
 router.patch('/:id/reimburse', requireRole(...CAP.financeWrite), expenseController.reimburse);
+router.patch('/:id/reverse', requireRole(...CAP.financeWrite), expenseController.reverse);
 router.post('/:id/receipt', requireRole(...CAP.financeWrite), upload.single('receipt'), expenseController.uploadReceipt);
 
 export default router;

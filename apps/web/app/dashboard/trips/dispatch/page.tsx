@@ -1,0 +1,243 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw } from "lucide-react";
+import { useLanguage, formatDate } from "@/lib/i18n";
+import styles from "./page.module.css";
+
+const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
+
+const STATUS_COLORS: Record<string, string> = {
+  scheduled: "#3b82f6", en_route: "#10b981", completed: "#6b7280",
+  cancelled: "#ef4444", delayed: "#f59e0b",
+};
+
+type LegStatus = "scheduled" | "en_route" | "completed" | "cancelled";
+
+interface Leg {
+  id: string; legId: string; tripId: string; tripNumber: string | null;
+  tripTitle: string | null; tripStatus: string; routeName: string | null;
+  legNo: number | null; legCode: string | null; origin: string; destination: string;
+  legDate: string; departureTime: string | null; arrivalTime: string | null;
+  routeType: string | null; notes: string | null; status: string;
+  requiredVehicleCount: number | null; vehicleType: string | null;
+  passengerCount: number; assignments: any[]; assignedBusCount: number;
+  assignedDriverCount: number; totalCapacity: number; warnings: any[];
+}
+
+export default function DailyDispatchPage() {
+  const router = useRouter();
+  const { lang, t } = useLanguage();
+  const [legs, setLegs] = useState<Leg[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 50;
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  const fetchLegs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (search) params.set("search", search);
+      if (statusFilter) params.set("status", statusFilter);
+      if (dateFrom) params.set("startDate", dateFrom);
+      if (dateTo) params.set("endDate", dateTo);
+      const res = await fetch(`${API}/operations/dispatch?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) {
+        setLegs(json.data);
+        setTotal(json.meta.total);
+      }
+    } catch {} finally { setLoading(false); }
+  }, [page, search, statusFilter, dateFrom, dateTo]);
+
+  useEffect(() => { fetchLegs(); }, [fetchLegs]);
+
+  const handleSearch = () => { setPage(1); fetchLegs(); };
+
+  const totalPages = Math.ceil(total / pageSize);
+
+  const statusOptions: { value: LegStatus; label: string }[] = [
+    { value: "scheduled", label: t("trips.dispatch.statusScheduled") },
+    { value: "en_route", label: t("trips.dispatch.statusEnRoute") },
+    { value: "completed", label: t("trips.dispatch.statusCompleted") },
+    { value: "cancelled", label: t("trips.dispatch.statusCancelled") },
+  ];
+
+  async function setLegStatus(leg: Leg, nextStatus: LegStatus) {
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/trip-legs/${leg.id}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setLegs(legs.map((l) => l.id === leg.id ? json.data : l));
+      }
+    } catch {}
+  }
+
+  function legBusList(leg: Leg) {
+    if (leg.assignedBusCount === 0) return <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>;
+    return (
+      <div style={{ fontSize: 11, lineHeight: 1.4 }}>
+        {leg.assignments.map((a: any) => (
+          <div key={a.id} className={styles.busChip}>
+            {a.plateNumber || a.busId}
+            {a.driverName ? ` · ${a.driverName}` : ""}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  function warningsHtml(leg: Leg) {
+    if (!leg.warnings || leg.warnings.length === 0) return null;
+    return (
+      <div className={styles.warnWrap}>
+        {leg.warnings.map((w: any, i: number) => (
+          <span key={i} className={styles.warnChip} title={w.message}>
+            <AlertTriangle size={10} /> {w.code === "capacity" ? t("trips.dispatch.warnCapacity")
+              : w.code === "vehicle_type" ? t("trips.dispatch.warnVehicleType")
+                : t("trips.dispatch.warnVehicleCount")}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.pageHeader}>
+        <div>
+          <h1 className={styles.pageTitle}>{t("trips.dispatch.title")}</h1>
+          <p className={styles.pageDesc}>{t("trips.dispatch.desc")}</p>
+        </div>
+        <div className={styles.headerActions}>
+          <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(today); setPage(1); fetchLegs(); }}>
+            <Calendar size={12} /> {t("trips.dispatch.today")}
+          </button>
+          <button className={styles.refreshBtn} onClick={fetchLegs} disabled={loading}>
+            <RefreshCw size={12} />
+          </button>
+        </div>
+      </div>
+
+      <div className={styles.controls}>
+        <div className={styles.dateWrap}>
+          <label className={styles.controlLabel}>{t("trips.dispatch.dateRange")}</label>
+          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+          <span className={styles.dateDash}>→</span>
+          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+        </div>
+        <div className={styles.statusWrap}>
+          <label className={styles.controlLabel}>{t("trips.dispatch.colStatus")}</label>
+          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); fetchLegs(); }}>
+            <option value="">{t("trips.list.allStatus")}</option>
+            {statusOptions.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className={styles.searchWrap}>
+          <Search size={13} className={styles.searchIcon} />
+          <input className={styles.searchInput} placeholder={t("trips.dispatch.searchPh")} value={search}
+            onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} />
+          <button className={styles.searchBtn} onClick={handleSearch} disabled={loading}>
+            {t("common.search") || "Search"}
+          </button>
+        </div>
+      </div>
+
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th style={{ width: 70 }}>{t("trips.dispatch.colSerial")}</th>
+              <th style={{ width: 95 }}>{t("trips.dispatch.colTripSerial")}</th>
+              <th style={{ width: 95 }}>{t("trips.dispatch.colDate")}</th>
+              <th style={{ width: 70 }}>{t("trips.dispatch.colTime")}</th>
+              <th>{t("trips.dispatch.colOrigin")}</th>
+              <th>{t("trips.dispatch.colDestination")}</th>
+              <th style={{ width: 120 }}>{t("trips.dispatch.colBus")}</th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colDriver")}</th>
+              <th style={{ width: 95 }}>{t("trips.dispatch.colStatus")}</th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colCapacity")}</th>
+              <th style={{ width: 130 }}>{t("trips.dispatch.colWarnings")}</th>
+              <th style={{ width: 110 }}></th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr><td colSpan={12} className={styles.tableEmpty}>{t("trips.dispatch.loading")}</td></tr>
+            ) : legs.length === 0 ? (
+              <tr><td colSpan={12} className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</td></tr>
+            ) : legs.map((leg) => (
+              <tr key={leg.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}>
+                <td className={styles.serialCell}>{leg.legCode || `S${leg.legNo ?? ""}`}</td>
+                <td className={styles.muted}>{leg.tripNumber || "—"}</td>
+                <td>{formatDate(leg.legDate, lang)}</td>
+                <td className={styles.timeCell}>
+                  <Clock size={10} />
+                  {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
+                </td>
+                <td className={styles.routeCell}><MapPin size={11} /> {leg.origin}</td>
+                <td className={styles.routeCell}>{leg.destination}</td>
+                <td>{legBusList(leg)}</td>
+                <td className={styles.driverCell}>
+                  {leg.assignedDriverCount === 0 ? (
+                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
+                  ) : (
+                    leg.assignments.map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
+                  )}
+                </td>
+                <td>
+                  <span className={styles.statusDot} style={{ background: STATUS_COLORS[leg.status] || "#6b7280" }} />
+                  <span className={styles.statusLabel}>{t(`trips.dispatch.status${leg.status.charAt(0).toUpperCase() + leg.status.slice(1)}`) || leg.status}</span>
+                </td>
+                <td>
+                  {leg.totalCapacity > 0 ? `${leg.totalCapacity} / ${leg.passengerCount}` : `— / ${leg.passengerCount}`}
+                </td>
+                <td>{warningsHtml(leg)}</td>
+                <td>
+                  <div className={styles.statusActions}>
+                    {statusOptions.map((o) => (
+                      <button
+                        key={o.value}
+                        className={styles.statusBtn}
+                        disabled={leg.status === o.value || loading}
+                        onClick={() => setLegStatus(leg, o.value)}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {totalPages > 1 && (
+        <div className={styles.pagination}>
+          <button disabled={page <= 1} onClick={() => setPage(page - 1)}>{t("trips.list.prev")}</button>
+          <span>{t("trips.list.page")} {page} {t("trips.list.of")} {totalPages}</span>
+          <button disabled={page >= totalPages} onClick={() => setPage(page + 1)}>{t("trips.list.next")}</button>
+        </div>
+      )}
+    </div>
+  );
+}

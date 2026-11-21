@@ -15,18 +15,20 @@ vi.mock("next/link", () => ({ default: ({ children, href, ...props }: any) => <a
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
-const MOCK_TRIPS = [
+const MOCK_LEGS = [
   {
-    id: "t1", routeId: "r1", routeName: "Makkah-Madinah", busId: "b1",
-    busPlate: "ABC 123", driverId: "d1", driverName: "Ahmed Khan",
-    tripType: "regular", status: "scheduled",
-    scheduledDate: "2026-07-20", scheduledStartTime: "08:00:00",
+    id: "l1", tripId: "t1", tripNumber: "TR-2026-0001", legCode: "TR-2026-0001-S1",
+    legDate: "2026-07-20", departureTime: "08:00:00",
+    origin: "Makkah", destination: "Madinah",
+    status: "scheduled", assignedBusCount: 1, assignedDriverCount: 1,
+    assignments: [{ id: "a1", plateNumber: "ABC 123", busId: "b1", driverName: "Ahmed Khan" }],
   },
   {
-    id: "t2", routeId: "r2", routeName: "Jeddah-Airport", busId: "b2",
-    busPlate: "DEF 456", driverId: null, driverName: null,
-    tripType: "shuttle", status: "en_route",
-    scheduledDate: "2026-07-20", scheduledStartTime: "09:30:00",
+    id: "l2", tripId: "t2", tripNumber: "TR-2026-0002", legCode: "TR-2026-0002-S1",
+    legDate: "2026-07-20", departureTime: "09:30:00",
+    origin: "Jeddah", destination: "Airport",
+    status: "en_route", assignedBusCount: 0, assignedDriverCount: 0,
+    assignments: [],
   },
 ];
 
@@ -36,7 +38,7 @@ beforeEach(() => {
     getItem: () => "mock-token", setItem: () => {}, removeItem: () => {},
   });
   mockFetch.mockResolvedValue({
-    json: () => Promise.resolve({ success: true, data: MOCK_TRIPS, meta: { total: 2, page: 1, pageSize: 20 } }),
+    json: () => Promise.resolve({ success: true, data: MOCK_LEGS, meta: { total: 2, page: 1, pageSize: 20 } }),
   });
 });
 
@@ -57,17 +59,19 @@ describe("TripsPage", () => {
     });
   });
 
-  it("renders trip rows in the table", async () => {
+  it("renders leg rows in the table", async () => {
     render(<TripsPage />);
     await waitFor(() => {
-      expect(screen.getByText("Makkah-Madinah")).toBeDefined();
+      expect(screen.getByText("Makkah")).toBeDefined();
+      expect(screen.getByText("Madinah")).toBeDefined();
       expect(screen.getByText("ABC 123")).toBeDefined();
       expect(screen.getByText("Ahmed Khan")).toBeDefined();
-      expect(screen.getByText("Jeddah-Airport")).toBeDefined();
+      expect(screen.getByText("Jeddah")).toBeDefined();
+      expect(screen.getByText("Airport")).toBeDefined();
     });
   });
 
-  it("renders status and type indicators", async () => {
+  it("renders status indicators", async () => {
     render(<TripsPage />);
     await waitFor(() => {
       const scheduled = screen.getAllByText(/scheduled/);
@@ -77,7 +81,7 @@ describe("TripsPage", () => {
     });
   });
 
-  it("shows empty state when no trips", async () => {
+  it("shows empty state when no legs", async () => {
     mockFetch.mockResolvedValue({
       json: () => Promise.resolve({ success: true, data: [], meta: { total: 0, page: 1, pageSize: 20 } }),
     });

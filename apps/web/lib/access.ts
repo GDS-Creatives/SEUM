@@ -109,6 +109,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Trips Manager", href: "/dashboard/trips/manager", icon: ClipboardList, capability: "operationsWrite" },
       { label: "Import Trips", href: "/dashboard/trips/import", icon: Upload, capability: "operationsWrite" },
       { label: "Trip Calendar", href: "/dashboard/trips/calendar", icon: Calendar, capability: "operationsRead" },
+      { label: "Daily Dispatch", href: "/dashboard/trips/dispatch", icon: CalendarDays, capability: "operationsRead" },
       { label: "Trip Reports", href: "/dashboard/trips/reports", icon: BarChart3, capability: "operationsRead" },
       { label: "Recurring Trips", href: "/dashboard/recurring-trips", icon: Repeat, capability: "operationsRead" },
       // Driver self-service shares this page: ops/company plan the schedule, a

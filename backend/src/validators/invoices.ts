@@ -35,6 +35,7 @@ export const updateInvoiceSchema = z.object({
 export const listInvoicesSchema = z.object({
   status: z.enum(['draft', 'issued', 'paid', 'overdue', 'cancelled', 'refunded']).optional(),
   customer_name: z.string().optional(),
+  trip_id: z.string().uuid().optional(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().positive().default(1),

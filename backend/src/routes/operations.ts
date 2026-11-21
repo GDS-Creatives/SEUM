@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import * as routeController from '../controllers/routeController';
 import * as tripController from '../controllers/tripController';
+import * as tripLegController from '../controllers/tripLegController';
 import * as recurringTripController from '../controllers/recurringTripController';
 import * as driverAssignmentController from '../controllers/driverAssignmentController';
 import * as monitoringController from '../controllers/monitoringController';
@@ -25,6 +26,17 @@ router.delete('/routes/:id/stops/:stopId', authenticate, requireRole(...OPS_WRIT
 
 // ─── Trip Calendar (must precede /trips/:id) ───
 router.get('/trips/calendar', authenticate, requireRole(...OPS_READ), tripController.getTripCalendar);
+
+// ─── Daily Dispatch (leg-level) ───
+router.get('/dispatch', authenticate, requireRole(...OPS_READ), tripLegController.listDispatch);
+router.get('/trip-legs/:id', authenticate, requireRole(...OPS_READ), tripLegController.getLeg);
+router.patch('/trip-legs/:id', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLeg);
+router.patch('/trip-legs/:id/status', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLegStatus);
+router.get('/trip-legs/:id/assignments', authenticate, requireRole(...OPS_READ), tripLegController.listAssignments);
+router.post('/trip-legs/:id/assignments', authenticate, requireRole(...OPS_WRITE), tripLegController.addAssignment);
+router.patch('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updateAssignment);
+router.delete('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.removeAssignment);
+router.get('/drivers/availability', authenticate, requireRole(...OPS_READ), tripLegController.driverAvailability);
 
 // ─── Trip Excel Import (must precede /trips/:id) ───
 const tripImportUpload = multer({

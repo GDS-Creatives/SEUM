@@ -86,16 +86,23 @@ export function computeLegs(flights: any[], hotels: any[]): TripLegDraft[] {
   });
   const fl = (flights || []).filter((x: any) => x.flightNo || x.airline || x.from || x.to).sort((a: any, b: any) => (a.date || "").localeCompare(b.date || ""));
   const ho = (hotels || []).filter((x: any) => x.city || x.hotel).sort((a: any, b: any) => (a.from || "").localeCompare(b.from || ""));
-  const firstCity = ho[0]?.city || "";
-  const lastCity = ho[ho.length - 1]?.city || "";
+  const hotelName = (h: any) => (h ? (h.hotel || h.city || "") : "");
+  const firstHotel = ho[0];
+  const lastHotel = ho[ho.length - 1];
+  const firstCity = firstHotel?.city || "";
+  const lastCity = lastHotel?.city || "";
+  const firstHotelName = hotelName(firstHotel);
+  const lastHotelName = hotelName(lastHotel);
   for (const f of fl) {
     const srcId = `flight:${f._key || legKey("flight", f.flightNo, f.date, f.from, f.to)}`;
     const autoKey = legKey("flight", f.flightType, f.flightNo, f.date, f.from, f.to);
     if (f.flightType === "arrival") {
-      legs.push(stamp({ origin: f.to, destination: firstCity, legDate: f.date, departureTime: f.time, source: "flight", hotel: "", autoKey }, srcId));
+      // Arrival: arrival airport → first hotel (display actual hotel name)
+      legs.push(stamp({ origin: f.to, destination: firstHotelName || firstCity, legDate: f.date, departureTime: f.time, source: "flight", hotel: firstHotel?.hotel || "", autoKey }, srcId));
     } else if (f.flightType === "departure") {
+      // Departure: last hotel → departure airport (3 hrs before flight)
       const departure = shiftDateTime(f.date, f.time, -180);
-      legs.push(stamp({ origin: lastCity, destination: iataOf(f.from), legDate: departure.date, departureTime: departure.time, source: "flight", hotel: "", autoKey }, srcId));
+      legs.push(stamp({ origin: lastHotelName || lastCity, destination: iataOf(f.from), legDate: departure.date, departureTime: departure.time, source: "flight", hotel: lastHotel?.hotel || "", autoKey }, srcId));
     } else {
       legs.push(stamp({ origin: f.from, destination: f.to, legDate: f.date, departureTime: f.time, source: "flight", hotel: "", autoKey }, srcId));
     }
@@ -103,8 +110,11 @@ export function computeLegs(flights: any[], hotels: any[]): TripLegDraft[] {
   for (let i = 0; i < ho.length; i++) {
     const h = ho[i]; const nxt = ho[i + 1];
     const baseId = `hotel:${h._key || legKey("hotel", h.city, h.hotel, h.from, h.to)}`;
-    legs.push(stamp({ origin: h.city, destination: `${h.city} ZIYARAH`, legDate: add1day(h.from), departureTime: "07:00", source: "hotel", hotel: h.hotel || "", autoKey: legKey("hotel", h.city, h.hotel, h.from, "ziyarah") }, `${baseId}:ziyarah`));
-    if (nxt) legs.push(stamp({ origin: h.city, destination: iataOf(nxt.city), legDate: h.to, departureTime: "10:00", source: "hotel", hotel: h.hotel || "", autoKey: legKey("hotel", h.city, h.hotel, h.to, nxt.city) }, `${baseId}:checkout`));
+    const hname = hotelName(h);
+    // Ziyarah: hotel → ziyarah sites → same hotel (display actual hotel name)
+    legs.push(stamp({ origin: hname, destination: `${hname} ZIYARAH`, legDate: add1day(h.from), departureTime: "07:00", source: "hotel", hotel: h.hotel || "", autoKey: legKey("hotel", h.city, h.hotel, h.from, "ziyarah") }, `${baseId}:ziyarah`));
+    // Transfer: current hotel → next hotel (display actual hotel names)
+    if (nxt) legs.push(stamp({ origin: hname, destination: hotelName(nxt), legDate: h.to, departureTime: "10:00", source: "hotel", hotel: h.hotel || "", autoKey: legKey("hotel", h.city, h.hotel, h.to, nxt.city) }, `${baseId}:checkout`));
   }
   return sortLegs(legs);
 }

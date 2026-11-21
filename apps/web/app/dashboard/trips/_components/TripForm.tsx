@@ -81,8 +81,11 @@ function formFromTrip(trip: any) {
           departureTime: hhmm(l.departureTime),
           overnight: !!l.overnightFlag,
           routeType: l.routeType || "",
-          source: "manual",
-          hotel: "",
+          source: l.source || "manual",
+          hotel: l.hotel || "",
+          srcId: l.srcId || null,
+          autoKey: l.autoKey || null,
+          autoSig: l.autoSig || null,
         }))
       : [emptyLeg()],
     flights: flights.map((f: any) => ({
@@ -265,12 +268,12 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     setForm((f: any) => ({ ...f, hotels: f.hotels.map((x: any, i: number) => i === idx ? { ...x, [key]: value } : x) }));
   }
 
-  // Create mode: auto-populate legs whenever flights or hotels change, keeping manual legs.
-  // Edit mode: legs are managed manually so loaded legs are never overwritten.
+  // Auto-populate legs whenever flights/hotels change, keeping manual legs.
+  // Edit mode regenerates too so edits to flights/hotels refresh the legs,
+  // while user-made manual edits are preserved via mergeAutoLegs.
   useEffect(() => {
-    if (isEdit) return;
     setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || []) }));
-  }, [form.flights, form.hotels, isEdit]);
+  }, [form.flights, form.hotels]);
 
   function saveDraft() {
     try {
@@ -366,6 +369,10 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         origin: l.origin, destination: l.destination, legDate: l.legDate,
         departureTime: l.departureTime || undefined,
         overnightFlag: l.overnight, routeType: l.routeType || undefined,
+        source: l.source || "manual",
+        srcId: l.srcId || undefined,
+        autoKey: l.autoKey || undefined,
+        autoSig: l.autoSig || undefined,
       }));
       const body: any = {
         tripType: derivedType,

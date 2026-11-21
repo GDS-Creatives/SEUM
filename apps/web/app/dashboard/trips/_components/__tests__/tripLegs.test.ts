@@ -13,8 +13,8 @@ describe("trip leg helpers", () => {
   it("builds auto legs from flights and hotels", () => {
     const legs = computeLegs(flights, hotels);
     expect(legs).toHaveLength(2);
-    expect(legs[0]).toMatchObject({ origin: "Jeddah", destination: "Makkah", legDate: "2026-12-01", source: "flight" });
-    expect(legs[1]).toMatchObject({ origin: "Makkah", destination: "Makkah ZIYARAH", legDate: "2026-12-02", departureTime: "07:00", source: "hotel" });
+    expect(legs[0]).toMatchObject({ origin: "Jeddah", destination: "Hilton Makkah", legDate: "2026-12-01", source: "flight", hotel: "Hilton Makkah" });
+    expect(legs[1]).toMatchObject({ origin: "Hilton Makkah", destination: "Hilton Makkah ZIYARAH", legDate: "2026-12-02", departureTime: "07:00", source: "hotel", hotel: "Hilton Makkah" });
     expect(legs.every((l) => !!l.autoKey)).toBe(true);
   });
 

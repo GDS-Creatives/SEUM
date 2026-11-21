@@ -14,6 +14,7 @@
     "migrate:phase2.10": "tsx src/migrate-phase2.10.ts",
     "migrate:phase2.11": "tsx src/migrate-phase2.11.ts",
     "migrate:phase9": "tsx src/migrate-phase9.ts",
+    "migrate:phase10": "tsx src/migrate-phase10.ts",
     "migrate:run": "tsx src/run-migrations.ts",
     "fix:missing-tables": "tsx src/scripts/fix-missing-tables.ts",
     "migrate:create": "npx node-pg-migrate create --migration-file-language ts",

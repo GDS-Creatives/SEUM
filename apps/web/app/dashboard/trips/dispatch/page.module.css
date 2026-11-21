@@ -1,0 +1,62 @@
+.page { padding: 24px; max-width: 1200px; margin: 0 auto; }
+.pageHeader { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
+.pageTitle { font-size: 22px; font-weight: 700; margin: 0; color: var(--color-text); }
+.pageDesc { margin: 4px 0 0; font-size: 13px; color: var(--color-text-secondary); }
+.headerActions { display: flex; gap: 8px; align-items: center; }
+
+.secondaryBtn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; }
+.secondaryBtn:hover { background: var(--color-hover); }
+.secondaryBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.refreshBtn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-secondary); cursor: pointer; }
+.refreshBtn:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text); }
+
+.controls { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 12px 16px; }
+.dateWrap { display: flex; align-items: center; gap: 6px; }
+.controlLabel { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); margin-right: 6px; white-space: nowrap; }
+.dateWrap input[type="date"] { padding: 7px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-text); font-size: 12px; outline: none; min-width: 140px; }
+.dateWrap input[type="date"]:focus { border-color: var(--color-primary); }
+.dateDash { font-size: 11px; color: var(--color-text-tertiary); margin: 0 2px; white-space: nowrap; }
+
+.statusWrap { display: flex; align-items: center; gap: 6px; }
+.statusWrap select { padding: 7px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-text); font-size: 12px; outline: none; cursor: pointer; }
+
+.searchWrap { position: relative; flex: 1; max-width: 320px; min-width: 200px; }
+.searchIcon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--color-text-tertiary); pointer-events: none; }
+.searchInput { width: 100%; padding: 8px 10px 8px 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 12px; outline: none; }
+.searchInput:focus { border-color: var(--color-primary); }
+.searchBtn { padding: 8px 12px; border: 1px solid var(--color-primary); border-radius: var(--radius-md); background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; margin-left: 8px; }
+.searchBtn:hover:not(:disabled) { background: var(--color-primary-hover); }
+.searchBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.tableWrap { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1100px; }
+.table th { padding: 10px 14px; text-align: left; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); background: var(--color-bg-subtle); border-bottom: 1px solid var(--color-border); white-space: nowrap; }
+.table td { padding: 10px 14px; border-bottom: 1px solid var(--color-border); color: var(--color-text); vertical-align: middle; }
+.table tbody tr:last-child td { border-bottom: none; }
+.table tbody tr:hover { background: var(--color-hover); }
+.clickableRow { cursor: pointer; }
+.clickableRow:hover { background: var(--color-hover); }
+.tableEmpty { text-align: center; padding: 40px !important; color: var(--color-text-secondary); }
+
+.serialCell { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700; color: var(--color-primary); white-space: nowrap; }
+.routeCell { display: flex; align-items: center; gap: 4px; font-weight: 500; }
+.timeCell { display: flex; align-items: center; gap: 4px; color: var(--color-text-secondary); }
+.statusDot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.statusLabel { text-transform: capitalize; font-size: 11px; vertical-align: middle; }
+.muted { color: var(--color-text-tertiary); }
+.driverCell { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; }
+
+.busChip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; background: #e0e7ff; color: #3730a3; white-space: nowrap; }
+
+.warnWrap { display: flex; gap: 4px; flex-wrap: wrap; }
+.warnChip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; background: #fef2f2; color: #991b1b; white-space: nowrap; }
+
+.statusActions { display: flex; gap: 4px; flex-wrap: wrap; }
+.statusBtn { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 9px; font-weight: 600; cursor: pointer; text-transform: capitalize; white-space: nowrap; }
+.statusBtn:hover:not(:disabled) { background: var(--color-hover); }
+.statusBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.pagination { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px 0; font-size: 12px; color: var(--color-text-secondary); }
+.pagination button { padding: 6px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 11px; cursor: pointer; }
+.pagination button:disabled { opacity: 0.4; cursor: not-allowed; }
+.pagination button:not(:disabled):hover { background: var(--color-hover); }

@@ -36,7 +36,7 @@ export async function createExpense(tenantId: string, input: {
 }
 
 export async function listExpenses(tenantId: string, params: {
-  expense_category?: string; status?: string; bus_id?: string; driver_id?: string;
+  expense_category?: string; status?: string; bus_id?: string; driver_id?: string; trip_id?: string;
   startDate?: string; endDate?: string; page: number; pageSize: number;
 }) {
   const conditions: string[] = ['e.deleted_at IS NULL'];
@@ -48,6 +48,7 @@ export async function listExpenses(tenantId: string, params: {
   if (params.status) { conditions.push(`e.status = $${idx}`); values.push(params.status); idx++; }
   if (params.bus_id) { conditions.push(`e.bus_id = $${idx}`); values.push(params.bus_id); idx++; }
   if (params.driver_id) { conditions.push(`e.driver_id = $${idx}`); values.push(params.driver_id); idx++; }
+  if (params.trip_id) { conditions.push(`e.trip_id = $${idx}`); values.push(params.trip_id); idx++; }
   if (params.startDate) { conditions.push(`e.date >= $${idx}`); values.push(params.startDate); idx++; }
   if (params.endDate) { conditions.push(`e.date <= $${idx}`); values.push(params.endDate); idx++; }
 
@@ -140,6 +141,27 @@ export async function reimburseExpense(tenantId: string, id: string) {
 
   await query(
     `UPDATE expenses SET status = 'reimbursed', updated_at = NOW() WHERE id = $1`,
+    [id],
+  );
+  return getExpenseDetail(tenantId, id);
+}
+
+/**
+ * Reverse a posted expense (approved or reimbursed). The caller posts the
+ * reversing journal entry, keeping this service focused on the document state.
+ */
+export async function reverseExpense(tenantId: string, id: string) {
+  const expense = await queryOne<ExpenseRow>(
+    'SELECT id, status FROM expenses WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [id, tenantId],
+  );
+  if (!expense) throw new NotFoundError('Expense not found');
+  if (!['approved', 'reimbursed'].includes(expense.status)) {
+    throw new ConflictError('Only approved or reimbursed expenses can be reversed');
+  }
+
+  await query(
+    `UPDATE expenses SET status = 'reversed', updated_at = NOW() WHERE id = $1`,
     [id],
   );
   return getExpenseDetail(tenantId, id);
