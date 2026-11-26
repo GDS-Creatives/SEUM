@@ -15,6 +15,24 @@ export type Lang = "en" | "ar";
 
 export const LANG_STORAGE_KEY = "seum-lang";
 
+// Registered here — not in index.ts — so every consumer of `dictionaries`,
+// including Node scripts and tests that never load React, sees the full set.
+import { batchAEn, batchAAr } from "./dict.batchA";
+import { batchBEn, batchBAr } from "./dict.batchB";
+import { batchDEn, batchDAr } from "./dict.batchD";
+import { routesEn, routesAr } from "./dict.routes";
+import { recurringEn, recurringAr } from "./dict.recurring";
+import { tripsEn, tripsAr } from "./dict.trips";
+import { opsEn, opsAr } from "./dict.ops";
+import { companiesEn, companiesAr } from "./dict.companies";
+import { financeEn, financeAr } from "./dict.finance";
+import { driversEn, driversAr, maintenanceEn, maintenanceAr } from "./dict.drivers";
+import { hrEn, hrAr } from "./dict.hr";
+import { bookingsEn, bookingsAr, customersEn, customersAr } from "./dict.bookings";
+import { adminEn, adminAr, homeEn, homeAr, authEn, authAr } from "./dict.admin";
+import { bookingsImportEn, bookingsImportAr, miscEn, miscAr } from "./dict.misc";
+import { settingsEn, settingsAr } from "./dict.settings";
+
 const en: Record<string, string> = {
   // ─── Sidebar sections ───
   "nav.sections.overview": "Overview",
@@ -38,7 +56,6 @@ const en: Record<string, string> = {
   "nav.items./dashboard/plans": "Plans",
   "nav.items./dashboard/archived": "Archived",
   "nav.items./dashboard/trips": "Trips",
-  "nav.items./dashboard/trips/manager": "Trips Manager",
   "nav.items./dashboard/trips/import": "Import Trips",
   "nav.items./dashboard/trips/calendar": "Trip Calendar",
   "nav.items./dashboard/trips/reports": "Trip Reports",
@@ -153,6 +170,7 @@ const en: Record<string, string> = {
   "common.reject": "Reject",
   "common.confirm": "Confirm",
   "common.loading": "Loading...",
+  "common.saving": "Saving...",
   "common.noData": "No data",
   "common.noResults": "No results found",
   "common.total": "Total",
@@ -213,7 +231,6 @@ const ar: Record<string, string> = {
   "nav.items./dashboard/plans": "الباقات",
   "nav.items./dashboard/archived": "الأرشيف",
   "nav.items./dashboard/trips": "الرحلات",
-  "nav.items./dashboard/trips/manager": "مدير الرحلات",
   "nav.items./dashboard/trips/import": "استيراد الرحلات",
   "nav.items./dashboard/trips/calendar": "تقويم الرحلات",
   "nav.items./dashboard/trips/reports": "تقارير الرحلات",
@@ -328,6 +345,7 @@ const ar: Record<string, string> = {
   "common.reject": "رفض",
   "common.confirm": "تأكيد",
   "common.loading": "جارٍ التحميل…",
+  "common.saving": "جارٍ الحفظ…",
   "common.noData": "لا توجد بيانات",
   "common.noResults": "لا توجد نتائج",
   "common.total": "الإجمالي",
@@ -366,6 +384,34 @@ const ar: Record<string, string> = {
 };
 
 export const dictionaries: Record<Lang, Record<string, string>> = { en, ar };
+
+// Single registration point. Order only matters if two files define the same
+// key; later batches intentionally win.
+for (const [english, arabic] of [
+  [batchAEn, batchAAr],
+  [batchBEn, batchBAr],
+  [batchDEn, batchDAr],
+  [routesEn, routesAr],
+  [recurringEn, recurringAr],
+  [tripsEn, tripsAr],
+  [opsEn, opsAr],
+  [companiesEn, companiesAr],
+  [financeEn, financeAr],
+  [driversEn, driversAr],
+  [maintenanceEn, maintenanceAr],
+  [hrEn, hrAr],
+  [bookingsEn, bookingsAr],
+  [customersEn, customersAr],
+  [adminEn, adminAr],
+  [homeEn, homeAr],
+  [authEn, authAr],
+  [bookingsImportEn, bookingsImportAr],
+  [miscEn, miscAr],
+  [settingsEn, settingsAr],
+] as Array<[Record<string, string>, Record<string, string>]>) {
+  Object.assign(dictionaries.en, english);
+  Object.assign(dictionaries.ar, arabic);
+}
 
 /** Dot-key lookup with English fallback, then the key itself. Never throws. */
 export function translate(lang: Lang, key: string): string {

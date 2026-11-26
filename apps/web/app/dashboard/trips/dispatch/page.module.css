@@ -39,12 +39,12 @@
 .tableEmpty { text-align: center; padding: 40px !important; color: var(--color-text-secondary); }
 
 .serialCell { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700; color: var(--color-primary); white-space: nowrap; }
-.routeCell { display: flex; align-items: center; gap: 4px; font-weight: 500; }
-.timeCell { display: flex; align-items: center; gap: 4px; color: var(--color-text-secondary); }
+.routeCell { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.timeCell { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); }
 .statusDot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
 .statusLabel { text-transform: capitalize; font-size: 11px; vertical-align: middle; }
 .muted { color: var(--color-text-tertiary); }
-.driverCell { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; }
+.driverCell { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; }
 
 .busChip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; background: #e0e7ff; color: #3730a3; white-space: nowrap; }
 
@@ -55,6 +55,9 @@
 .statusBtn { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 9px; font-weight: 600; cursor: pointer; text-transform: capitalize; white-space: nowrap; }
 .statusBtn:hover:not(:disabled) { background: var(--color-hover); }
 .statusBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.assignBtn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--color-primary); border-radius: var(--radius-md); background: var(--color-primary); color: #fff; font-size: 9px; font-weight: 600; cursor: pointer; text-transform: capitalize; white-space: nowrap; }
+.assignBtn:hover:not(:disabled) { background: var(--color-primary-hover); }
+.assignBtn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .pagination { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px 0; font-size: 12px; color: var(--color-text-secondary); }
 .pagination button { padding: 6px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 11px; cursor: pointer; }

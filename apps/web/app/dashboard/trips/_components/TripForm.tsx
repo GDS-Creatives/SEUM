@@ -8,7 +8,7 @@ import { useLanguage } from "@/lib/i18n";
 import { COUNTRIES, countryLabel } from "@/lib/countries";
 import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
-import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey } from "./tripLegs";
+import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource } from "./tripLegs";
 import styles from "./TripForm.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -81,7 +81,7 @@ function formFromTrip(trip: any) {
           departureTime: hhmm(l.departureTime),
           overnight: !!l.overnightFlag,
           routeType: l.routeType || "",
-          source: l.source || "manual",
+          source: normalizeSource(l.source),
           hotel: l.hotel || "",
           srcId: l.srcId || null,
           autoKey: l.autoKey || null,
@@ -116,6 +116,8 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [locked, setLocked] = useState(false);
   const [error, setError] = useState("");
   const [draftNote, setDraftNote] = useState<"" | "saved" | "restored">("");
+  const [arrivalBuffers, setArrivalBuffers] = useState<Record<string, number> | undefined>(undefined);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [form, setForm] = useState<any>({
     notes: "",
     tripTitle: "", vehicleType: "", vehicleCount: "",
@@ -172,8 +174,15 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             .catch(() => ({ success: false }))
         : Promise.resolve(null);
 
+      const settingsPromise = fetch(`${API}/settings/company`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .catch(() => ({ success: false }));
+
       try {
-        const [agentsRes, tripRes] = await Promise.all([agentsPromise, tripPromise]);
+        const [agentsRes, tripRes, settingsRes] = await Promise.all([agentsPromise, tripPromise, settingsPromise]);
+        if (settingsRes?.success && settingsRes.data?.trip?.exitBufferMin) {
+          setArrivalBuffers(settingsRes.data.trip.exitBufferMin);
+        }
         if (agentsRes.success) {
           const list = Array.isArray(agentsRes.data) ? agentsRes.data : [];
           // normalize fallback customer shape to agent shape
@@ -198,7 +207,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             setError(t("trips.edit.loadFailed"));
           }
         }
-      } catch {} finally { setLoadingData(false); }
+      } catch {} finally { setSettingsLoaded(true); setLoadingData(false); }
     }
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- t changes with language; reloading would reset unsaved edits
@@ -271,9 +280,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   // Auto-populate legs whenever flights/hotels change, keeping manual legs.
   // Edit mode regenerates too so edits to flights/hotels refresh the legs,
   // while user-made manual edits are preserved via mergeAutoLegs.
+  // Wait for the tenant buffers so a generated pickup uses the configured value.
   useEffect(() => {
-    setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || []) }));
-  }, [form.flights, form.hotels]);
+    if (!settingsLoaded) return;
+    setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers) }));
+  }, [form.flights, form.hotels, settingsLoaded, arrivalBuffers]);
 
   function saveDraft() {
     try {
@@ -369,7 +380,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         origin: l.origin, destination: l.destination, legDate: l.legDate,
         departureTime: l.departureTime || undefined,
         overnightFlag: l.overnight, routeType: l.routeType || undefined,
-        source: l.source || "manual",
+        source: normalizeSource(l.source),
         srcId: l.srcId || undefined,
         autoKey: l.autoKey || undefined,
         autoSig: l.autoSig || undefined,
@@ -438,7 +449,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       }
       try { localStorage.removeItem(DRAFT_KEY); } catch {}
       if (isEdit) router.push(`/dashboard/trips/${tripId}`);
-      else router.push(`/dashboard/trips/manager?highlight=${json.data.id}`);
+      else router.push(`/dashboard/trips/${json.data.id}`);
     } catch { setError(t("trips.new.networkError")); } finally { setSubmitting(false); }
   }
 
@@ -757,7 +768,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
                     {t("trips.new.manualLeg")}
                   </span>
                 )}
-                {leg.source === "hotel" && <span style={{ fontSize: 10, color: "var(--color-text-secondary)" }}>{t("trips.new.ziyarah")}</span>}
+                {leg.routeType === "ziyarah" && <span style={{ fontSize: 10, color: "var(--color-text-secondary)" }}>{t("trips.new.ziyarah")}</span>}
                 {leg.hotel ? <span style={{ fontSize: 10, color: "var(--color-text-tertiary)" }}>{leg.hotel}</span> : null}
               </div>
               <button type="button" className={styles.removeBtn} onClick={() => setForm((f: any) => ({ ...f, legs: f.legs.filter((_: any, i: number) => i !== idx) }))}>

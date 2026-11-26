@@ -3,14 +3,26 @@
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, MapPin, Bus, User, Clock, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil } from "lucide-react";
+import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil, Bus } from "lucide-react";
 import TripTimeline from "@/components/TripTimeline";
-import DriverAssignModal from "@/components/DriverAssignModal";
+import ProgressRing from "@/components/ProgressRing";
+import BulkAssignModal from "@/components/BulkAssignModal";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
 import "./print.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
+
+const LEG_STATUS_KEY: Record<string, string> = {
+  scheduled: "trips.dispatch.statusScheduled",
+  assigned: "trips.dispatch.statusAssigned",
+  en_route: "trips.dispatch.statusEnRoute",
+  at_pickup: "trips.dispatch.statusAtPickup",
+  picked_up: "trips.dispatch.statusPickedUp",
+  completed: "trips.dispatch.statusCompleted",
+  cancelled: "trips.dispatch.statusCancelled",
+  delayed: "trips.dispatch.statusDelayed",
+};
 
 export default function TripDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -27,8 +39,8 @@ export default function TripDetailPage() {
   const [delayReason, setDelayReason] = useState("");
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
-  const [showDriverAssign, setShowDriverAssign] = useState(false);
   const [showManifest, setShowManifest] = useState(false);
+  const [showBulkAssign, setShowBulkAssign] = useState(false);
   const [financials, setFinancials] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
   const [error, setError] = useState("");
@@ -154,71 +166,35 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
         </div>
       </div>
 
+      {trip.legs && trip.legs.length > 0 && trip.progress && (
+        <div className={styles.progressRow}>
+          <ProgressRing
+            percent={trip.progress.completionPercent || 0}
+            label={t("trips.detail.completion")}
+            subLabel={trip.progress.completionLabel}
+            color="#10b981"
+          />
+          <ProgressRing
+            percent={trip.progress.assignmentPercent || 0}
+            label={t("trips.detail.assignment")}
+            subLabel={trip.progress.assignmentLabel}
+            color="#2563eb"
+          />
+        </div>
+      )}
+
       <div className={styles.contentGrid}>
         <div className={styles.column}>
-          <div className={styles.card}>
-            <h3 className={styles.cardTitle}>{t("trips.detail.detailsTitle")}</h3>
-            <div className={styles.detailRow}>
-              <MapPin size={14} className={styles.detailIcon} />
-              <div><span className={styles.detailLabel}>{t("trips.detail.route")}</span><span>{trip.routeName || trip.routeId || "—"}</span></div>
-            </div>
-            <div className={styles.detailRow}>
-              <Bus size={14} className={styles.detailIcon} />
-              <div><span className={styles.detailLabel}>{t("trips.detail.bus")}</span><span>{trip.busPlate || trip.busId || "—"}</span></div>
-            </div>
-            <div className={styles.detailRow}>
-              <User size={14} className={styles.detailIcon} />
-              <div>
-                <span className={styles.detailLabel}>{t("roles.driver")}</span>
-                <span className={styles.driverRow}>
-                  {trip.driverName || trip.driverId || <span className={styles.muted}>{t("trips.detail.notAssigned")}</span>}
-                  {trip.driverConfirmationStatus && trip.driverConfirmationStatus !== "pending" && (
-                    <span className={styles.confirmBadge} data-status={trip.driverConfirmationStatus}>
-                      {trip.driverConfirmationStatus}
-                    </span>
-                  )}
-                  {canModify && (
-                    <button className={styles.assignDriverBtn} onClick={() => setShowDriverAssign(true)}>
-                      <UserCheck size={12} /> {trip.driverId ? t("trips.detail.change") : t("trips.detail.assign")}
-                    </button>
-                  )}
-                </span>
-              </div>
-            </div>
-            <div className={styles.detailRow}>
-              <Clock size={14} className={styles.detailIcon} />
-              <div>
-                <span className={styles.detailLabel}>{t("trips.detail.dateTime")}</span>
-                <span>{trip.scheduledDate ? formatDate(trip.scheduledDate, lang) : "—"} {t("trips.detail.at")} {trip.scheduledStartTime?.slice(0, 5) || "—"}</span>
-              </div>
-            </div>
-            <div className={styles.detailRow}>
-              <FileText size={14} className={styles.detailIcon} />
-              <div><span className={styles.detailLabel}>{t("trips.detail.type")}</span><span className={styles.typeTag}>{trip.tripType}</span></div>
-            </div>
-            {trip.scheduledEndTime && (
-              <div className={styles.detailRow}>
-                <Clock size={14} className={styles.detailIcon} />
-                <div><span className={styles.detailLabel}>{t("trips.detail.endTime")}</span><span>{trip.scheduledEndTime.slice(0, 5)}</span></div>
-              </div>
-            )}
-            {trip.notes && (
-              <div className={styles.detailRow}>
-                <FileText size={14} className={styles.detailIcon} />
-                <div><span className={styles.detailLabel}>{t("common.notes")}</span><span>{trip.notes}</span></div>
-              </div>
-            )}
-            {trip.tripType === "round" && (
-              <div className={styles.detailRow}>
-                <Route size={14} className={styles.detailIcon} />
-                <div><span className={styles.detailLabel}>{t("trips.detail.legs")}</span><span>{trip.legCount ?? trip.legs?.length ?? 0} {t("trips.detail.stopsAcross")} {trip.legs?.length ? new Set(trip.legs.map((l: any) => l.legDate)).size : 1} {t("trips.detail.dates")}</span></div>
-              </div>
-            )}
-          </div>
-
           {trip.legs && trip.legs.length > 0 && (
             <div className={styles.card}>
-              <h3 className={styles.cardTitle}><Route size={14} /> {t("trips.detail.legsTitle")}</h3>
+              <div className={styles.cardTitleRow}>
+                <h3 className={styles.cardTitle}><Route size={14} /> {t("trips.detail.legsTitle")}</h3>
+                {canModify && (
+                  <button className={styles.bulkBtn} onClick={() => setShowBulkAssign(true)}>
+                    <Bus size={12} /> {t("trips.detail.bulkAssign")}
+                  </button>
+                )}
+              </div>
               <div className={styles.legsTimeline}>
                 {trip.legs.map((leg: any, idx: number) => (
                   <div key={leg.id || idx} className={styles.legItem}>
@@ -227,12 +203,26 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                       {idx < trip.legs.length - 1 && <div className={styles.legLine} />}
                     </div>
                     <div className={styles.legContent}>
-                      <div className={styles.legPath}>{leg.legCode || `${trip.tripNumber || ""}-S${leg.legNo || idx + 1}`} · {leg.origin} → {leg.destination}{leg.hotel ? ` · ${leg.hotel}` : ""}</div>
+                      <div className={styles.legPath}>
+                        {leg.legCode || `${trip.tripNumber || ""}-S${leg.legNo || idx + 1}`} · {leg.origin} → {leg.destination}{leg.hotel ? ` · ${leg.hotel}` : ""}
+                        {leg.status && <span className={styles.legStatus}>{t(LEG_STATUS_KEY[leg.status] || leg.status)}</span>}
+                      </div>
                       <div className={styles.legMeta}>
                         {formatDate(leg.legDate, lang)}
                         {leg.departureTime && <> · {t("trips.detail.dep")} {leg.departureTime.slice(0, 5)}</>}
                         {leg.arrivalTime && <> · {t("trips.detail.arr")} {leg.arrivalTime.slice(0, 5)}</>}
                         {leg.overnightFlag && <span className={styles.overnightBadge}>{t("trips.detail.overnight")}</span>}
+                      </div>
+                      <div className={styles.legAssignLine}>
+                        {(leg.assignments || []).length === 0 ? (
+                          <span>{t("trips.dispatch.unassigned")}</span>
+                        ) : (
+                          (leg.assignments || []).map((a: any) => (
+                            <span key={a.id} className={styles.legAssignChip}>
+                              {a.plateNumber || "—"}{a.driverName ? ` · ${a.driverName}` : ""}
+                            </span>
+                          ))
+                        )}
                       </div>
                     </div>
                   </div>
@@ -608,15 +598,13 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           </div>
         </div>
       )}
-
-      {showDriverAssign && (
-        <DriverAssignModal
-          tripId={id}
-          currentDriverId={trip.driverId}
-          currentDriverName={trip.driverName}
-          currentConfirmationStatus={trip.driverConfirmationStatus}
-          onClose={() => setShowDriverAssign(false)}
-          onAssigned={() => { setShowDriverAssign(false); fetchTrip(); }}
+      {showBulkAssign && trip.legs?.length > 0 && (
+        <BulkAssignModal
+          open={showBulkAssign}
+          onClose={() => setShowBulkAssign(false)}
+          tripId={trip.id}
+          legs={trip.legs}
+          onAssigned={fetchTrip}
         />
       )}
     </div>

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as driverService from '../services/driverService';
+import { queryOne } from '../db';
 import { createDriverSchema, updateDriverSchema, listDriversQuerySchema, createDriverDocSchema } from '../validators/drivers';
 import { sendSuccess, sendPaginated } from '../utils/response';
 import { AppError } from '../utils/errors';
@@ -92,5 +93,32 @@ export async function getExpiringMedical(req: Request, res: Response, next: Next
     const days = parseInt(req.query.days as string) || 30;
     const drivers = await driverService.getExpiringMedicalFitness(req.user!.tenantId, days);
     return sendSuccess(res, drivers, 'Expiring medical fitness retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function getDriverSheet(req: Request, res: Response, next: NextFunction) {
+  try {
+    const isSuperAdmin = req.user!.roles.includes('super_admin');
+    const isTenantStaff = req.user!.roles.some((r: string) =>
+      ['company_admin', 'operations_manager', 'fleet_manager'].includes(r)
+    );
+    let driverId = req.params.id;
+    // A driver may only view their own sheet.
+    if (!isSuperAdmin && !isTenantStaff) {
+      const own = await queryOne<{ id: string }>(
+        'SELECT d.id FROM drivers d JOIN users u ON u.id = d.user_id WHERE u.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL',
+        [req.user!.id, req.user!.tenantId]
+      );
+      if (!own) return sendSuccess(res, { driver: null, date: null, legs: [] }, 'No driver record');
+      driverId = own.id;
+    }
+    const sheet = await driverService.getDriverSheet(
+      req.user!.tenantId,
+      driverId,
+      req.query.date as string | undefined,
+      req.query.startDate as string | undefined,
+      req.query.endDate as string | undefined,
+    );
+    return sendSuccess(res, sheet, 'Driver sheet retrieved');
   } catch (err) { next(err); }
 }

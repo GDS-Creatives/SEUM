@@ -17,7 +17,7 @@ export function errorHandler(err: Error, _req: Request, res: Response, _next: Ne
     return res.status(err.statusCode).json({
       success: false,
       error: {
-        code: errorCode(err.statusCode),
+        code: (err as any).code || errorCode(err.statusCode),
         message: err.message,
         details: err.errors || undefined,
       },

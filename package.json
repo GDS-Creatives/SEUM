@@ -15,7 +15,11 @@
     "setup": "cd backend && npx tsx src/setup-supabase.ts && npx tsx src/seed.ts",
     "migrate": "cd backend && npm run migrate",
     "seed": "cd backend && npm run seed",
-    "setup-supabase": "cd backend && npx tsx src/setup-supabase.ts"
+    "setup-supabase": "cd backend && npx tsx src/setup-supabase.ts",
+    "i18n:check": "tsx apps/web/scripts/check-i18n.ts apps/web",
+    "test:web": "cd apps/web && npm test",
+    "test:backend": "cd backend && npm test",
+    "verify": "npm run i18n:check && npm run test:web && npm run test:backend"
   },
   "devDependencies": {
     "concurrently": "^9.0.0"

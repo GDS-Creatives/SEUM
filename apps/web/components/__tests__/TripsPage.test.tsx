@@ -74,9 +74,9 @@ describe("TripsPage", () => {
   it("renders status indicators", async () => {
     render(<TripsPage />);
     await waitFor(() => {
-      const scheduled = screen.getAllByText(/scheduled/);
+      const scheduled = screen.getAllByText(/scheduled/i);
       expect(scheduled.length).toBeGreaterThanOrEqual(1);
-      const enRoute = screen.getAllByText(/en route/);
+      const enRoute = screen.getAllByText(/en route/i);
       expect(enRoute.length).toBeGreaterThanOrEqual(1);
     });
   });
@@ -87,7 +87,7 @@ describe("TripsPage", () => {
     });
     render(<TripsPage />);
     await waitFor(() => {
-      expect(screen.getByText("No trips found")).toBeDefined();
+      expect(screen.getByText("No legs scheduled for this period.")).toBeDefined();
     });
   });
 

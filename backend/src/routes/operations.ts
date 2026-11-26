@@ -34,6 +34,9 @@ router.patch('/trip-legs/:id', authenticate, requireRole(...OPS_WRITE), tripLegC
 router.patch('/trip-legs/:id/status', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLegStatus);
 router.get('/trip-legs/:id/assignments', authenticate, requireRole(...OPS_READ), tripLegController.listAssignments);
 router.post('/trip-legs/:id/assignments', authenticate, requireRole(...OPS_WRITE), tripLegController.addAssignment);
+router.post('/trip-legs/:id/assign-slots', authenticate, requireRole(...OPS_WRITE), tripLegController.assignLegSlots);
+router.post('/trips/:id/assign-legs-bulk', authenticate, requireRole(...OPS_WRITE), tripLegController.assignTripLegsBulk);
+router.get('/buses/availability', authenticate, requireRole(...OPS_READ), tripLegController.busAvailability);
 router.patch('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updateAssignment);
 router.delete('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.removeAssignment);
 router.get('/drivers/availability', authenticate, requireRole(...OPS_READ), tripLegController.driverAvailability);

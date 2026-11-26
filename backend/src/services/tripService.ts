@@ -5,7 +5,7 @@ import { config } from '../config';
 import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
 import { checkBusReadiness } from './fleetService';
-import { progressFromCounts } from './tripLegService';
+import { progressFromCounts, syncTripRollup } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput } from '../validators/operations';
@@ -41,6 +41,7 @@ interface TripLegRow {
   status: string | null; required_vehicle_count: number | null; vehicle_type: string | null;
   source: string | null; src_id: string | null; auto_key: string | null; auto_sig: string | null;
   started_at: string | null; completed_at: string | null;
+  pax_planned: number | null;
 }
 
 /** Next trip number TR-YYYY-NNNN per tenant (mirrors invoice numbering). */
@@ -78,6 +79,7 @@ function mapLeg(row: TripLegRow) {
     notes: row.notes,
     status: row.status || 'scheduled',
     requiredVehicleCount: row.required_vehicle_count ?? null,
+    passengerCount: Number(row.pax_planned ?? 0),
     vehicleType: row.vehicle_type || null,
     source: row.source || null,
     srcId: row.src_id || null,
@@ -561,7 +563,7 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
     const parent = await queryOne<{ trip_number: string | null }>(
       'SELECT trip_number FROM trips WHERE id = $1 AND tenant_id = $2', [tripId, tenantId]
     );
-    const parentNo = parent?.trip_number || 'TRIP';
+    const parentNo = parent?.trip_number || `TRIP-${tripId.slice(0, 8)}`;
     await transaction(async (client) => {
       const existingRes = await client.query(
         'SELECT id, leg_no FROM trip_legs WHERE trip_id = $1 ORDER BY leg_no', [tripId]
@@ -612,6 +614,8 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
         }
       }
     });
+    // Legs may have been recreated (assignments cascade), so rebuild the rollup.
+    await syncTripRollup(tenantId, tripId);
   }
 
   if (fields.length === 0) {

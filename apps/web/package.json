@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "i18n:check": "tsx scripts/check-i18n.ts ."
   },
   "dependencies": {
     "@seum/shared": "*",

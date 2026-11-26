@@ -2,20 +2,77 @@ import { apiEvents } from "@/lib/apiEvents";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
-// Patch global fetch to always send credentials (cookie-based auth)
-// and strip stale Authorization headers from localStorage
-if (typeof window !== 'undefined') {
-  const origFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    init = { ...init, credentials: 'include' };
-    if (init.headers) {
-      const h = init.headers as Record<string, string>;
-      if (h['Authorization']?.includes('null') || h['authorization']?.includes('null')) {
-        delete h['Authorization'];
-        delete h['authorization'];
+// Global fetch wrapper: cookie-based auth, silent token refresh, and a single
+// 401 → login redirect. Every screen calls raw fetch, so this is the one place
+// that guarantees an expired session never leaves stale data on the page.
+const REFRESH_URL = `${API_URL}/auth/refresh`;
+const origFetch = typeof window !== "undefined" ? window.fetch.bind(window) : null;
+let refreshPromise: Promise<boolean> | null = null;
+
+function isAuthEndpoint(url: string) {
+  return url.includes("/auth/login") || url.includes("/auth/refresh") || url.includes("/auth/logout");
+}
+
+function redirectToLogin() {
+  if (typeof window === "undefined") return;
+  if (window.location.pathname.startsWith("/login")) return;
+  try {
+    localStorage.removeItem("seum_user");
+    localStorage.removeItem("seum_access_token");
+  } catch {
+    /* storage unavailable */
+  }
+  window.location.href = "/login";
+}
+
+async function refreshSession(): Promise<boolean> {
+  if (!origFetch) return false;
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await origFetch(REFRESH_URL, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        return res.ok;
+      } catch {
+        return false;
+      } finally {
+        refreshPromise = null;
       }
+    })();
+  }
+  return refreshPromise;
+}
+
+function normalizeInit(init?: RequestInit): RequestInit {
+  const next: RequestInit = { ...(init || {}), credentials: "include" };
+  const headers = new Headers(next.headers as HeadersInit | undefined);
+  const auth = headers.get("Authorization") || headers.get("authorization");
+  if (auth && (auth.includes("null") || auth.includes("undefined"))) {
+    headers.delete("Authorization");
+    headers.delete("authorization");
+  }
+  next.headers = headers;
+  return next;
+}
+
+if (origFetch) {
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const normalized = normalizeInit(init);
+    const exec = () => origFetch(input instanceof Request ? input.clone() : input, normalized);
+
+    const res = await exec();
+    if (res.status !== 401 || isAuthEndpoint(url) || !url.startsWith(API_URL)) return res;
+
+    if (await refreshSession()) {
+      return exec();
     }
-    return origFetch(input, init);
+    redirectToLogin();
+    return res;
   };
 }
 
@@ -75,6 +132,7 @@ export class ApiError extends Error {
 export const api = {
   get: <T>(endpoint: string) => request<T>(endpoint),
   post: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "POST", body }),
+  put: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "PUT", body }),
   patch: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "PATCH", body }),
   delete: <T>(endpoint: string) => request<T>(endpoint, { method: "DELETE" }),
 };

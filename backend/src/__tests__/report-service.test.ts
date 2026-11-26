@@ -1,4 +1,4 @@
-import { query, queryOne } from '../db';
+﻿import { query, queryOne } from '../db';
 
 jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn() }));
 
@@ -6,40 +6,198 @@ const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
 const TID = 't1';
 
-beforeEach(() => { jest.resetAllMocks(); });
+beforeEach(() => {
+  jest.resetAllMocks();
+});
+
+/** The SQL of the first query made through a mock. */
+function sqlOf(mock: jest.Mock): string {
+  return String(mock.mock.calls[0]?.[0] ?? '');
+}
 
 describe('getTripSummary', () => {
-  it('returns trip summary stats', async () => {
-    mockQ1.mockResolvedValue({ total_trips: 10, scheduled: 2, en_route: 1, completed: 6, delayed: 1, cancelled: 0, completion_rate: 60, delay_rate: 10 });
+  it('returns leg-based summary stats and a total_legs alias', async () => {
+    mockQ1.mockResolvedValue({
+      total_trips: 10,
+      scheduled: 2,
+      en_route: 1,
+      completed: 6,
+      delayed: 1,
+      cancelled: 1,
+      completion_rate: 66.7,
+      delay_rate: 10,
+      on_time_rate: 83.3,
+    });
     const { getTripSummary } = require('../services/reportService');
     const r = await getTripSummary(TID, '2025-01-01', '2025-01-31');
     expect(r.total_trips).toBe(10);
+    expect(r.total_legs).toBe(10);
+    expect(r.on_time_rate).toBe(83.3);
+  });
+
+  it('returns zeroed stats for an empty range', async () => {
+    mockQ1.mockResolvedValue(null);
+    const { getTripSummary } = require('../services/reportService');
+    const r = await getTripSummary(TID, '1999-01-01', '1999-01-02');
+    expect(r).toEqual({
+      total_trips: 0,
+      scheduled: 0,
+      en_route: 0,
+      completed: 0,
+      delayed: 0,
+      cancelled: 0,
+      completion_rate: 0,
+      delay_rate: 0,
+      on_time_rate: 0,
+      total_legs: 0,
+    });
+  });
+
+  it('counts legs, not trips, and filters on leg_date', async () => {
+    mockQ1.mockResolvedValue(null);
+    const { getTripSummary } = require('../services/reportService');
+    await getTripSummary(TID, '2025-01-01', '2025-01-31');
+    const sql = sqlOf(mockQ1);
+    expect(sql).toContain('FROM trip_legs');
+    expect(sql).toContain('tl.leg_date');
+    expect(sql).not.toContain('scheduled_date');
+    expect(sql).toContain("tl.status <> 'cancelled'");
   });
 });
 
 describe('getDriverPerformance', () => {
-  it('returns driver perf data', async () => {
-    mockQ.mockResolvedValue([{ driver_name: 'John', total_trips: 15, completed_trips: 14, on_time_percentage: 93 }]);
+  it('maps leg-based driver rows', async () => {
+    mockQ.mockResolvedValue([
+      {
+        driver_id: 'd1',
+        driver_name: 'John',
+        total_trips: 15,
+        completed_trips: 14,
+        delayed_trips: 2,
+        cancelled_trips: 1,
+        on_time_pct: 85.7,
+        total_delay_minutes: 40,
+        avg_delay_minutes: 20,
+        avg_late_start_minutes: 4.5,
+      },
+    ]);
     const { getDriverPerformance } = require('../services/reportService');
     const r = await getDriverPerformance(TID, '2025-01-01', '2025-01-31');
     expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({
+      driverId: 'd1',
+      driverName: 'John',
+      totalTrips: 15,
+      completedTrips: 14,
+      onTimePct: 85.7,
+      totalDelayMinutes: 40,
+      avgLateStartMinutes: 4.5,
+    });
+  });
+
+  it('aggregates assignments per leg and never reads trips.delay_minutes', async () => {
+    mockQ.mockResolvedValue([]);
+    const { getDriverPerformance } = require('../services/reportService');
+    await getDriverPerformance(TID, '2025-01-01', '2025-01-31');
+    const sql = sqlOf(mockQ);
+    expect(sql).toContain('FROM trip_leg_assignments a');
+    expect(sql).toContain('tl.leg_date');
+    expect(sql).toContain('tl.delay_reason');
+    expect(sql).not.toContain('t.delay_minutes');
+    expect(sql).not.toContain('scheduled_date');
   });
 });
 
 describe('getRoutePerformance', () => {
-  it('returns route perf data', async () => {
-    mockQ.mockResolvedValue([{ route_name: 'R1', total_trips: 20, avg_delay_minutes: 5 }]);
+  it('maps leg-based route rows and parses distance', async () => {
+    mockQ.mockResolvedValue([
+      {
+        route_id: 'r1',
+        route_name: 'R1',
+        origin: 'Jeddah',
+        destination: 'Makkah',
+        distance_km: '78',
+        estimated_duration_minutes: 95,
+        total_trips: 20,
+        completed_trips: 18,
+        delayed_trips: 2,
+        delay_frequency_pct: 10,
+        avg_delay_minutes: 5,
+        max_delay_minutes: 15,
+        avg_start_deviation_minutes: 3,
+      },
+    ]);
     const { getRoutePerformance } = require('../services/reportService');
     const r = await getRoutePerformance(TID, '2025-01-01', '2025-01-31');
-    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ routeId: 'r1', distanceKm: 78, totalTrips: 20, maxDelayMinutes: 15 });
+  });
+
+  it('counts legs through trips.route_id', async () => {
+    mockQ.mockResolvedValue([]);
+    const { getRoutePerformance } = require('../services/reportService');
+    await getRoutePerformance(TID, '2025-01-01', '2025-01-31');
+    const sql = sqlOf(mockQ);
+    expect(sql).toContain('FROM trip_legs tl');
+    expect(sql).toContain('t.route_id');
+    expect(sql).toContain('tl.leg_date');
+    expect(sql).not.toContain('scheduled_date');
   });
 });
 
 describe('getBusUtilization', () => {
-  it('returns bus utilization data', async () => {
-    mockQ.mockResolvedValue([{ plate_number: 'BUS1', total_trips: 25, utilization_rate: 80 }]);
+  it('maps leg-based bus rows', async () => {
+    mockQ.mockResolvedValue([
+      {
+        bus_id: 'b1',
+        plate_number: 'BUS1',
+        make: 'Toyota',
+        model: 'Coaster',
+        year: 2022,
+        total_trips: 25,
+        completed_trips: 20,
+        delayed_trips: 2,
+        cancelled_trips: 1,
+        avg_delay_minutes: 6,
+        total_delay_minutes: 12,
+      },
+    ]);
     const { getBusUtilization } = require('../services/reportService');
     const r = await getBusUtilization(TID, '2025-01-01', '2025-01-31');
-    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ busId: 'b1', totalTrips: 25, completedTrips: 20, totalDelayMinutes: 12 });
+  });
+
+  it('counts distinct legs per assigned bus', async () => {
+    mockQ.mockResolvedValue([]);
+    const { getBusUtilization } = require('../services/reportService');
+    await getBusUtilization(TID, '2025-01-01', '2025-01-31');
+    const sql = sqlOf(mockQ);
+    expect(sql).toContain('COUNT(DISTINCT l.leg_id)');
+    expect(sql).toContain('FROM trip_leg_assignments a');
+    expect(sql).toContain('tl.leg_date');
+    expect(sql).not.toContain('t.bus_id');
+    expect(sql).not.toContain('scheduled_date');
+  });
+});
+
+describe('CSV export', () => {
+  it('exports driver performance from the leg-based rows', async () => {
+    mockQ.mockResolvedValue([
+      {
+        driver_id: 'd1',
+        driver_name: 'John',
+        total_trips: 2,
+        completed_trips: 1,
+        delayed_trips: 1,
+        cancelled_trips: 0,
+        on_time_pct: 0,
+        total_delay_minutes: 10,
+        avg_delay_minutes: 10,
+        avg_late_start_minutes: 0,
+      },
+    ]);
+    const { exportDriverPerformanceCSV } = require('../services/reportService');
+    const csv = await exportDriverPerformanceCSV(TID, '2025-01-01', '2025-01-31');
+    expect(csv.split('\n')[0]).toContain('Total Legs');
+    expect(csv).toContain('"John"');
   });
 });

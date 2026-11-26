@@ -1,0 +1,409 @@
+﻿import { query, queryOne } from '../db';
+import { CodedError } from '../utils/errors';
+import { intervalsOverlap, isBeforeWindow } from '../utils/time';
+import { getTripSettings } from './companySettingsService';
+
+export interface LegStatusInput {
+  status: string;
+  paxActual?: number;
+  delayReason?: string;
+  estimatedAt?: string;
+  cancelReason?: string;
+}
+
+export interface StatusActor {
+  userId: string;
+  roles: string[];
+}
+
+export interface StatusLeg {
+  id: string;
+  tenant_id: string;
+  trip_id: string;
+  leg_no: number;
+  leg_code: string | null;
+  status: string;
+  pre_delay_status: string | null;
+  leg_type: string | null;
+  route_type: string | null;
+  origin: string;
+  destination: string;
+  leg_date: string;
+  departure_time: string | null;
+  arrival_time: string | null;
+  pickup_at: string | null;
+  pax_planned: number | null;
+  passenger_count: number;
+  required_vehicle_count: number | null;
+  trip_vehicles_required: number | null;
+  origin_location_id: string | null;
+  destination_location_id: string | null;
+  assignment_json: Array<{
+    id: string;
+    busId: string;
+    plateNumber: string | null;
+    capacitySeated: number;
+    driverId: string | null;
+    driverName: string | null;
+  }> | null;
+}
+
+const DISPATCH_ROLES = [
+  'super_admin',
+  'company_admin',
+  'operations_manager',
+  'fleet_manager',
+  'monitoring_control',
+  'customer_service',
+];
+
+export function requiredVehicles(leg: StatusLeg): number {
+  const value = leg.required_vehicle_count ?? leg.trip_vehicles_required ?? 1;
+  return Math.max(1, Number(value) || 1);
+}
+
+export function assignmentsOf(leg: StatusLeg) {
+  return leg.assignment_json || [];
+}
+
+/** Status the leg resumes to after a delay. */
+export function effectiveStatus(leg: StatusLeg): string {
+  if (leg.status !== 'delayed') return leg.status;
+  return leg.pre_delay_status || 'assigned';
+}
+
+function pickupDate(leg: StatusLeg): Date | null {
+  if (leg.pickup_at) {
+    const d = new Date(leg.pickup_at);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  if (leg.departure_time) {
+    const d = new Date(`${leg.leg_date}T${leg.departure_time}+03:00`);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return null;
+}
+
+function transitionError(from: string, to: string) {
+  return new CodedError('INVALID_LEG_TRANSITION', 422,
+    `Cannot move a ${from.replace('_', ' ')} leg to ${to.replace('_', ' ')}.`
+  );
+}
+
+async function assertDispatcherOrAssignedDriver(leg: StatusLeg, actor: StatusActor) {
+  const isDispatcher = actor.roles.some((role) => DISPATCH_ROLES.includes(role));
+  if (isDispatcher) return;
+  const assigned = assignmentsOf(leg).some((a) => a.driverId === actor.userId);
+  if (!assigned) {
+    throw new CodedError('NOT_YOUR_LEG', 403, 'This leg is not assigned to you.');
+  }
+}
+
+/** Seats, drivers, conflicts and licenses must all be ready before a leg starts. */
+async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
+  const assignments = assignmentsOf(leg);
+  const required = requiredVehicles(leg);
+
+  if (assignments.length === 0) {
+    throw new CodedError('ASSIGN_DRIVER_FIRST', 422, 'Assign a driver first.');
+  }
+  if (assignments.length < required) {
+    throw new CodedError('ASSIGN_MORE_VEHICLES', 422,
+      `${assignments.length} of ${required} required vehicles assigned.`
+    );
+  }
+  if (assignments.some((a) => !a.driverId)) {
+    throw new CodedError('ASSIGN_DRIVER_FIRST', 422, 'Assign a driver to every vehicle first.');
+  }
+
+  const drivers = assignments.map((a) => a.driverId!) as string[];
+  if (new Set(drivers).size !== drivers.length) {
+    throw new CodedError('DUPLICATE_DRIVER', 422, 'The same driver is assigned to more than one vehicle.');
+  }
+
+  const seats = assignments.reduce((sum, a) => sum + Number(a.capacitySeated || 0), 0);
+  const pax = Number(leg.pax_planned ?? leg.passenger_count ?? 0);
+  if (pax > 0 && seats < pax) {
+    throw new CodedError('SEATS_BELOW_PAX', 422,
+      `Seats below pax by ${pax - seats}. Add capacity or record a capacity override with a reason.`
+    );
+  }
+
+  await assertDriversAvailable(tenantId, leg, drivers);
+  await assertBusesAvailable(tenantId, leg);
+}
+
+async function assertDriversAvailable(tenantId: string, leg: StatusLeg, driverUserIds: string[]) {
+  const drivers = await query<any>(
+    `SELECT u.id, u.name, u.is_active, d.id AS driver_id, d.status AS driver_status, d.license_expiry
+       FROM users u
+       LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+      WHERE u.id = ANY($1::uuid[]) AND u.tenant_id = $2`,
+    [driverUserIds, tenantId]
+  );
+  const byUser = new Map(drivers.map((d: any) => [d.id, d]));
+
+  for (const userId of driverUserIds) {
+    const driver = byUser.get(userId);
+    if (!driver || !driver.is_active) {
+      throw new CodedError('DRIVER_UNAVAILABLE', 422, 'An assigned driver account is no longer active.');
+    }
+    if (driver.driver_status && driver.driver_status !== 'active') {
+      throw new CodedError('DRIVER_UNAVAILABLE', 422,
+        `Driver ${driver.name} is not active (${driver.driver_status}).`
+      );
+    }
+    if (driver.license_expiry && String(driver.license_expiry).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+      throw new CodedError('DRIVER_LICENSE_EXPIRED', 422,
+        `Driver ${driver.name} has an expired license (${driver.license_expiry}).`
+      );
+    }
+  }
+
+  const driverIds = drivers.map((d: any) => d.driver_id).filter(Boolean);
+  if (driverIds.length > 0) {
+    const leaves = await query<any>(
+      `SELECT driver_id, leave_type, start_date, end_date
+         FROM driver_leaves
+        WHERE tenant_id = $1 AND status = 'approved' AND deleted_at IS NULL
+          AND driver_id = ANY($2::uuid[])
+          AND start_date <= $3 AND end_date >= $3`,
+      [tenantId, driverIds, leg.leg_date]
+    );
+    if (leaves.length > 0) {
+      const leave = leaves[0];
+      throw new CodedError('DRIVER_ON_LEAVE', 422,
+        `An assigned driver is on approved ${leave.leave_type} leave (${leave.start_date} to ${leave.end_date}).`
+      );
+    }
+  }
+
+  const conflicts = await query<any>(
+    `SELECT a.driver_id, tl.leg_code, tl.origin, tl.destination,
+            tl.departure_time, tl.arrival_time, t.trip_number
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+      WHERE a.tenant_id = $1
+        AND a.driver_id = ANY($2::uuid[])
+        AND tl.leg_date = $3
+        AND tl.id <> $4
+        AND tl.status NOT IN ('completed', 'cancelled')`,
+    [tenantId, driverUserIds, leg.leg_date, leg.id]
+  );
+  const conflict = conflicts.find((c: any) =>
+    intervalsOverlap(leg.departure_time, leg.arrival_time, c.departure_time, c.arrival_time)
+  );
+  if (conflict) {
+    throw new CodedError('DRIVER_BUSY', 422,
+      `A driver is already on ${conflict.trip_number || 'another trip'} ${conflict.leg_code || ''} ` +
+        `(${conflict.origin} to ${conflict.destination}).`.trim()
+    );
+  }
+}
+
+async function assertBusesAvailable(tenantId: string, leg: StatusLeg) {
+  const busIds = assignmentsOf(leg).map((a) => a.busId);
+  if (busIds.length === 0) return;
+
+  const conflicts = await query<any>(
+    `SELECT a.bus_id, b.plate_number, tl.leg_code, tl.origin, tl.destination,
+            tl.departure_time, tl.arrival_time, t.trip_number
+       FROM trip_leg_assignments a
+       JOIN buses b ON b.id = a.bus_id
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+      WHERE a.tenant_id = $1
+        AND a.bus_id = ANY($2::uuid[])
+        AND tl.leg_date = $3
+        AND tl.id <> $4
+        AND tl.status NOT IN ('completed', 'cancelled')`,
+    [tenantId, busIds, leg.leg_date, leg.id]
+  );
+  const conflict = conflicts.find((c: any) =>
+    intervalsOverlap(leg.departure_time, leg.arrival_time, c.departure_time, c.arrival_time)
+  );
+  if (conflict) {
+    throw new CodedError('BUS_BUSY', 422,
+      `Bus ${conflict.plate_number} is already on ${conflict.trip_number || 'another trip'} ` +
+        `${conflict.leg_code || ''} (${conflict.origin} to ${conflict.destination}).`.trim()
+    );
+  }
+}
+
+/** Validate a status change. Throws a 422/403 CodedError with a stable code. */
+export async function assertLegTransition(
+  tenantId: string,
+  leg: StatusLeg,
+  input: LegStatusInput,
+  actor: StatusActor
+): Promise<void> {
+  const target = input.status;
+  const effective = effectiveStatus(leg);
+
+  if (target === 'delayed') {
+    if (leg.status === 'completed' || leg.status === 'cancelled') {
+      throw transitionError(leg.status, target);
+    }
+    if (!input.delayReason) {
+      throw new CodedError('DELAY_REASON_REQUIRED', 422, 'Enter a reason for the delay.');
+    }
+    if (!input.estimatedAt) {
+      throw new CodedError('DELAY_ETA_REQUIRED', 422, 'Enter a new estimated pickup time.');
+    }
+    return;
+  }
+
+  if (target === 'cancelled') {
+    if (leg.status === 'completed' || leg.status === 'cancelled') {
+      throw transitionError(leg.status, target);
+    }
+    if (!input.cancelReason) {
+      throw new CodedError('CANCEL_REASON_REQUIRED', 422, 'Enter a reason for cancelling the leg.');
+    }
+    return;
+  }
+
+  switch (target) {
+    case 'assigned': {
+      if (effective !== 'scheduled') throw transitionError(effective, target);
+      await assertReadyForDeparture(tenantId, leg);
+      return;
+    }
+    case 'en_route': {
+      if (effective !== 'scheduled' && effective !== 'assigned') {
+        throw transitionError(effective, target);
+      }
+      await assertReadyForDeparture(tenantId, leg);
+      await assertDispatcherOrAssignedDriver(leg, actor);
+
+      const settings = await getTripSettings(tenantId);
+      const pickup = pickupDate(leg);
+      if (pickup && isBeforeWindow(pickup, settings.legStartWindowMin)) {
+        throw new CodedError('LEG_START_TOO_EARLY', 422,
+          `This leg can only be started ${settings.legStartWindowMin} minutes before pickup.`
+        );
+      }
+      return;
+    }
+    case 'at_pickup': {
+      if (effective !== 'en_route') throw transitionError(effective, target);
+      return;
+    }
+    case 'picked_up': {
+      if (effective !== 'at_pickup') throw transitionError(effective, target);
+      if (input.paxActual === undefined || input.paxActual === null) {
+        throw new CodedError('PAX_ACTUAL_REQUIRED', 422, 'Enter the actual passenger count before marking picked up.');
+      }
+      return;
+    }
+    case 'completed': {
+      if (effective !== 'picked_up') throw transitionError(effective, target);
+      return;
+    }
+    default:
+      throw new CodedError('INVALID_LEG_STATUS', 422, `Unknown leg status ${target}.`);
+  }
+}
+
+/** Recompute trips.ops_status from the legs. Never set by hand. */
+export async function recalcTripOpsStatus(tenantId: string, tripId: string): Promise<string> {
+  const row = await queryOne<any>(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+            COUNT(*) FILTER (WHERE status IN ('en_route', 'at_pickup', 'picked_up', 'delayed'))::int AS active
+       FROM trip_legs
+      WHERE trip_id = $1 AND tenant_id = $2`,
+    [tripId, tenantId]
+  );
+
+  const total = Number(row?.total || 0);
+  const completed = Number(row?.completed || 0);
+  const cancelled = Number(row?.cancelled || 0);
+  const active = Number(row?.active || 0);
+
+  let status: string;
+  if (total === 0) status = 'confirmed';
+  else if (cancelled === total) status = 'cancelled';
+  else if (completed + cancelled === total && completed > 0) status = 'completed_waiting_closing';
+  else if (completed > 0 || active > 0) status = 'in_progress';
+  else status = 'confirmed';
+
+  await query(
+    `UPDATE trips
+        SET ops_status = $1, updated_at = NOW()
+      WHERE id = $2 AND tenant_id = $3 AND ops_status IS DISTINCT FROM $1`,
+    [status, tripId, tenantId]
+  );
+  return status;
+}
+
+function allowanceLegType(leg: StatusLeg): string {
+  if (leg.leg_type) return leg.leg_type;
+  switch (leg.route_type) {
+    case 'arrival':
+    case 'departure':
+    case 'intracity':
+    case 'ziyarah':
+      return leg.route_type;
+    case 'transfer':
+    case 'intercity':
+      return 'intercity';
+    default:
+      return 'intercity';
+  }
+}
+
+/**
+ * Completing a leg creates one pending allowance per assigned driver, using
+ * the best matching rule (city pair first, then leg type, then broadest).
+ * Safe to re-run: the (leg_id, driver_id) unique key prevents duplicates.
+ */
+export async function createAllowancesForLeg(tenantId: string, leg: StatusLeg): Promise<number> {
+  const drivers = await query<{ driver_id: string }>(
+    `SELECT DISTINCT d.id AS driver_id
+       FROM trip_leg_assignments a
+       JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+      WHERE a.trip_leg_id = $1 AND a.driver_id IS NOT NULL`,
+    [leg.id]
+  );
+  if (drivers.length === 0) return 0;
+
+  const cities = await queryOne<{ from_city: string | null; to_city: string | null }>(
+    `SELECT COALESCE(ol.city, tl.origin) AS from_city,
+            COALESCE(dl.city, tl.destination) AS to_city
+       FROM trip_legs tl
+       LEFT JOIN locations ol ON ol.id = tl.origin_location_id
+       LEFT JOIN locations dl ON dl.id = tl.destination_location_id
+      WHERE tl.id = $1`,
+    [leg.id]
+  );
+
+  const rule = await queryOne<{ id: string; amount: string }>(
+    `SELECT id, amount
+       FROM allowance_rules
+      WHERE tenant_id = $1 AND is_active = TRUE AND leg_type = $2
+        AND (from_city IS NULL OR from_city = $3)
+        AND (to_city IS NULL OR to_city = $4)
+      ORDER BY (from_city IS NOT NULL AND to_city IS NOT NULL) DESC,
+               (from_city IS NOT NULL) DESC,
+               amount DESC
+      LIMIT 1`,
+    [tenantId, allowanceLegType(leg), cities?.from_city ?? null, cities?.to_city ?? null]
+  );
+  if (!rule) return 0;
+
+  let inserted = 0;
+  for (const driver of drivers) {
+    const result = await query<{ id: string }>(
+      `INSERT INTO driver_allowances (tenant_id, driver_id, leg_id, amount, rule_id, status)
+       VALUES ($1, $2, $3, $4, $5, 'pending')
+       ON CONFLICT (leg_id, driver_id) DO NOTHING
+       RETURNING id`,
+      [tenantId, driver.driver_id, leg.id, rule.amount, rule.id]
+    );
+    inserted += result.length;
+  }
+  return inserted;
+}

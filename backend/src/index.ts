@@ -10,6 +10,7 @@ import { initSocketIO } from './realtime/socket';
 import authRoutes from './routes/auth';
 import tenantRoutes from './routes/tenants';
 import auditRoutes from './routes/audit';
+import settingsRoutes from './routes/settings';
 import userRoutes from './routes/users';
 import fleetRoutes from './routes/fleet';
 import notificationRoutes from './routes/notifications';
@@ -67,6 +68,7 @@ app.get('/api/v1/health', (_req, res) => {
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/tenants', tenantRoutes);
 app.use('/api/v1/audit-logs', auditRoutes);
+app.use('/api/v1/settings', settingsRoutes);
 app.use('/api/v1/users', userRoutes);
 app.use('/api/v1/fleet', fleetRoutes);
 app.use('/api/v1/notifications', notificationRoutes);

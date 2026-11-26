@@ -32,7 +32,7 @@ export const routeQuerySchema = z.object({
 
 // ─── Trips ───
 export const TRIP_TYPES = ['single', 'round'] as const;
-export const TRIP_LEG_STATUSES = ['scheduled', 'en_route', 'completed', 'cancelled'] as const;
+export const TRIP_LEG_STATUSES = ['scheduled', 'assigned', 'en_route', 'at_pickup', 'picked_up', 'delayed', 'completed', 'cancelled'] as const;
 export const TRIP_LEG_ROUTE_TYPES = ['arrival', 'departure', 'intercity', 'intracity', 'transfer', 'ziyarah'] as const;
 export const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const TIME_REGEX = /^\d{2}:\d{2}(:\d{2})?$/;
@@ -170,21 +170,58 @@ export const tripLegQuerySchema = z.object({
   status: z.enum(TRIP_LEG_STATUSES).optional(),
   tripId: z.string().uuid().optional(),
   search: z.string().optional(),
+  agent: z.string().optional(),
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(200).default(100),
 });
 
 export const updateLegStatusSchema = z.object({
   status: z.enum(TRIP_LEG_STATUSES),
+  /** Required when moving at_pickup → picked_up. */
+  paxActual: z.number().int().min(0).max(10000).optional(),
+  /** Required when moving any open leg → delayed. */
+  delayReason: z.string().min(3).max(500).optional(),
+  /** New estimated pickup time, ISO 8601. Required with delayReason. */
+  estimatedAt: z
+    .string()
+    .refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid estimated time')
+    .optional(),
+  /** Required when cancelling a leg. */
+  cancelReason: z.string().min(3).max(500).optional(),
 });
 
 export const legAssignmentSchema = z.object({
   busId: z.string().uuid('Bus is required'),
   driverId: z.string().uuid().nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
+  capacityOverrideReason: z.string().max(500).nullable().optional(),
 });
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();
+
+/** Bulk slot assignment: one entry per required vehicle slot. */
+export const bulkLegAssignmentSchema = z.object({
+  slots: z.array(
+    z.object({
+      slotIndex: z.number().int().min(0),
+      busId: z.string().uuid('Bus is required'),
+      driverId: z.string().uuid('Driver is required for each slot'),
+      notes: z.string().max(500).nullable().optional(),
+      capacityOverrideReason: z.string().max(500).nullable().optional(),
+    })
+  ).min(1, 'At least one slot is required'),
+  overrideReason: z.string().max(500).optional(),
+});
+export type BulkLegAssignmentInput = z.infer<typeof bulkLegAssignmentSchema>;
+
+/** Bulk assign the same bus + driver to multiple legs of one trip. */
+export const bulkTripAssignSchema = z.object({
+  busId: z.string().uuid('Bus is required'),
+  driverId: z.string().uuid('Driver is required'),
+  legIds: z.array(z.string().uuid()).min(1, 'At least one leg is required'),
+  overrideReason: z.string().max(500).optional(),
+});
+export type BulkTripAssignInput = z.infer<typeof bulkTripAssignSchema>;
 
 export const driverAvailabilityQuerySchema = z.object({
   date: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),

@@ -1,22 +1,327 @@
 "use client";
 
-import Link from "next/link";
-import { Construction, ArrowLeft } from "lucide-react";
-import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { useCallback, useEffect, useState } from "react";
+import { Settings2, Save, AlertCircle } from "lucide-react";
+import { api } from "@/services/api";
+import { useLanguage } from "@/lib/i18n";
+import styles from "./page.module.css";
+
+interface TripSettings {
+  exitBufferMin: Record<string, number>;
+  checkInMin: { international: number; domestic: number };
+  seatCapacity: Record<string, number>;
+  legStartWindowMin: number;
+  maxDrivingHoursPerDay: number;
+  minRestHours: number;
+  breakWarningHours: number;
+  licenseWarningDays: number;
+  unassignedAlertHours: number;
+  timezone: string;
+}
+
+const VEHICLES = [
+  { key: "Bus", labelKey: "settings.trip.vehicle.bus" },
+  { key: "Coaster", labelKey: "settings.trip.vehicle.coaster" },
+  { key: "Hiace", labelKey: "settings.trip.vehicle.hiace" },
+  { key: "Staria", labelKey: "settings.trip.vehicle.staria" },
+  { key: "GMC", labelKey: "settings.trip.vehicle.gmc" },
+  { key: "Sedan", labelKey: "settings.trip.vehicle.sedan" },
+];
+
+function NumberField({
+  id,
+  label,
+  hint,
+  value,
+  min,
+  max,
+  step,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className={styles.field}>
+      <label className={styles.label} htmlFor={id}>
+        {label}
+      </label>
+      <input
+        id={id}
+        className={styles.input}
+        type="number"
+        inputMode="numeric"
+        value={Number.isFinite(value) ? value : 0}
+        min={min}
+        max={max}
+        step={step ?? 1}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value === "" ? 0 : Number(e.target.value))}
+      />
+      {hint && <span className={styles.fieldHint}>{hint}</span>}
+    </div>
+  );
+}
 
 export default function CompanySettingsPage() {
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
+  const [form, setForm] = useState<TripSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await api.get<{ trip: TripSettings }>("/settings/company");
+      setForm(data.trip);
+    } catch (err: any) {
+      setError(err?.message || t("settings.trip.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), 3000);
+    return () => clearTimeout(timer);
+  }, [saved]);
+
+  const update = (patch: Partial<TripSettings>) => {
+    setSaved(false);
+    setForm((current) => (current ? { ...current, ...patch } : current));
+  };
+
+  const updateBuffer = (code: string, value: number) => {
+    setSaved(false);
+    setForm((current) =>
+      current ? { ...current, exitBufferMin: { ...current.exitBufferMin, [code]: value } } : current
+    );
+  };
+
+  const updateSeats = (vehicle: string, value: number) => {
+    setSaved(false);
+    setForm((current) =>
+      current ? { ...current, seatCapacity: { ...current.seatCapacity, [vehicle]: value } } : current
+    );
+  };
+
+  const save = async () => {
+    if (!form || saving) return;
+    setSaving(true);
+    setError("");
+    setSaved(false);
+    try {
+      const data = await api.put<{ trip: TripSettings }>("/settings/company", { trip: form });
+      setForm(data.trip);
+      setSaved(true);
+    } catch (err: any) {
+      setError(err?.message || t("settings.trip.saveFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <div style={{ padding: 60, textAlign: "center" }}>
-      <Construction size={48} style={{ color: "var(--color-text-tertiary)", marginBottom: 16, opacity: 0.4 }} />
-      <h1 style={{ margin: "0 0 8px", fontSize: 20, fontWeight: 700, color: "var(--color-text-primary)" }}>{t("admin.companySettings.title")}</h1>
-      <p style={{ margin: "0 0 24px", fontSize: 14, color: "var(--color-text-secondary)" }}>
-        {t("admin.companySettings.body")}
-      </p>
-      <Link href="/dashboard" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 16px", border: "1px solid var(--color-border)", borderRadius: "var(--radius-md)", color: "var(--color-text-primary)", fontSize: 13, textDecoration: "none" }}>
-        <ArrowLeft size={14} />
-        {t("admin.stub.back")}
-      </Link>
+    <div className={styles.page}>
+      <div className={styles.header}>
+        <Settings2 size={24} className={styles.headerIcon} />
+        <div>
+          <h1 className={styles.title}>{t("admin.companySettings.title")}</h1>
+          <p className={styles.subtitle}>{t("settings.trip.subtitle")}</p>
+        </div>
+      </div>
+
+      {error && (
+        <div className={styles.error} role="alert">
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {loading && <div className={styles.loading}>{t("common.loading")}</div>}
+
+      {!loading && !form && (
+        <div className={styles.loading}>
+          <div>{t("settings.trip.loadFailed")}</div>
+          <button type="button" className={styles.reloadBtn} onClick={load}>
+            {t("settings.trip.reload")}
+          </button>
+        </div>
+      )}
+
+      {!loading && form && (
+        <>
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.airportBuffers.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.airportBuffers.hint")}</p>
+            <div className={styles.grid}>
+              <NumberField
+                id="buffer-jed"
+                label={t("settings.trip.jed")}
+                value={form.exitBufferMin.JED ?? 90}
+                min={0}
+                max={600}
+                disabled={saving}
+                onChange={(value) => updateBuffer("JED", value)}
+              />
+              <NumberField
+                id="buffer-med"
+                label={t("settings.trip.med")}
+                value={form.exitBufferMin.MED ?? 60}
+                min={0}
+                max={600}
+                disabled={saving}
+                onChange={(value) => updateBuffer("MED", value)}
+              />
+              <NumberField
+                id="buffer-default"
+                label={t("settings.trip.otherAirports")}
+                value={form.exitBufferMin.default ?? 60}
+                min={0}
+                max={600}
+                disabled={saving}
+                onChange={(value) => updateBuffer("default", value)}
+              />
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.checkIn.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.checkIn.hint")}</p>
+            <div className={styles.grid}>
+              <NumberField
+                id="checkin-international"
+                label={t("settings.trip.international")}
+                value={form.checkInMin.international}
+                min={0}
+                max={720}
+                disabled={saving}
+                onChange={(value) =>
+                  update({ checkInMin: { ...form.checkInMin, international: value } })
+                }
+              />
+              <NumberField
+                id="checkin-domestic"
+                label={t("settings.trip.domestic")}
+                value={form.checkInMin.domestic}
+                min={0}
+                max={720}
+                disabled={saving}
+                onChange={(value) => update({ checkInMin: { ...form.checkInMin, domestic: value } })}
+              />
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.seats.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.seats.hint")}</p>
+            <div className={styles.grid}>
+              {VEHICLES.map((vehicle) => (
+                <NumberField
+                  key={vehicle.key}
+                  id={`seats-${vehicle.key}`}
+                  label={t(vehicle.labelKey)}
+                  value={form.seatCapacity[vehicle.key] ?? 0}
+                  min={1}
+                  max={200}
+                  disabled={saving}
+                  onChange={(value) => updateSeats(vehicle.key, value)}
+                />
+              ))}
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.limits.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.limits.hint")}</p>
+            <div className={styles.grid}>
+              <NumberField
+                id="leg-start-window"
+                label={t("settings.trip.legStartWindow")}
+                hint={t("settings.trip.legStartWindow.hint")}
+                value={form.legStartWindowMin}
+                min={0}
+                max={1440}
+                disabled={saving}
+                onChange={(value) => update({ legStartWindowMin: value })}
+              />
+              <NumberField
+                id="max-driving-hours"
+                label={t("settings.trip.maxDrivingHours")}
+                value={form.maxDrivingHoursPerDay}
+                min={1}
+                max={24}
+                disabled={saving}
+                onChange={(value) => update({ maxDrivingHoursPerDay: value })}
+              />
+              <NumberField
+                id="min-rest-hours"
+                label={t("settings.trip.minRestHours")}
+                value={form.minRestHours}
+                min={0}
+                max={24}
+                disabled={saving}
+                onChange={(value) => update({ minRestHours: value })}
+              />
+              <NumberField
+                id="break-warning-hours"
+                label={t("settings.trip.breakWarningHours")}
+                value={form.breakWarningHours}
+                min={0}
+                max={24}
+                step={0.5}
+                disabled={saving}
+                onChange={(value) => update({ breakWarningHours: value })}
+              />
+              <NumberField
+                id="license-warning-days"
+                label={t("settings.trip.licenseWarningDays")}
+                value={form.licenseWarningDays}
+                min={0}
+                max={365}
+                disabled={saving}
+                onChange={(value) => update({ licenseWarningDays: value })}
+              />
+              <NumberField
+                id="unassigned-alert-hours"
+                label={t("settings.trip.unassignedAlertHours")}
+                hint={t("settings.trip.unassignedAlertHours.hint")}
+                value={form.unassignedAlertHours}
+                min={0}
+                max={168}
+                disabled={saving}
+                onChange={(value) => update({ unassignedAlertHours: value })}
+              />
+            </div>
+          </section>
+
+          <div className={styles.footer}>
+            <button type="button" className={styles.saveBtn} onClick={save} disabled={saving}>
+              <Save size={15} />
+              {saving ? t("settings.trip.saving") : t("settings.trip.save")}
+            </button>
+            <span className={styles.saved} aria-live="polite">
+              {saved ? t("settings.trip.saved") : ""}
+            </span>
+          </div>
+        </>
+      )}
     </div>
   );
 }

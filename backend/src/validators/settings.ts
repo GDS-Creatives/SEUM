@@ -1,0 +1,38 @@
+import { z } from 'zod';
+
+const bufferRecord = z.record(z.string(), z.number().int().min(0).max(600));
+const seatRecord = z.record(z.string(), z.number().int().min(1).max(200));
+
+/**
+ * Partial payload for PUT /settings/company.
+ * Every field is optional; the service merges it over the current values.
+ */
+export const tripSettingsPatchSchema = z
+  .object({
+    exitBufferMin: bufferRecord.optional(),
+    checkInMin: z
+      .object({
+        international: z.number().int().min(0).max(720).optional(),
+        domestic: z.number().int().min(0).max(720).optional(),
+      })
+      .strict()
+      .optional(),
+    seatCapacity: seatRecord.optional(),
+    legStartWindowMin: z.number().int().min(0).max(1440).optional(),
+    maxDrivingHoursPerDay: z.number().int().min(1).max(24).optional(),
+    minRestHours: z.number().int().min(0).max(24).optional(),
+    breakWarningHours: z.number().min(0).max(24).optional(),
+    licenseWarningDays: z.number().int().min(0).max(365).optional(),
+    unassignedAlertHours: z.number().int().min(0).max(168).optional(),
+    timezone: z.string().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const companySettingsPatchSchema = z
+  .object({
+    trip: tripSettingsPatchSchema.optional(),
+  })
+  .strict();
+
+export type CompanySettingsPatch = z.infer<typeof companySettingsPatchSchema>;
+export type TripSettingsPatch = z.infer<typeof tripSettingsPatchSchema>;

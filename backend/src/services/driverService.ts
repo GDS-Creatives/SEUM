@@ -330,3 +330,76 @@ export async function getExpiringMedicalFitness(tenantId: string, days: number =
   );
   return rows.map(mapDriverWithUser);
 }
+
+/**
+ * Driver daily sheet: legs assigned to a driver for a date (default today) or
+ * a date range, ordered by date then pickup time. Includes pickup points,
+ * group leader and agent phone for the printable sheet.
+ */
+export async function getDriverSheet(
+  tenantId: string,
+  driverId: string,
+  date?: string,
+  startDate?: string,
+  endDate?: string
+) {
+  // Verify the driver exists and belongs to the tenant.
+  const driver = await queryOne<{ id: string; name: string }>(
+    `SELECT d.id, u.name FROM drivers d JOIN users u ON u.id = d.user_id
+     WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL`,
+    [driverId, tenantId]
+  );
+  if (!driver) throw new NotFoundError('Driver not found');
+
+  const conditions: string[] = ['tl.tenant_id = $1', 'a.driver_id = $2', 'tl.deleted_at IS NULL'];
+  const params: any[] = [tenantId, driverId];
+  let idx = 3;
+
+  if (date) { conditions.push(`tl.leg_date = $${idx++}`); params.push(date); }
+  else {
+    if (startDate) { conditions.push(`tl.leg_date >= $${idx++}`); params.push(startDate); }
+    if (endDate) { conditions.push(`tl.leg_date <= $${idx++}`); params.push(endDate); }
+    if (!startDate && !endDate) {
+      const today = new Date().toISOString().slice(0, 10);
+      conditions.push(`tl.leg_date = $${idx++}`); params.push(today);
+    }
+  }
+  conditions.push(`tl.status NOT IN ('completed', 'cancelled')`);
+
+  const where = conditions.join(' AND ');
+
+  const rows = await query<any>(
+    `SELECT tl.id AS leg_id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
+            tl.origin, tl.destination, tl.status,
+            COALESCE(NULLIF(pass.passenger_count, 0), t.no_of_pax, 0)::int AS pax,
+            t.group_leader, t.group_leader_no,
+            c.phone AS agent_phone,
+            b.id AS bus_id, b.plate_number AS bus_plate,
+            u.name AS driver_name
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       JOIN buses b ON b.id = a.bus_id
+       JOIN users u ON u.id = a.driver_id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS passenger_count FROM trip_passengers WHERE trip_id = t.id
+       ) pass ON true
+       LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
+      WHERE ${where}
+      ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
+    params
+  );
+
+  return {
+    driver: { id: driver.id, name: driver.name },
+    date: date || startDate || endDate || new Date().toISOString().slice(0, 10),
+    legs: rows.map((r: any) => ({
+      legId: r.leg_id, legCode: r.leg_code, legDate: r.leg_date,
+      departureTime: r.departure_time, arrivalTime: r.arrival_time,
+      origin: r.origin, destination: r.destination, status: r.status,
+      pax: r.pax, groupLeader: r.group_leader, groupLeaderNo: r.group_leader_no,
+      agentPhone: r.agent_phone,
+      busId: r.bus_id, busPlate: r.bus_plate, driverName: r.driver_name,
+    })),
+  };
+}

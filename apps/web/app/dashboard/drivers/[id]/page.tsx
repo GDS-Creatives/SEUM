@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Edit, User, Phone, Calendar, MapPin, FileText, AlertTriangle, Upload, Trash2, Clock, CheckCircle, XCircle } from "lucide-react";
+import { ArrowLeft, Edit, User, Phone, Calendar, MapPin, FileText, AlertTriangle, Upload, Trash2, Clock, CheckCircle, XCircle, ClipboardList } from "lucide-react";
 import DriverScheduleView from "@/components/DriverScheduleView";
 import { useLanguage, formatDate } from "@/lib/i18n";
 import styles from "./page.module.css";
@@ -134,6 +134,9 @@ export default function DriverProfilePage() {
         <Link href={`/dashboard/drivers/${id}/edit`} className={styles.editBtn}>
           <Edit size={14} /> {t("common.edit")}
         </Link>
+        <a href={`/dashboard/drivers/${id}/sheet`} className={styles.sheetBtn}>
+          <ClipboardList size={14} /> {t("drivers.sheet.print")}
+        </a>
       </div>
 
       {licDays !== null && licDays <= 30 && licDays > 0 && (

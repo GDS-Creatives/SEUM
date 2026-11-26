@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import * as legService from '../services/tripLegService';
 import {
+  bulkLegAssignmentSchema,
+  bulkTripAssignSchema,
   driverAvailabilityQuerySchema,
   legAssignmentSchema,
   tripLegQuerySchema,
@@ -9,6 +11,8 @@ import {
   updateTripLegSchema,
 } from '../validators/operations';
 import { sendSuccess, sendPaginated } from '../utils/response';
+
+const actorOf = (req: Request) => ({ userId: req.user!.userId, roles: req.user!.roles });
 
 export async function listDispatch(req: Request, res: Response, next: NextFunction) {
   try {
@@ -36,7 +40,7 @@ export async function updateLeg(req: Request, res: Response, next: NextFunction)
 export async function updateLegStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const input = updateLegStatusSchema.parse(req.body);
-    const leg = await legService.updateLegStatus(req.user!.tenantId, req.params.id, input.status);
+    const leg = await legService.updateLegStatus(req.user!.tenantId, req.params.id, input, actorOf(req));
     sendSuccess(res, leg, `Trip leg marked ${input.status.replace('_', ' ')}`);
   } catch (err) { next(err); }
 }
@@ -51,8 +55,24 @@ export async function listAssignments(req: Request, res: Response, next: NextFun
 export async function addAssignment(req: Request, res: Response, next: NextFunction) {
   try {
     const input = legAssignmentSchema.parse(req.body);
-    const result = await legService.addLegAssignment(req.user!.tenantId, req.params.id, input);
+    const result = await legService.addLegAssignment(req.user!.tenantId, req.params.id, input, actorOf(req));
     sendSuccess(res, result, 'Vehicle assigned to leg', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function assignLegSlots(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = bulkLegAssignmentSchema.parse(req.body);
+    const result = await legService.assignLegSlots(req.user!.tenantId, req.params.id, input, actorOf(req));
+    sendSuccess(res, result, 'Leg slots assigned');
+  } catch (err) { next(err); }
+}
+
+export async function assignTripLegsBulk(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = bulkTripAssignSchema.parse(req.body);
+    const result = await legService.assignTripLegsBulk(req.user!.tenantId, req.params.id, input, actorOf(req));
+    sendSuccess(res, result, 'Bulk trip leg assignment complete');
   } catch (err) { next(err); }
 }
 
@@ -60,7 +80,7 @@ export async function updateAssignment(req: Request, res: Response, next: NextFu
   try {
     const input = updateLegAssignmentSchema.parse(req.body);
     const result = await legService.updateLegAssignment(
-      req.user!.tenantId, req.params.id, req.params.assignmentId, input,
+      req.user!.tenantId, req.params.id, req.params.assignmentId, input, actorOf(req),
     );
     sendSuccess(res, result, 'Leg assignment updated');
   } catch (err) { next(err); }
@@ -69,9 +89,23 @@ export async function updateAssignment(req: Request, res: Response, next: NextFu
 export async function removeAssignment(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await legService.removeLegAssignment(
-      req.user!.tenantId, req.params.id, req.params.assignmentId,
+      req.user!.tenantId, req.params.id, req.params.assignmentId, actorOf(req),
     );
     sendSuccess(res, result, 'Leg assignment removed');
+  } catch (err) { next(err); }
+}
+
+export async function busAvailability(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { date, startTime, endTime, excludeLegId } = req.query;
+    const buses = await legService.getBusAvailability(
+      req.user!.tenantId,
+      String(date),
+      startTime ? String(startTime) : null,
+      endTime ? String(endTime) : null,
+      excludeLegId ? String(excludeLegId) : undefined,
+    );
+    sendSuccess(res, buses, 'Bus availability retrieved');
   } catch (err) { next(err); }
 }
 

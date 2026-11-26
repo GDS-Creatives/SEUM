@@ -1,0 +1,137 @@
+import { query, queryOne } from '../db';
+import type { TripSettingsPatch } from '../validators/settings';
+
+export interface TripSettings {
+  /** Airport exit buffer after landing, keyed by airport code, plus a fallback. */
+  exitBufferMin: Record<string, number>;
+  /** Minutes before departure the passenger must be at the airport. */
+  checkInMin: { international: number; domestic: number };
+  /** Usable seats per vehicle type. */
+  seatCapacity: Record<string, number>;
+  /** How early a leg may be started before pickup. */
+  legStartWindowMin: number;
+  maxDrivingHoursPerDay: number;
+  minRestHours: number;
+  breakWarningHours: number;
+  licenseWarningDays: number;
+  unassignedAlertHours: number;
+  timezone: string;
+}
+
+export const DEFAULT_TRIP_SETTINGS: TripSettings = {
+  exitBufferMin: { JED: 90, MED: 60, default: 60 },
+  checkInMin: { international: 240, domestic: 120 },
+  seatCapacity: { Bus: 45, Coaster: 22, Hiace: 11, Staria: 8, GMC: 6, Sedan: 4 },
+  legStartWindowMin: 180,
+  maxDrivingHoursPerDay: 10,
+  minRestHours: 8,
+  breakWarningHours: 4.5,
+  licenseWarningDays: 30,
+  unassignedAlertHours: 12,
+  timezone: 'Asia/Riyadh',
+};
+
+const TRIP_SETTINGS_KEY = 'trip';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Merge a stored/patch value over the defaults. Unknown keys are kept (seat
+ * types and airport codes are data, not schema), while missing keys fall back
+ * to the default so a later default change reaches every tenant.
+ */
+export function mergeTripSettings(
+  base: TripSettings,
+  patch: TripSettingsPatch | Record<string, unknown> | null | undefined
+): TripSettings {
+  if (!patch) return { ...base, exitBufferMin: { ...base.exitBufferMin }, checkInMin: { ...base.checkInMin }, seatCapacity: { ...base.seatCapacity } };
+
+  return {
+    exitBufferMin: isPlainObject(patch.exitBufferMin)
+      ? { ...base.exitBufferMin, ...(patch.exitBufferMin as Record<string, number>) }
+      : { ...base.exitBufferMin },
+    checkInMin: isPlainObject(patch.checkInMin)
+      ? { ...base.checkInMin, ...(patch.checkInMin as Partial<TripSettings['checkInMin']>) }
+      : { ...base.checkInMin },
+    seatCapacity: isPlainObject(patch.seatCapacity)
+      ? { ...base.seatCapacity, ...(patch.seatCapacity as Record<string, number>) }
+      : { ...base.seatCapacity },
+    legStartWindowMin:
+      typeof patch.legStartWindowMin === 'number' ? patch.legStartWindowMin : base.legStartWindowMin,
+    maxDrivingHoursPerDay:
+      typeof patch.maxDrivingHoursPerDay === 'number'
+        ? patch.maxDrivingHoursPerDay
+        : base.maxDrivingHoursPerDay,
+    minRestHours: typeof patch.minRestHours === 'number' ? patch.minRestHours : base.minRestHours,
+    breakWarningHours:
+      typeof patch.breakWarningHours === 'number' ? patch.breakWarningHours : base.breakWarningHours,
+    licenseWarningDays:
+      typeof patch.licenseWarningDays === 'number' ? patch.licenseWarningDays : base.licenseWarningDays,
+    unassignedAlertHours:
+      typeof patch.unassignedAlertHours === 'number'
+        ? patch.unassignedAlertHours
+        : base.unassignedAlertHours,
+    timezone: typeof patch.timezone === 'string' ? patch.timezone : base.timezone,
+  };
+}
+
+export async function getTripSettings(tenantId: string): Promise<TripSettings> {
+  const row = await queryOne<{ value: Record<string, unknown> | null }>(
+    `SELECT value FROM company_settings WHERE tenant_id = $1 AND setting_key = $2`,
+    [tenantId, TRIP_SETTINGS_KEY]
+  );
+  return mergeTripSettings(DEFAULT_TRIP_SETTINGS, row?.value ?? null);
+}
+
+export async function getCompanySettings(tenantId: string): Promise<{ trip: TripSettings }> {
+  return { trip: await getTripSettings(tenantId) };
+}
+
+export async function updateCompanySettings(
+  tenantId: string,
+  patch: TripSettingsPatch | undefined,
+  userId: string
+): Promise<{ trip: TripSettings }> {
+  const current = await getTripSettings(tenantId);
+  const merged = mergeTripSettings(current, patch);
+
+  await query(
+    `INSERT INTO company_settings (tenant_id, setting_key, value, updated_by)
+     VALUES ($1, $2, $3::jsonb, $4)
+     ON CONFLICT (tenant_id, setting_key)
+     DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+    [tenantId, TRIP_SETTINGS_KEY, JSON.stringify(merged), userId]
+  );
+
+  return { trip: merged };
+}
+
+/** Airport exit buffer: exact code when configured, otherwise the default. */
+export function resolveExitBuffer(settings: TripSettings, airportCode: string | null | undefined): number {
+  if (airportCode) {
+    const code = airportCode.trim().toUpperCase();
+    if (typeof settings.exitBufferMin[code] === 'number') return settings.exitBufferMin[code];
+  }
+  return settings.exitBufferMin.default;
+}
+
+/** Check-in minutes for an international or domestic departure. */
+export function resolveCheckIn(settings: TripSettings, international: boolean): number {
+  return international ? settings.checkInMin.international : settings.checkInMin.domestic;
+}
+
+/**
+ * Usable seats for a vehicle type. Matches case-insensitively and ignores
+ * spaces/punctuation so "coaster" and "Coaster " resolve to the same row.
+ */
+export function resolveSeatCapacity(settings: TripSettings, vehicleType: string | null | undefined): number | null {
+  if (!vehicleType) return null;
+  const normalize = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const wanted = normalize(vehicleType);
+  for (const [name, seats] of Object.entries(settings.seatCapacity)) {
+    if (normalize(name) === wanted) return seats;
+  }
+  return null;
+}

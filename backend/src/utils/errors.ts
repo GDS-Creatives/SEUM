@@ -43,3 +43,19 @@ export class ConflictError extends AppError {
     this.name = 'ConflictError';
   }
 }
+
+/**
+ * An AppError with a stable machine-readable code, e.g. ASSIGN_DRIVER_FIRST.
+ * Clients branch on `error.code`, not on the English message.
+ */
+export class CodedError extends AppError {
+  constructor(
+    public code: string,
+    statusCode: number,
+    message: string,
+    errors?: { field?: string; message: string }[]
+  ) {
+    super(statusCode, message, errors);
+    this.name = 'CodedError';
+  }
+}

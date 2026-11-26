@@ -22,5 +22,6 @@ router.delete('/:id/documents/:docId', authenticate, requireRole(...CAP.driverPr
 
 router.get('/expiring/licenses', authenticate, requireRole(...CAP.driverProfileRead), driverController.getExpiringLicenses);
 router.get('/expiring/medical', authenticate, requireRole(...CAP.driverProfileRead), driverController.getExpiringMedical);
+router.get('/:id/sheet', authenticate, requireRole(...CAP.driverProfileRead, ...CAP.driverSelfService), driverController.getDriverSheet);
 
 export default router;

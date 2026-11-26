@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { emptyLeg, computeLegs, mergeAutoLegs, sortLegs, shiftDateTime } from "../tripLegs";
+import { emptyLeg, computeLegs, mergeAutoLegs, sortLegs, shiftDateTime, normalizeSource } from "../tripLegs";
 
 const flights = [
   { _key: "f-arrival", flightNo: "SV101", airline: "Saudia", from: "DEL", to: "Jeddah", date: "2026-12-01", time: "09:00", flightType: "arrival" },
@@ -13,8 +13,8 @@ describe("trip leg helpers", () => {
   it("builds auto legs from flights and hotels", () => {
     const legs = computeLegs(flights, hotels);
     expect(legs).toHaveLength(2);
-    expect(legs[0]).toMatchObject({ origin: "Jeddah", destination: "Hilton Makkah", legDate: "2026-12-01", source: "flight", hotel: "Hilton Makkah" });
-    expect(legs[1]).toMatchObject({ origin: "Hilton Makkah", destination: "Hilton Makkah ZIYARAH", legDate: "2026-12-02", departureTime: "07:00", source: "hotel", hotel: "Hilton Makkah" });
+    expect(legs[0]).toMatchObject({ origin: "Jeddah", destination: "Hilton Makkah", legDate: "2026-12-01", source: "auto", routeType: "arrival", hotel: "Hilton Makkah" });
+    expect(legs[1]).toMatchObject({ origin: "Hilton Makkah", destination: "Hilton Makkah ZIYARAH", legDate: "2026-12-02", departureTime: "07:00", source: "auto", routeType: "ziyarah", hotel: "Hilton Makkah" });
     expect(legs.every((l) => !!l.autoKey)).toBe(true);
   });
 
@@ -61,13 +61,23 @@ describe("trip leg helpers", () => {
     expect(shiftDateTime("2026-12-05", "", -180)).toEqual({ date: "2026-12-05", time: "" });
   });
 
-  it("puts a departure pickup on the previous day when the flight is after midnight", () => {
+  it("puts a departure pickup before the flight using the JED exit buffer (90 min)", () => {
     const legs = computeLegs(
       [{ flightNo: "SV900", from: "Jeddah", date: "2026-12-05", time: "01:30", flightType: "departure" }],
       hotels
     );
-    const pickup = legs.find((l) => l.source === "flight");
-    expect(pickup).toMatchObject({ legDate: "2026-12-04", departureTime: "22:30" });
+    const pickup = legs.find((l) => l.routeType === "departure");
+    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "00:00" });
+  });
+
+  it("applies a 60 min exit buffer for non-JED airports (e.g. MED)", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV901", from: "Madinah", date: "2026-12-05", time: "01:30", flightType: "departure" }],
+      hotels
+    );
+    const pickup = legs.find((l) => l.routeType === "departure");
+    // Madinah IATA = MED → 60 min buffer → 01:30 - 60m = 00:30 on 2026-12-05
+    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "00:30" });
   });
 
   it("replaces an edited auto leg when its flight date changes, instead of duplicating it", () => {
@@ -77,7 +87,27 @@ describe("trip leg helpers", () => {
 
     const arrivals = moved.filter((l) => l.origin === "Jeddah");
     expect(arrivals).toHaveLength(1);
-    expect(arrivals[0]).toMatchObject({ legDate: "2026-12-02", departureTime: "09:00" });
+    // Jeddah = JED → 90 min arrival buffer: 09:00 + 90m = 10:30 on 2026-12-02
+    expect(arrivals[0]).toMatchObject({ legDate: "2026-12-02", departureTime: "10:30" });
+  });
+
+  it("client acceptance: a 14:00 JED landing yields a 15:30 pickup (JED +90 min arrival buffer)", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV101", from: "DEL", to: "Jeddah", date: "2026-12-01", time: "14:00", flightType: "arrival" }],
+      hotels
+    );
+    const arrival = legs.find((l) => l.routeType === "arrival");
+    expect(arrival).toMatchObject({ legDate: "2026-12-01", departureTime: "15:30" });
+  });
+
+  it("applies a 60 min arrival buffer for non-JED airports (e.g. MED)", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV102", from: "Riyadh", to: "Madinah", date: "2026-12-01", time: "14:00", flightType: "arrival" }],
+      hotels
+    );
+    const arrival = legs.find((l) => l.routeType === "arrival");
+    // Madinah = MED → 60 min buffer: 14:00 + 60m = 15:00 on 2026-12-01
+    expect(arrival).toMatchObject({ legDate: "2026-12-01", departureTime: "15:00" });
   });
 
   it("keeps an edited leg when only the flight number changes, since the route is unchanged", () => {
@@ -107,12 +137,38 @@ describe("trip leg helpers", () => {
     const merged = mergeAutoLegs([edited], [], hotels);
 
     expect(merged.some((l) => l.origin === "Jeddah")).toBe(false);
-    expect(merged.every((l) => l.source === "hotel")).toBe(true);
+    expect(merged.every((l) => l.source === "auto")).toBe(true);
   });
 
   it("keeps a manually added leg even when all source rows are removed", () => {
     const manual = { ...emptyLeg(), origin: "Makkah", destination: "Madinah", legDate: "2026-12-05" };
     expect(mergeAutoLegs([manual], [], [])).toHaveLength(1);
+  });
+
+  it("normalises legacy flight/hotel sources to the API enum", () => {
+    expect(normalizeSource("flight")).toBe("auto");
+    expect(normalizeSource("hotel")).toBe("auto");
+    expect(normalizeSource("auto")).toBe("auto");
+    expect(normalizeSource("manual")).toBe("manual");
+    expect(normalizeSource(undefined)).toBe("manual");
+  });
+
+  it("tags every generated leg with a route type the API accepts", () => {
+    const legs = computeLegs(
+      [
+        { flightNo: "SV1", from: "DEL", to: "Jeddah", date: "2026-12-01", time: "09:00", flightType: "arrival" },
+        { flightNo: "SV2", from: "Madinah", to: "DEL", date: "2026-12-06", time: "22:00", flightType: "departure" },
+      ],
+      [
+        { city: "Makkah", hotel: "Hilton Makkah", from: "2026-12-01", to: "2026-12-04" },
+        { city: "Madinah", hotel: "Anwar Madinah", from: "2026-12-04", to: "2026-12-06" },
+      ],
+    );
+    const allowed = ["arrival", "departure", "intercity", "intracity", "transfer", "ziyarah"];
+    expect(legs.every((l) => allowed.includes(l.routeType || ""))).toBe(true);
+    expect(legs.map((l) => l.routeType)).toEqual(
+      expect.arrayContaining(["arrival", "departure", "ziyarah", "transfer"]),
+    );
   });
 
   it("gives identical flight rows distinct source ids when they have row keys", () => {
@@ -123,5 +179,36 @@ describe("trip leg helpers", () => {
     const arrivals = legs.filter((l) => l.origin === "Jeddah");
     expect(arrivals).toHaveLength(2);
     expect(new Set(arrivals.map((l) => l.srcId)).size).toBe(2);
+  });
+
+  it("uses the tenant JED exit buffer for the arrival pickup", () => {
+    const jedFlight = [
+      { flightNo: "GA980", from: "DEL", to: "JED", date: "2026-12-01", time: "14:00", flightType: "arrival" },
+    ];
+    const arrival = (legs: ReturnType<typeof computeLegs>) =>
+      legs.find((l) => l.routeType === "arrival")!;
+
+    expect(arrival(computeLegs(jedFlight, hotels)).departureTime).toBe("15:30");
+
+    const custom = arrival(computeLegs(jedFlight, hotels, { JED: 120, MED: 60, default: 60 }));
+    expect(custom.departureTime).toBe("16:00");
+  });
+
+  it("uses the MED exit buffer and the default for an unlisted airport", () => {
+    const medFlight = [
+      { flightNo: "SV821", from: "DEL", to: "MED", date: "2026-12-06", time: "22:00", flightType: "arrival" },
+    ];
+    const med = computeLegs(medFlight, hotels, { JED: 90, MED: 45, default: 30 }).find(
+      (l) => l.routeType === "arrival",
+    )!;
+    expect(med.departureTime).toBe("22:45");
+
+    const ruhFlight = [
+      { flightNo: "SV1", from: "DEL", to: "RUH", date: "2026-12-06", time: "10:00", flightType: "arrival" },
+    ];
+    const ruh = computeLegs(ruhFlight, hotels, { JED: 90, MED: 45, default: 30 }).find(
+      (l) => l.routeType === "arrival",
+    )!;
+    expect(ruh.departureTime).toBe("10:30");
   });
 });

@@ -99,7 +99,9 @@ describe("FuelLogsPage", () => {
 });
 
 describe("FuelAnalyticsPage", () => {
-  function mockAnalyticsCalls(alertData = ALERT_CLEAR_MOCK) {
+  function mockAnalyticsCalls(
+    alertData: { success: boolean; data: { dropped: boolean; message: string | null } } = ALERT_CLEAR_MOCK
+  ) {
     // FuelAnalyticsPage does: fetch(/fuel/analytics), fetch(/fuel/efficiency-check)
     // The order in Promise.all is: analytics first, efficiency-check second
     mockFetch

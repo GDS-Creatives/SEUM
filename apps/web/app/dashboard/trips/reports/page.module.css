@@ -59,7 +59,7 @@
 .table tbody tr:last-child td { border-bottom: none; }
 .tableEmpty { text-align: center; color: var(--color-text-tertiary); padding: 32px !important; font-size: 12px; }
 
-.driverCell, .routeCell, .busCell { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.driverCell, .routeCell, .busCell { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .muted { color: var(--color-text-tertiary) !important; font-size: 11px !important; }
 .greenText { color: #10b981; font-weight: 600; }
 

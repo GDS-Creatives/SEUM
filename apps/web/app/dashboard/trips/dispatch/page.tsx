@@ -2,22 +2,20 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw } from "lucide-react";
+import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
+import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
+import LegAssignModal from "@/components/LegAssignModal";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
-
-const STATUS_COLORS: Record<string, string> = {
-  scheduled: "#3b82f6", en_route: "#10b981", completed: "#6b7280",
-  cancelled: "#ef4444", delayed: "#f59e0b",
-};
 
 type LegStatus = "scheduled" | "en_route" | "completed" | "cancelled";
 
 interface Leg {
   id: string; legId: string; tripId: string; tripNumber: string | null;
   tripTitle: string | null; tripStatus: string; routeName: string | null;
+  agentId: string | null; agentName: string | null;
   legNo: number | null; legCode: string | null; origin: string; destination: string;
   legDate: string; departureTime: string | null; arrivalTime: string | null;
   routeType: string | null; notes: string | null; status: string;
@@ -29,17 +27,20 @@ interface Leg {
 export default function DailyDispatchPage() {
   const router = useRouter();
   const { lang, t } = useLanguage();
+  const today = new Date().toISOString().slice(0, 10);
+  const twoDaysLater = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+
   const [legs, setLegs] = useState<Leg[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [dateFrom, setDateFrom] = useState(today);
+  const [dateTo, setDateTo] = useState(twoDaysLater);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 50;
-
-  const today = new Date().toISOString().slice(0, 10);
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [assignLeg, setAssignLeg] = useState<Leg | null>(null);
 
   const fetchLegs = useCallback(async () => {
     setLoading(true);
@@ -87,6 +88,11 @@ export default function DailyDispatchPage() {
         setLegs(legs.map((l) => l.id === leg.id ? json.data : l));
       }
     } catch {}
+  }
+
+  function openAssign(leg: Leg) {
+    setAssignLeg(leg);
+    setAssignOpen(true);
   }
 
   function legBusList(leg: Leg) {
@@ -167,52 +173,67 @@ export default function DailyDispatchPage() {
             <tr>
               <th style={{ width: 70 }}>{t("trips.dispatch.colSerial")}</th>
               <th style={{ width: 95 }}>{t("trips.dispatch.colTripSerial")}</th>
+              <th style={{ width: 100 }}>{t("trips.dispatch.colAgent")}</th>
               <th style={{ width: 95 }}>{t("trips.dispatch.colDate")}</th>
               <th style={{ width: 70 }}>{t("trips.dispatch.colTime")}</th>
               <th>{t("trips.dispatch.colOrigin")}</th>
               <th>{t("trips.dispatch.colDestination")}</th>
+              <th style={{ width: 70 }}>{t("trips.dispatch.colPax")}</th>
+              <th style={{ width: 100 }}>{t("trips.dispatch.colVehicles")}</th>
               <th style={{ width: 120 }}>{t("trips.dispatch.colBus")}</th>
               <th style={{ width: 110 }}>{t("trips.dispatch.colDriver")}</th>
               <th style={{ width: 95 }}>{t("trips.dispatch.colStatus")}</th>
-              <th style={{ width: 110 }}>{t("trips.dispatch.colCapacity")}</th>
-              <th style={{ width: 130 }}>{t("trips.dispatch.colWarnings")}</th>
-              <th style={{ width: 110 }}></th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colWarnings")}</th>
+              <th style={{ width: 110 }}>{t("trips.dispatch.colActions")}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={12} className={styles.tableEmpty}>{t("trips.dispatch.loading")}</td></tr>
+              <tr><td colSpan={14} className={styles.tableEmpty}>{t("trips.dispatch.loading")}</td></tr>
             ) : legs.length === 0 ? (
-              <tr><td colSpan={12} className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</td></tr>
+              <tr><td colSpan={14} className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</td></tr>
             ) : legs.map((leg) => (
               <tr key={leg.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}>
                 <td className={styles.serialCell}>{leg.legCode || `S${leg.legNo ?? ""}`}</td>
                 <td className={styles.muted}>{leg.tripNumber || "—"}</td>
+                <td className={styles.muted}>{leg.agentName || "—"}</td>
                 <td>{formatDate(leg.legDate, lang)}</td>
-                <td className={styles.timeCell}>
-                  <Clock size={10} />
-                  {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
+                <td>
+                  <span className={styles.timeCell}>
+                    <Clock size={10} />
+                    {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
+                  </span>
                 </td>
-                <td className={styles.routeCell}><MapPin size={11} /> {leg.origin}</td>
-                <td className={styles.routeCell}>{leg.destination}</td>
+                <td><span className={styles.routeCell}><MapPin size={11} /> {leg.origin}</span></td>
+                <td><span className={styles.routeCell}>{leg.destination}</span></td>
+                <td className={styles.paxCell}>{leg.passengerCount}</td>
+                <td className={styles.vehiclesCell}>
+                  {leg.assignedBusCount} of {leg.requiredVehicleCount ?? 1}
+                </td>
                 <td>{legBusList(leg)}</td>
-                <td className={styles.driverCell}>
-                  {leg.assignedDriverCount === 0 ? (
-                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
-                  ) : (
-                    leg.assignments.map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
-                  )}
+                <td>
+                  <span className={styles.driverCell}>
+                    {leg.assignedDriverCount === 0 ? (
+                      <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
+                    ) : (
+                      leg.assignments.map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
+                    )}
+                  </span>
                 </td>
                 <td>
-                  <span className={styles.statusDot} style={{ background: STATUS_COLORS[leg.status] || "#6b7280" }} />
-                  <span className={styles.statusLabel}>{t(`trips.dispatch.status${leg.status.charAt(0).toUpperCase() + leg.status.slice(1)}`) || leg.status}</span>
-                </td>
-                <td>
-                  {leg.totalCapacity > 0 ? `${leg.totalCapacity} / ${leg.passengerCount}` : `— / ${leg.passengerCount}`}
+                  <span className={styles.statusDot} style={{ background: statusColor(leg.status) }} />
+                  <span className={styles.statusLabel}>{t(statusKey(leg.status)) || statusFallback(leg.status)}</span>
                 </td>
                 <td>{warningsHtml(leg)}</td>
                 <td>
                   <div className={styles.statusActions}>
+                    <button
+                      className={styles.assignBtn}
+                      onClick={() => openAssign(leg)}
+                      disabled={loading}
+                    >
+                      <Plus size={11} /> {t("trips.dispatch.assign")}
+                    </button>
                     {statusOptions.map((o) => (
                       <button
                         key={o.value}
@@ -237,6 +258,15 @@ export default function DailyDispatchPage() {
           <span>{t("trips.list.page")} {page} {t("trips.list.of")} {totalPages}</span>
           <button disabled={page >= totalPages} onClick={() => setPage(page + 1)}>{t("trips.list.next")}</button>
         </div>
+      )}
+
+      {assignLeg && (
+        <LegAssignModal
+          open={assignOpen}
+          onClose={() => { setAssignOpen(false); setAssignLeg(null); }}
+          leg={assignLeg}
+          onAssigned={() => { setAssignOpen(false); setAssignLeg(null); fetchLegs(); }}
+        />
       )}
     </div>
   );

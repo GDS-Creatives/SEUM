@@ -106,7 +106,6 @@ export const NAV_SECTIONS: NavSection[] = [
     label: "Operations",
     items: [
       { label: "Trips", href: "/dashboard/trips", icon: Route, capability: "operationsRead" },
-      { label: "Trips Manager", href: "/dashboard/trips/manager", icon: ClipboardList, capability: "operationsWrite" },
       { label: "Import Trips", href: "/dashboard/trips/import", icon: Upload, capability: "operationsWrite" },
       { label: "Trip Calendar", href: "/dashboard/trips/calendar", icon: Calendar, capability: "operationsRead" },
       { label: "Daily Dispatch", href: "/dashboard/trips/dispatch", icon: CalendarDays, capability: "operationsRead" },
@@ -218,7 +217,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Audit Logs", href: "/dashboard/audit-logs", icon: ClipboardList, capability: "auditRead" },
       // Placeholders
       { label: "Company Reports", href: "/dashboard/company/reports", icon: BarChart3, capability: "companyDashboard", ready: false },
-      { label: "Settings", href: "/dashboard/company/settings", icon: Settings, capability: "companyDashboard", ready: false },
+      { label: "Settings", href: "/dashboard/company/settings", icon: Settings, capability: "companyDashboard" },
       { label: "Platform Settings", href: "/dashboard/settings", icon: Settings, capability: "platformAdmin", ready: false },
     ],
   },

@@ -115,6 +115,23 @@ export const driversEn: Record<string, string> = {
   "drivers.profile.deleteDocConfirm": "Delete this document?",
   "drivers.profile.noUser": "This driver has no user account linked yet.",
 
+  // ─── Driver daily sheet (dashboard/drivers/[id]/sheet) ───
+  "drivers.sheet.title": "Driver Daily Sheet",
+  "drivers.sheet.subtitle": "Legs in order · pickup points · group leader phone",
+  "drivers.sheet.driver": "Driver",
+  "drivers.sheet.date": "Date",
+  "drivers.sheet.noLegs": "No legs scheduled for this day",
+  "drivers.sheet.colTime": "Time",
+  "drivers.sheet.colRoute": "Route",
+  "drivers.sheet.colPax": "Pax",
+  "drivers.sheet.colBus": "Bus",
+  "drivers.sheet.colStatus": "Status",
+  "drivers.sheet.groupLeader": "Group leader",
+  "drivers.sheet.groupLeaderPhone": "Group leader phone",
+  "drivers.sheet.agentPhone": "Agent phone",
+  "drivers.sheet.print": "Print sheet",
+  "drivers.sheet.back": "Back to driver",
+
   // ─── Edit driver (dashboard/drivers/[id]/edit) ───
   "drivers.edit.backToProfile": "Back to Profile",
   "drivers.edit.title": "Edit Driver",
@@ -471,6 +488,23 @@ export const driversAr: Record<string, string> = {
   "drivers.profile.colExpiry": "الانتهاء",
   "drivers.profile.deleteDocConfirm": "حذف هذا المستند؟",
   "drivers.profile.noUser": "لم يُربط أي حساب مستخدم بهذا السائق بعد.",
+
+  // ─── ورقة السائق اليومية ───
+  "drivers.sheet.title": "ورقة السائق اليومية",
+  "drivers.sheet.subtitle": "المراحل مرتبة · نقاط الالتقاء · جوال قائد المجموعة",
+  "drivers.sheet.driver": "السائق",
+  "drivers.sheet.date": "التاريخ",
+  "drivers.sheet.noLegs": "لا توجد مراحل مجدولة لهذا اليوم",
+  "drivers.sheet.colTime": "الوقت",
+  "drivers.sheet.colRoute": "المسار",
+  "drivers.sheet.colPax": "الركاب",
+  "drivers.sheet.colBus": "الحافلة",
+  "drivers.sheet.colStatus": "الحالة",
+  "drivers.sheet.groupLeader": "قائد المجموعة",
+  "drivers.sheet.groupLeaderPhone": "جوال قائد المجموعة",
+  "drivers.sheet.agentPhone": "جوال الوكيل",
+  "drivers.sheet.print": "طباعة الورقة",
+  "drivers.sheet.back": "الرجوع إلى السائق",
 
   // ─── تعديل السائق ───
   "drivers.edit.backToProfile": "رجوع إلى الملف",

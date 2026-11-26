@@ -234,7 +234,7 @@ export default function TripReportsPage() {
                   <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.reports.noDriverData")}</td></tr>
                 ) : sortedDrivers.map((d: any) => (
                   <tr key={d.driverId}>
-                    <td className={styles.driverCell}><User size={12} />{d.driverName}</td>
+                    <td><span className={styles.driverCell}><User size={12} />{d.driverName}</span></td>
                     <td>{d.totalTrips}</td>
                     <td><span className={styles.pctBadge} data-good={d.onTimePct >= 80}>{d.onTimePct}%</span></td>
                     <td>{d.completedTrips}</td>
@@ -273,7 +273,7 @@ export default function TripReportsPage() {
                   <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.reports.noRouteData")}</td></tr>
                 ) : routes.map((r: any) => (
                   <tr key={r.routeId}>
-                    <td className={styles.routeCell}><Route size={12} />{r.routeName}</td>
+                    <td><span className={styles.routeCell}><Route size={12} />{r.routeName}</span></td>
                     <td className={styles.muted}>{r.origin} → {r.destination}</td>
                     <td>{r.distanceKm ? `${r.distanceKm} ${t("trips.reports.km")}` : "—"}</td>
                     <td>{r.totalTrips}</td>
@@ -314,7 +314,7 @@ export default function TripReportsPage() {
                   <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.reports.noBusData")}</td></tr>
                 ) : buses.map((b: any) => (
                   <tr key={b.busId}>
-                    <td className={styles.busCell}><Bus size={12} />{b.plateNumber}</td>
+                    <td><span className={styles.busCell}><Bus size={12} />{b.plateNumber}</span></td>
                     <td className={styles.muted}>{b.make} {b.model}</td>
                     <td>{b.year || "—"}</td>
                     <td>{b.totalTrips}</td>

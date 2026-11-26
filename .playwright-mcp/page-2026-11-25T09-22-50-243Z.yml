@@ -1,0 +1,215 @@
+- generic [active] [ref=e1]:
+  - link "Skip to content" [ref=e2] [cursor=pointer]:
+    - /url: "#main"
+  - banner [ref=e3]:
+    - generic [ref=e4]:
+      - link "iMunshi Labs home" [ref=e5] [cursor=pointer]:
+        - /url: /
+        - img "iMunshi Labs — Keeping an “i” on your AI" [ref=e6]
+      - navigation "Main" [ref=e7]:
+        - list [ref=e8]:
+          - listitem [ref=e9]:
+            - link "Home" [ref=e10] [cursor=pointer]:
+              - /url: /
+          - listitem [ref=e11]:
+            - link "About" [ref=e12] [cursor=pointer]:
+              - /url: /about.html
+          - listitem [ref=e13]:
+            - link "Services" [ref=e14] [cursor=pointer]:
+              - /url: /services.html
+          - listitem [ref=e15]:
+            - link "Products" [ref=e16] [cursor=pointer]:
+              - /url: /stitch.html
+          - listitem [ref=e17]:
+            - link "Let’s talk" [ref=e18] [cursor=pointer]:
+              - /url: /contact.html
+  - main [ref=e19]:
+    - generic [ref=e21]:
+      - generic [ref=e22]:
+        - generic [ref=e23]:
+          - generic [aria-hidden] [ref=e24]: 
+          - text: An AI software company that builds products and provides expert guidance
+        - heading "Keeping an “i” on your AI™" [level=1] [ref=e25]
+        - paragraph [ref=e26]: iMunshi Labs builds practical AI products and helps organizations successfully deploy them in the real world. From governance and evaluation to agentic workflows and day-two operations, we help keep an eye on what matters most.
+        - generic [ref=e27]:
+          - link "Explore products" [ref=e28] [cursor=pointer]:
+            - /url: /stitch.html
+            - text: Explore products
+            - generic [aria-hidden] [ref=e29]: 
+          - link "Book a free consultation" [ref=e30] [cursor=pointer]:
+            - /url: /contact.html
+      - img "Binoculars keeping watch over an AI system with evaluations, guardrails and observability in place" [ref=e32]
+    - generic [ref=e34]:
+      - generic [ref=e35]:
+        - generic [ref=e36]: Why “munshi”?
+        - heading "A trusted keeper of the details" [level=2] [ref=e37]
+        - paragraph [ref=e38]:
+          - text: In many South Asian languages a
+          - emphasis [ref=e39]: munshi
+          - text: "is an accountant or secretary — the person who keeps the records straight so everyone else can focus on the work. That is our philosophy: we keep an “i” (eye) on your business and help you reach your goals."
+        - paragraph [ref=e40]: Today, that eye is on AI. Models change monthly, agents take real actions, and costs can drift quietly. We make sure your AI is useful, safe, measurable and aligned to what the business actually needs.
+      - blockquote [ref=e41]: We solve the business problems in IT — and the IT problems in business.
+    - generic [ref=e43]:
+      - generic [ref=e44]:
+        - generic [ref=e45]: What we do
+        - heading "From AI pilot to production — and beyond" [level=2] [ref=e46]
+        - paragraph [ref=e47]: "Our own products, plus the help to adopt them: end-to-end delivery, or a scalable service you dial up and down as the project evolves."
+      - article [ref=e48]:
+        - generic [aria-hidden] [ref=e50]: 
+        - heading "Our products" [level=3] [ref=e51]
+        - paragraph [ref=e52]: Software products we build and run ourselves, designed for real-world operations.
+        - link "See our products" [ref=e53] [cursor=pointer]:
+          - /url: /stitch.html
+          - text: See our products
+          - generic [aria-hidden] [ref=e54]: 
+      - generic [ref=e55]:
+        - article [ref=e56]:
+          - generic [aria-hidden] [ref=e58]: 
+          - heading "AI strategy & readiness" [level=3] [ref=e59]
+          - paragraph [ref=e60]: Find the use cases worth doing, check your data and security readiness, and build a roadmap with clear ROI.
+          - link "Learn more" [ref=e61] [cursor=pointer]:
+            - /url: /services.html#ai
+            - text: Learn more
+            - generic [aria-hidden] [ref=e62]: 
+        - article [ref=e63]:
+          - generic [aria-hidden] [ref=e65]: 
+          - heading "Generative & agentic AI" [level=3] [ref=e66]
+          - paragraph [ref=e67]: Copilots, RAG-powered knowledge assistants, AI agents and MCP servers that connect models safely to your systems.
+          - link "Learn more" [ref=e68] [cursor=pointer]:
+            - /url: /services.html#ai
+            - text: Learn more
+            - generic [aria-hidden] [ref=e69]: 
+        - article [ref=e70]:
+          - generic [aria-hidden] [ref=e72]: 
+          - heading "AI governance & observability" [level=3] [ref=e73]
+          - paragraph [ref=e74]: Evaluations, guardrails, monitoring and cost controls — so you always know what your AI is doing and why.
+          - link "Learn more" [ref=e75] [cursor=pointer]:
+            - /url: /services.html#governance
+            - text: Learn more
+            - generic [aria-hidden] [ref=e76]: 
+        - article [ref=e77]:
+          - generic [aria-hidden] [ref=e79]: 
+          - heading "Software & web development" [level=3] [ref=e80]
+          - paragraph [ref=e81]: Cloud-native web and mobile apps, integrations and custom business applications, built to fit your existing IT.
+          - link "Learn more" [ref=e82] [cursor=pointer]:
+            - /url: /services.html#software
+            - text: Learn more
+            - generic [aria-hidden] [ref=e83]: 
+        - article [ref=e84]:
+          - generic [aria-hidden] [ref=e86]: 
+          - heading "Project & portfolio management" [level=3] [ref=e87]
+          - paragraph [ref=e88]: Portfolio governance, PMO as a Service and Agile or hybrid delivery that keeps initiatives on track.
+          - link "Learn more" [ref=e89] [cursor=pointer]:
+            - /url: /services.html#ppm
+            - text: Learn more
+            - generic [aria-hidden] [ref=e90]: 
+        - article [ref=e91]:
+          - generic [aria-hidden] [ref=e93]: 
+          - heading "Small business technology" [level=3] [ref=e94]
+          - paragraph [ref=e95]: Websites, cloud productivity and practical AI for small teams — the right tools without the big price tag.
+          - link "Learn more" [ref=e96] [cursor=pointer]:
+            - /url: /services.html#small-business
+            - text: Learn more
+            - generic [aria-hidden] [ref=e97]: 
+    - generic [ref=e99]:
+      - generic [ref=e100]:
+        - generic [ref=e101]: How we work
+        - heading "Technology as an asset, not an experiment" [level=2] [ref=e102]
+        - paragraph [ref=e103]: No cookie-cutter solutions. Every engagement follows the same simple, proven path.
+      - list [ref=e104]:
+        - listitem [ref=e105]:
+          - heading "Listen" [level=3] [ref=e106]
+          - paragraph [ref=e107]: We start with your goals, constraints and the problems your teams face every day.
+        - listitem [ref=e108]:
+          - heading "Understand" [level=3] [ref=e109]
+          - paragraph [ref=e110]: We map your operations, data and key requirements so business and IT agree on the objective.
+        - listitem [ref=e111]:
+          - heading "Recommend" [level=3] [ref=e112]
+          - paragraph [ref=e113]:
+            - text: Focused, cost-effective options — including when AI is
+            - emphasis [ref=e114]: not
+            - text: the right answer.
+        - listitem [ref=e115]:
+          - heading "Deliver & watch" [level=3] [ref=e116]
+          - paragraph [ref=e117]: End-to-end delivery, then ongoing monitoring so results keep improving after go-live.
+    - generic [ref=e119]:
+      - generic [ref=e120]:
+        - generic [ref=e121]: Why iMunshi Labs
+        - heading "Build. Operate. Advise." [level=2] [ref=e122]
+        - paragraph [ref=e123]: We build and run our own AI products. Our recommendations are informed by real operational experience, not theoretical frameworks.
+      - list [ref=e124]:
+        - listitem [ref=e125]:
+          - strong [ref=e126]: "Keep an “i” on real outcomes:"
+          - text: we focus on measurable business value, not AI for AI’s sake
+        - listitem [ref=e127]:
+          - strong [ref=e128]: "Product builders first:"
+          - text: we build and operate our own software products, including iMunshi STITCH™, giving us practical experience beyond traditional consulting
+        - listitem [ref=e129]:
+          - strong [ref=e130]: "Enterprise experience:"
+          - text: decades of experience delivering complex software, data and transformation initiatives
+        - listitem [ref=e131]:
+          - strong [ref=e132]: "AI governance built in:"
+          - text: security, observability, evaluation and responsible AI are foundational, not afterthoughts
+        - listitem [ref=e133]:
+          - strong [ref=e134]: "AI-first mindset:"
+          - text: we embed AI into products, workflows and business processes from day one
+        - listitem [ref=e135]: Vendor-neutral advice across leading AI models, clouds and tools
+        - listitem [ref=e136]: "Flexible engagement: pay for what you use and scale up or down"
+        - listitem [ref=e137]: Knowledge transfer so your team owns the result
+    - generic [ref=e140]:
+      - generic [ref=e141]:
+        - heading "Not sure where AI fits in your business?" [level=2] [ref=e142]
+        - paragraph [ref=e143]: Send us a short note. We will give you honest, practical advice on next steps — the first conversation is free.
+      - link "Start the conversation" [ref=e144] [cursor=pointer]:
+        - /url: /contact.html
+        - text: Start the conversation
+        - generic [aria-hidden] [ref=e145]: 
+  - contentinfo [ref=e146]:
+    - generic [ref=e147]:
+      - generic [ref=e148]:
+        - generic [ref=e149]:
+          - img "iMunshi Labs" [ref=e150]
+          - paragraph [ref=e151]:
+            - strong [ref=e152]: Keeping an “i” on your AI™
+            - text: AI products, intelligent solutions, and trusted delivery from Greater Boston.
+        - generic [ref=e153]:
+          - heading "Company" [level=4] [ref=e154]
+          - list [ref=e155]:
+            - listitem [ref=e156]:
+              - link "Home" [ref=e157] [cursor=pointer]:
+                - /url: /
+            - listitem [ref=e158]:
+              - link "About" [ref=e159] [cursor=pointer]:
+                - /url: /about.html
+            - listitem [ref=e160]:
+              - link "Products" [ref=e161] [cursor=pointer]:
+                - /url: /stitch.html
+            - listitem [ref=e162]:
+              - link "Contact" [ref=e163] [cursor=pointer]:
+                - /url: /contact.html
+        - generic [ref=e164]:
+          - heading "Services" [level=4] [ref=e165]
+          - list [ref=e166]:
+            - listitem [ref=e167]:
+              - link "AI solutions" [ref=e168] [cursor=pointer]:
+                - /url: /services.html#ai
+            - listitem [ref=e169]:
+              - link "AI governance" [ref=e170] [cursor=pointer]:
+                - /url: /services.html#governance
+            - listitem [ref=e171]:
+              - link "Software development" [ref=e172] [cursor=pointer]:
+                - /url: /services.html#software
+            - listitem [ref=e173]:
+              - link "Project management" [ref=e174] [cursor=pointer]:
+                - /url: /services.html#ppm
+        - generic [ref=e175]:
+          - heading "Get in touch" [level=4] [ref=e176]
+          - list [ref=e177]:
+            - listitem [ref=e178]:
+              - link "imunshilabs@gmail.com" [ref=e179] [cursor=pointer]:
+                - /url: mailto:imunshilabs@gmail.com
+            - listitem [ref=e180]:
+              - link "+1 617 701 6004" [ref=e181] [cursor=pointer]:
+                - /url: tel:+16177016004
+            - listitem [ref=e182]: Greater Boston, MA
+      - paragraph [ref=e184]: © 2026 iMunshi Labs. All rights reserved. Other product/company names mentioned herein may be trademarks of their respective owners.

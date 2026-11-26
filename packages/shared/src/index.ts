@@ -96,3 +96,5 @@ export interface Notification {
   isRead: boolean;
   createdAt: string;
 }
+
+export * from './tripLegs';
