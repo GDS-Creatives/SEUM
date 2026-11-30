@@ -1,8 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { X, CheckCircle2, SkipForward, HelpCircle, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  X,
+  CheckCircle2,
+  SkipForward,
+  HelpCircle,
+  RefreshCw,
+  AlertTriangle,
+  Bus,
+  UserRound,
+} from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
+import styles from "./AssignModals.module.css";
 
 interface BulkLeg {
   id: string;
@@ -17,16 +27,25 @@ interface BulkLeg {
   status: string;
 }
 
+type BusStatus = "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired";
+type DriverStatus = "available" | "busy" | "on_leave" | "expired";
+
 interface BusOption {
   id: string;
   plateNumber: string;
   vehicleType?: string | null;
   capacitySeated: number;
+  status: BusStatus;
+  conflictingLeg?: string | null;
 }
 
 interface DriverOption {
   id: string;
   name: string;
+  availability: DriverStatus;
+  conflictingLeg?: string | null;
+  licenseStatus?: string;
+  licenseLabel?: string | null;
 }
 
 interface BulkResult {
@@ -54,12 +73,33 @@ function interpolate(key: string, vars: Record<string, string | number>): string
   return out;
 }
 
+/** Worst status wins when a bus/driver is checked across several leg dates. */
+function worstBusStatus(a: BusStatus, b: BusStatus): BusStatus {
+  const rank: Record<BusStatus, number> = {
+    available: 0,
+    busy: 1,
+    in_maintenance: 2,
+    document_expired: 3,
+    out_of_service: 4,
+  };
+  return rank[b] > rank[a] ? b : a;
+}
+
+function worstDriverStatus(a: DriverStatus, b: DriverStatus): DriverStatus {
+  const rank: Record<DriverStatus, number> = {
+    available: 0,
+    busy: 1,
+    on_leave: 2,
+    expired: 3,
+  };
+  return rank[b] > rank[a] ? b : a;
+}
+
 export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigned }: BulkAssignModalProps) {
   const { t } = useLanguage();
   const [buses, setBuses] = useState<BusOption[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
-  const [busesLoading, setBusesLoading] = useState(false);
-  const [driversLoading, setDriversLoading] = useState(false);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [busId, setBusId] = useState("");
   const [driverId, setDriverId] = useState("");
@@ -85,57 +125,123 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
         .filter((l) => (l.assignments || []).length === 0)
         .map((l) => l.id)
     );
-    loadBuses();
-    loadDrivers();
-  }, [open, assignableLegs.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
-  async function loadBuses() {
-    setBusesLoading(true);
+  const selectedDates = useMemo(() => {
+    const list = selected.length > 0 ? assignableLegs.filter((l) => selected.includes(l.id)) : assignableLegs;
+    return Array.from(new Set(list.map((l) => l.legDate))).filter(Boolean);
+  }, [assignableLegs, selected]);
+
+  const loadAvailability = useCallback(async () => {
+    if (selectedDates.length === 0) {
+      setBuses([]);
+      setDrivers([]);
+      return;
+    }
+    setAvailabilityLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
-      const res = await fetch(`${API}/fleet/buses?pageSize=100`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const headers = { Authorization: `Bearer ${token}` };
+      const busByDate = await Promise.all(
+        selectedDates.map(async (date) => {
+          const params = new URLSearchParams({ date });
+          const res = await fetch(`${API}/operations/buses/availability?${params}`, { headers });
+          const json = await res.json();
+          return json.success && Array.isArray(json.data) ? json.data : [];
+        })
+      );
+      const driverByDate = await Promise.all(
+        selectedDates.map(async (date) => {
+          const params = new URLSearchParams({ date });
+          const res = await fetch(`${API}/operations/drivers/availability?${params}`, { headers });
+          const json = await res.json();
+          return json.success && json.data?.drivers ? json.data.drivers : [];
+        })
+      );
+
+      const busMap = new Map<string, BusOption>();
+      busByDate.flat().forEach((b: any) => {
+        const next: BusOption = {
+          id: b.id,
+          plateNumber: b.plateNumber || b.plate_number || "",
+          vehicleType: b.vehicleType || b.vehicle_type || null,
+          capacitySeated: Number(b.capacitySeated || b.capacity_seated || 0),
+          status: (b.status || "available") as BusStatus,
+          conflictingLeg: b.conflictingLeg || null,
+        };
+        const prev = busMap.get(next.id);
+        busMap.set(next.id, prev ? { ...next, status: worstBusStatus(prev.status, next.status) } : next);
       });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        setBuses(
-          json.data
-            .filter((b: any) => b.is_active !== false)
-            .map((b: any) => ({
-              id: b.id,
-              plateNumber: b.plate_number || b.plateNumber || "",
-              vehicleType: b.vehicle_type || b.vehicleType || null,
-              capacitySeated: Number(b.capacity_seated || b.capacitySeated || 0),
-            }))
-        );
-      }
+      setBuses(Array.from(busMap.values()).sort((a, b) => a.plateNumber.localeCompare(b.plateNumber)));
+
+      const driverMap = new Map<string, DriverOption>();
+      driverByDate.flat().forEach((d: any) => {
+        const next: DriverOption = {
+          id: d.id,
+          name: d.name,
+          availability: (d.availability || "available") as DriverStatus,
+          conflictingLeg: d.conflictingLeg || null,
+          licenseStatus: d.licenseStatus,
+          licenseLabel: d.licenseLabel || null,
+        };
+        const prev = driverMap.get(next.id);
+        driverMap.set(next.id, prev ? { ...next, availability: worstDriverStatus(prev.availability, next.availability) } : next);
+      });
+      setDrivers(Array.from(driverMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
     } catch {
       setBuses([]);
+      setDrivers([]);
     } finally {
-      setBusesLoading(false);
+      setAvailabilityLoading(false);
+    }
+  }, [selectedDates]);
+
+  useEffect(() => {
+    if (!open) return;
+    loadAvailability();
+  }, [open, loadAvailability]);
+
+  function busBlocked(bus: BusOption): boolean {
+    return bus.status !== "available";
+  }
+
+  function driverBlocked(driver: DriverOption): boolean {
+    return (
+      driver.availability !== "available" ||
+      driver.licenseStatus === "expired"
+    );
+  }
+
+  function busStatusLabel(bus: BusOption): string | null {
+    switch (bus.status) {
+      case "busy":
+        return `${t("trips.dispatch.busy")}${bus.conflictingLeg ? `: ${bus.conflictingLeg}` : ""}`;
+      case "in_maintenance":
+        return t("trips.dispatch.inMaintenance");
+      case "out_of_service":
+        return t("trips.dispatch.outOfService");
+      case "document_expired":
+        return t("trips.dispatch.documentExpired");
+      default:
+        return null;
     }
   }
 
-  async function loadDrivers() {
-    setDriversLoading(true);
-    try {
-      const token = localStorage.getItem("seum_access_token");
-      const res = await fetch(`${API}/drivers?page=1&pageSize=100`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const json = await res.json();
-      const driverList = Array.isArray(json.data) ? json.data : json.data?.drivers || [];
-      setDrivers(
-        driverList.map((d: any) => ({
-          id: d.id,
-          name: d.name || d.full_name || d.fullName || "",
-        }))
-      );
-    } catch {
-      setDrivers([]);
-    } finally {
-      setDriversLoading(false);
+  function driverStatusLabel(driver: DriverOption): string {
+    if (driver.availability === "busy") {
+      return `${t("trips.dispatch.busy")}${driver.conflictingLeg ? `: ${driver.conflictingLeg}` : ""}`;
     }
+    if (driver.availability === "on_leave") {
+      return t("trips.dispatch.driverOnLeave");
+    }
+    if (driver.availability === "expired" || driver.licenseStatus === "expired") {
+      return driver.licenseLabel || t("trips.dispatch.driverLicenseExpired");
+    }
+    if (driver.licenseStatus === "expiring" && driver.licenseLabel) {
+      return driver.licenseLabel;
+    }
+    return t("trips.dispatch.available");
   }
 
   function toggleLeg(id: string) {
@@ -150,6 +256,23 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
     setSelected([]);
   }
 
+  const selectedBus = buses.find((b) => b.id === busId);
+  const selectedDriver = drivers.find((d) => d.id === driverId);
+  const capacityWarning = (() => {
+    if (!selectedBus) return "";
+    const maxPax = Math.max(
+      0,
+      ...assignableLegs.filter((l) => selected.includes(l.id)).map((l) => Number(l.passengerCount || 0))
+    );
+    if (maxPax > 0 && selectedBus.capacitySeated > 0 && selectedBus.capacitySeated < maxPax) {
+      return interpolate(t("trips.dispatch.warnCapacityShortfall"), {
+        cap: selectedBus.capacitySeated,
+        pax: maxPax,
+      });
+    }
+    return "";
+  })();
+
   async function handleSubmit() {
     setError("");
     if (selected.length === 0) {
@@ -158,6 +281,10 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
     }
     if (!busId || !driverId) {
       setError(t("trips.dispatch.fillAllSlots"));
+      return;
+    }
+    if ((selectedBus && busBlocked(selectedBus)) || (selectedDriver && driverBlocked(selectedDriver))) {
+      setError(t("trips.dispatch.assignFailed"));
       return;
     }
     setLoading(true);
@@ -201,86 +328,86 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
   const hasResults = results !== null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true">
-      <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
-      <div className="relative w-full max-w-3xl mx-4 bg-surface border border-border rounded-xl shadow-2xl max-h-[90vh] flex flex-col">
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-semibold text-text">{t("trips.dispatch.bulkAssignTitle")}</h3>
-            <p className="text-xs text-text-secondary mt-1">{t("trips.dispatch.bulkAssignHint")}</p>
+    <div className={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="bulk-assign-title">
+      <div className={`${styles.modal} ${styles.modalWide}`}>
+        <div className={styles.header}>
+          <div className={styles.headerText}>
+            <h3 id="bulk-assign-title" className={styles.title}>
+              {t("trips.dispatch.bulkAssignTitle")}
+            </h3>
+            <p className={styles.subtitle}>{t("trips.dispatch.bulkAssignHint")}</p>
           </div>
-          <button type="button" onClick={onClose} className="text-text-tertiary hover:text-text">
-            <X size={18} />
+          <button type="button" onClick={onClose} className={styles.closeBtn} aria-label={t("common.close")}>
+            <X size={16} />
           </button>
         </div>
 
-        <div className="px-6 py-4 overflow-y-auto">
-          {/* Bus + Driver row */}
-          <div className="grid grid-cols-2 gap-4 mb-6">
-            <div className="space-y-2">
-              <label className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                {t("trips.dispatch.colBus")}
-              </label>
-              <select
-                value={busId}
-                onChange={(e) => setBusId(e.target.value)}
-                disabled={loading || busesLoading}
-                className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary cursor-not-allowed"
-              >
-                <option value="" disabled>
-                  {busesLoading ? t("common.loading") : t("trips.dispatch.selectBus")}
-                </option>
-                {buses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.plateNumber}
-                    {b.vehicleType ? ` · ${b.vehicleType}` : ""}
-                    {b.capacitySeated > 0 ? ` · ${b.capacitySeated} seats` : ""}
+        <div className={styles.body}>
+          <div className={styles.summary}>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>{t("trips.dispatch.colBus")}</span>
+              <span className={styles.summaryValue}>
+                <Bus size={12} />
+                <select
+                  value={busId}
+                  onChange={(e) => setBusId(e.target.value)}
+                  disabled={loading || availabilityLoading}
+                  className={styles.select}
+                >
+                  <option value="">
+                    {availabilityLoading ? t("common.loading") : t("trips.dispatch.selectBus")}
                   </option>
-                ))}
-              </select>
-              {busesLoading && (
-                <p className="text-[10px] text-text-tertiary">{t("common.loading")}</p>
-              )}
+                  {buses.map((b) => {
+                    const label = busStatusLabel(b);
+                    return (
+                      <option key={b.id} value={b.id} disabled={busBlocked(b)}>
+                        {b.plateNumber}
+                        {b.vehicleType ? ` · ${b.vehicleType}` : ""}
+                        {b.capacitySeated > 0 ? ` · ${b.capacitySeated} seats` : ""}
+                        {label ? ` · ${label}` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </span>
             </div>
-            <div className="space-y-2">
-              <label className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                {t("trips.dispatch.colDriver")}
-              </label>
-              <select
-                value={driverId}
-                onChange={(e) => setDriverId(e.target.value)}
-                disabled={loading || driversLoading}
-                className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary cursor-not-allowed"
-              >
-                <option value="" disabled>
-                  {driversLoading ? t("common.loading") : t("trips.dispatch.selectDriver")}
-                </option>
-                {drivers.map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </select>
-              {driversLoading && (
-                <p className="text-[10px] text-text-tertiary">{t("common.loading")}</p>
-              )}
+
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>{t("trips.dispatch.colDriver")}</span>
+              <span className={styles.summaryValue}>
+                <UserRound size={12} />
+                <select
+                  value={driverId}
+                  onChange={(e) => setDriverId(e.target.value)}
+                  disabled={loading || availabilityLoading}
+                  className={styles.select}
+                >
+                  <option value="">
+                    {availabilityLoading ? t("common.loading") : t("trips.dispatch.selectDriver")}
+                  </option>
+                  {drivers.map((d) => (
+                    <option key={d.id} value={d.id} disabled={driverBlocked(d)}>
+                      {d.name} · {driverStatusLabel(d)}
+                    </option>
+                  ))}
+                </select>
+              </span>
             </div>
           </div>
 
-          {/* Legs list */}
-          <div className="border border-border rounded-lg mb-6">
-            <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-bg">
-              <span className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                {t("trips.dispatch.bulkLegs")}
-              </span>
-              <span className="text-xs text-text-secondary">
-                ({selected.length}/{assignableLegs.length})
+          <div className={styles.section}>
+            <div className={styles.toolbar}>
+              <span className={styles.sectionTitle}>{t("trips.dispatch.bulkLegs")}</span>
+              <span className={styles.sectionMeta}>
+                {selected.length}/{assignableLegs.length}
               </span>
             </div>
-            <div className="px-2 pb-2 flex items-center justify-between gap-2 text-xs">
+            <div className={styles.toolbar}>
               <button
                 type="button"
                 onClick={selectAll}
                 disabled={loading || selected.length === assignableLegs.length}
-                className="px-2 py-1 text-text-secondary hover:text-text underline-offset-4 hover:underline disabled:opacity-50"
+                className={styles.linkBtn}
               >
                 {t("trips.dispatch.bulkSelectAll")}
               </button>
@@ -288,15 +415,16 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
                 type="button"
                 onClick={selectNone}
                 disabled={loading || selected.length === 0}
-                className="px-2 py-1 text-text-secondary hover:text-text underline-offset-4 hover:underline disabled:opacity-50"
+                className={styles.linkBtn}
               >
                 {t("trips.dispatch.bulkClear")}
               </button>
             </div>
-            <div className="divide-y divide-border max-h-64 overflow-y-auto">
+
+            <div className={styles.legList}>
               {assignableLegs.length === 0 ? (
-                <div className="px-4 py-4 text-center text-text-secondary text-sm">
-                  {t("trips.dispatch.bulkNoLegs")}
+                <div className={styles.legRow}>
+                  <span className={styles.legMeta}>{t("trips.dispatch.bulkNoLegs")}</span>
                 </div>
               ) : (
                 assignableLegs.map((leg) => {
@@ -307,38 +435,40 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
                   return (
                     <label
                       key={leg.id}
-                      className={`flex items-start gap-3 px-3 py-3 cursor-pointer ${
-                        isSelected ? "bg-blue-50 border-l-2 border-l-blue-600" : "hover:bg-hover border-l-2 border-l-transparent"
-                      }`}
+                      className={[
+                        styles.legRow,
+                        isSelected ? styles.legRowSelected : "",
+                        alreadyAssigned ? styles.legRowDisabled : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                     >
                       <input
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleLeg(leg.id)}
                         disabled={loading || alreadyAssigned}
-                        className="mt-0.5 shrink-0 text-blue-600 border-gray-300 focus:ring-blue-500 disabled:opacity-50"
+                        className={styles.legCheck}
                       />
-                      <span className="flex-1">
-                        <span className="block text-sm text-text font-medium">
+                      <span className={styles.legMain}>
+                        <span className={styles.legTitle}>
                           {leg.legCode || leg.id.slice(0, 8)}
                         </span>
-                        <span className="block text-xs text-text-secondary">
+                        <span className={styles.legMeta}>
                           {leg.origin} → {leg.destination}
-                          {leg.legDate && ` · ${leg.legDate}`}
-                          {leg.departureTime && ` · ${leg.departureTime.slice(0, 5)}`}
-                          {leg.passengerCount > 0 && ` · ${leg.passengerCount} pax`}
+                          {leg.legDate ? ` · ${leg.legDate}` : ""}
+                          {leg.departureTime ? ` · ${leg.departureTime.slice(0, 5)}` : ""}
+                          {leg.passengerCount > 0 ? ` · ${leg.passengerCount} pax` : ""}
                         </span>
-                        <span className="block text-xs text-text-secondary">
+                        <span className={styles.legMeta}>
                           {assignedCount}/{required} assigned
                         </span>
                       </span>
                       {alreadyAssigned && (
-                        <span className="text-xs text-text-tertiary">Already assigned</span>
+                        <span className={styles.legAssigned}>{t("trips.dispatch.bulkAlreadyAssigned")}</span>
                       )}
                       {required > 1 && !alreadyAssigned && (
-                        <span className="text-xs text-amber-600 font-semibold">
-                          {required} vehicles
-                        </span>
+                        <span className={styles.legNeeded}>{required} vehicles</span>
                       )}
                     </label>
                   );
@@ -347,34 +477,35 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
             </div>
           </div>
 
-          {/* Override reason */}
           {!hasResults && (
-            <div className="mt-6">
-              <label className="block text-xs font-semibold uppercase tracking-wider text-text-secondary mb-2">
-                {t("trips.dispatch.overrideReason")}
-              </label>
-              <textarea
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                rows={2}
-                disabled={loading}
-                placeholder={t("trips.dispatch.overrideReasonPlaceholder")}
-                className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary disabled:opacity-50"
-              />
-              <p className="text-[10px] text-text-tertiary mt-1">
-                {t("trips.dispatch.overrideReasonHelper")}
-              </p>
+            <div className={styles.section}>
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>{t("trips.dispatch.overrideReason")}</label>
+                <textarea
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  rows={2}
+                  disabled={loading}
+                  placeholder={t("trips.dispatch.overrideReasonPlaceholder")}
+                  className={styles.textarea}
+                />
+                <span className={styles.fieldHint}>{t("trips.dispatch.overrideReasonHelper")}</span>
+              </div>
             </div>
           )}
 
-          {/* Results */}
+          {capacityWarning && (
+            <div className={`${styles.alert} ${styles.warn}`}>
+              <AlertTriangle size={14} className={styles.alertIcon} />
+              <span>{capacityWarning}</span>
+            </div>
+          )}
+
           {hasResults && resultCounts && (
-            <div className="mt-6 rounded-lg border border-border overflow-hidden">
-              <div className="px-4 py-3 border-b border-border bg-bg flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                  {t("trips.dispatch.bulkResults")}
-                </span>
-                <span className="text-sm font-medium text-text">
+            <div className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <span className={styles.sectionTitle}>{t("trips.dispatch.bulkResults")}</span>
+                <span className={styles.sectionMeta}>
                   {interpolate(t("trips.dispatch.bulkSuccess"), {
                     assigned: resultCounts.assigned,
                     skipped: resultCounts.skipped,
@@ -382,29 +513,27 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
                   })}
                 </span>
               </div>
-              <div className="divide-y divide-border max-h-60 overflow-y-auto">
+              <div className={styles.results}>
                 {results.map((r) => (
-                  <div key={r.legId} className="flex items-start gap-3 px-4 py-3 text-sm">
+                  <div key={r.legId} className={styles.resultRow}>
                     {r.status === "assigned" && (
-                      <CheckCircle2 size={14} className="text-emerald-600 mt-0.5 shrink-0" />
+                      <CheckCircle2 size={14} className={styles.resultIconOk} />
                     )}
                     {r.status === "skipped" && (
-                      <SkipForward size={14} className="text-red-600 mt-0.5 shrink-0" />
+                      <SkipForward size={14} className={styles.resultIconSkip} />
                     )}
                     {r.status === "needs_decision" && (
-                      <HelpCircle size={14} className="text-amber-600 mt-0.5 shrink-0" />
+                      <HelpCircle size={14} className={styles.resultIconDecision} />
                     )}
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-sm text-text font-medium truncate">
-                        {r.legCode || r.legId.slice(0, 8)}
-                      </span>
-                      <span className="block text-xs text-text-secondary">
+                    <span className={styles.legMain}>
+                      <span className={styles.legTitle}>{r.legCode || r.legId.slice(0, 8)}</span>
+                      <span className={styles.legMeta}>
                         {r.status === "assigned"
                           ? t("trips.dispatch.bulkAssigned")
                           : r.status === "skipped"
                             ? t("trips.dispatch.bulkSkipped")
                             : t("trips.dispatch.bulkNeedsDecision")}
-                        {r.reason && ` — ${r.reason}`}
+                        {r.reason ? ` — ${r.reason}` : ""}
                       </span>
                     </span>
                   </div>
@@ -414,19 +543,15 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
           )}
 
           {error && (
-            <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              {error}
+            <div className={styles.alert}>
+              <AlertTriangle size={14} className={styles.alertIcon} />
+              <span>{error}</span>
             </div>
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-border flex gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={loading}
-            className="flex-1 px-4 py-2 bg-surface border border-border rounded text-text text-sm font-semibold hover:bg-hover disabled:opacity-50"
-          >
+        <div className={styles.footer}>
+          <button type="button" onClick={onClose} disabled={loading} className={styles.btn}>
             {results ? t("common.close") : t("common.cancel")}
           </button>
           {!results && (
@@ -438,16 +563,17 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
                 selected.length === 0 ||
                 !busId ||
                 !driverId ||
-                busesLoading ||
-                driversLoading
+                availabilityLoading ||
+                (selectedBus ? busBlocked(selectedBus) : true) ||
+                (selectedDriver ? driverBlocked(selectedDriver) : true)
               }
-              className="flex-1 px-4 py-2 bg-primary border border-primary rounded text-white text-sm font-semibold hover:bg-primary-hover disabled:opacity-50"
+              className={`${styles.btn} ${styles.primaryBtn}`}
             >
               {loading ? (
-                <span className="flex items-center gap-2">
-                  <RefreshCw size={14} className="animate-spin" />
+                <>
+                  <RefreshCw size={13} className={styles.spinner} />
                   {t("common.saving")}
-                </span>
+                </>
               ) : (
                 t("trips.dispatch.bulkAssign")
               )}

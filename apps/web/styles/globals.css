@@ -14,27 +14,89 @@ body {
 
 /* ─── Scrollbar ─── */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--color-bg-subtle);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  background: var(--color-border-hover);
   border-radius: var(--radius-full);
+  border: 2px solid var(--color-bg-subtle);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-border-hover);
+  background: var(--color-text-secondary);
+}
+
+/* Horizontal scrollbar for wide tables - more visible */
+.tableWrap::-webkit-scrollbar-thumb,
+.legList::-webkit-scrollbar-thumb,
+.results::-webkit-scrollbar-thumb {
+  background: var(--color-text-secondary);
 }
 
 /* ─── Selection ─── */
 ::selection {
-  background: var(--color-primary-light);
+  background: var(--color-primary-subtle);
   color: var(--color-text-primary);
+}
+
+/* ─── Scroll hints for wide tables ─── */
+.scrollHint {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.scrollHintVisible {
+  opacity: 1;
+}
+
+.scrollHintIcon {
+  display: inline-block;
+  animation: scrollPulse 2s infinite;
+}
+
+@keyframes scrollPulse {
+  0%, 100% { transform: translateX(0); opacity: 1; }
+  50% { transform: translateX(6px); opacity: 0.6; }
+}
+
+/* Fade mask on right edge of scrollable tables */
+.scrollFade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 40px;
+  height: 100%;
+  background: linear-gradient(to right, transparent, var(--color-bg));
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.scrollFadeVisible {
+  opacity: 1;
 }
 
 /* ─── Utility ─── */

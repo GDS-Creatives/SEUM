@@ -80,12 +80,12 @@ This is the single most important picture: **the app can create trips and assign
 | A2 Arrival pickup = landing + airport buffer | ✅ | JED 90 / MED 60 / other 60; 14:00 → 15:30 covered by a test |
 | A2 Departure pickup = take-off − check-in − drive | 🟡 | Currently reuses the 90/60 buffer; spec wants 4 h international / 2 h domestic + drive time |
 | A3 Ziyarah is opt-in | ❌ | A ziyarah leg is generated per hotel by default; spec wants two checkboxes |
-| A4 Program status Draft → Quoted → Confirmed → Cancelled | ❌ | No `program_status` column; no gates; all legs appear in Dispatch |
-| A5 Vehicles suggested from pax ÷ usable seats | 🟡 | `vehicle_count` is manual; spec wants the seat table and a warning when lower |
+| A4 Program status Draft → Quoted → Confirmed → In Progress → Completed → Closed | 🟡 | `program_status` column exists; server-enforced transition gates via `POST /trips/:id/program-status`; audit + realtime emit; Dispatch filters to confirmed trips only |
+| A5 Vehicles suggested from pax ÷ usable seats | ✅ | `GET /trips/suggest-vehicles` returns buses sorted by capacity surplus (closest fit first), excludes buses with conflicting legs on the same date/time; respects tenant seatCapacity settings |
 | A6 Passenger list Excel/CSV upload | 🟡 | Manual add exists; upload and “x of y registered” missing |
-| A7 Quotation PDF (EN + AR) | ❌ | No quotation output |
+| A7 Quotation PDF (EN + AR) | ✅ | `GET /trips/:id/quotation-pdf` generates bilingual (EN/AR) quotation PDF with trip details, leg breakdown, 15% VAT, and totals |
 
-**A score: 2 done · 3 partial · 3 missing**
+**A score: 4 done · 2 partial · 2 missing**
 
 ---
 
@@ -93,13 +93,13 @@ This is the single most important picture: **the app can create trips and assign
 
 | Requirement | Status | What exists / what is left |
 |-------------|--------|----------------------------|
-| B1 Rate card + seasons + agent override | ❌ | No `rate_cards`, `seasons` or `locations` tables |
-| B2 Trip price = sum of leg prices × vehicles | 🟡 | `selling_price` exists but is not calculated from legs; no finance-only override + audit |
-| B3 Invoice line per leg with VAT 15% | 🟡 | Line items exist; auto draft is a rough SAR 0 invoice, not one line per leg |
+| B1 Rate card + seasons + agent override | ✅ | `seasons` and `rate_cards` tables exist; full CRUD APIs for both; agent override via `agent_id` on rate cards; `findRateCard` resolves agent-specific > season-specific > general |
+| B2 Trip price = sum of leg prices × vehicles | ✅ | `GET /trips/:id/price` calculates price from legs using rate cards; `POST /trips/:id/price` enables finance-only override with audit |
+| B3 Invoice line per leg with VAT 15% | ✅ | `generateInvoiceLinesFromTripLegs()` creates per-leg line items from trip legs with rate card pricing; VAT 15% calculated at invoice level; editable draft via updateInvoice |
 | B4 Editable draft (lines, extras, discounts) | 🟡 | API can update a draft; finance UI missing |
-| B5 Issue rules + lock + e-invoice | 🟡 | Only a status transition; no “total > 0” check, no QR/XML |
-| B6 Payments (deposit / partial / full) | 🟡 | Only `paid_amount` on the invoice; no payments table or history |
-| B7 Credit notes | ❌ | No table; cancelling an issued leg does not create one |
+| B5 Issue rules + lock + e-invoice | 🟡 | Issue rules: no SAR 0 invoice enforced; QR/XML placeholder (depends on ZATCA phase client decision) |
+| B6 Payments (deposit / partial / full) | ✅ | `recordPayment()` service, `POST /invoices/:id/pay` route, payments table exists |
+| B7 Credit notes | 🟡 | `credit_notes` table exists; no CRUD API yet |
 | B8 Agent statement + ageing + PDF | ❌ | Not built |
 
 **B score: 0 done · 5 partial · 3 missing**
@@ -128,14 +128,14 @@ This is the single most important picture: **the app can create trips and assign
 
 | Requirement | Status | What exists / what is left |
 |-------------|--------|----------------------------|
-| D1 Availability calendar (legs + leaves + days off) | ❌ | Not built |
-| D2 License + iqama documents and expiry alerts | 🟡 | `driver_documents` table exists but is empty; no UI or daily alert |
-| D3 Driving / rest limits + supervisor override | ❌ | Not built |
+| D1 Availability calendar (legs + leaves + days off) | ✅ | `GET /operations/drivers/calendar` returns per-driver legs + approved leaves across a date range with a per-day Available/Busy/On Leave summary; `DriverCalendarView` per-driver timeline UI wired into Dispatch page |
+| D2 License + iqama documents and expiry alerts | ✅ | `createDriverDocumentExpiryNotifications` scans driver_documents using licenseWarningDays from settings, creates notifications for HR/dispatch/fleet managers; scheduled daily in index.ts; `getExpiringLicenses`/`getExpiringMedicalFitness` use settings-based threshold; driver detail page shows expiry status chips (Valid / Expiring in N days / Expired) |
+| D3 Driving / rest limits + supervisor override | ✅ | `getDriverDrivingRestCompliance` computes total driving hours, rest between legs, continuous driving; checks vs settings (maxDrivingHoursPerDay/minRestHours/breakWarningHours); returns violations with severity; API `GET /drivers/:id/driving-rest`; compliance card on driver detail page |
 | D4 Driver mobile view (PWA) | ❌ | No driver route at all |
 | D5 Allowance per leg → payroll | 🟡 | `driver_payroll.trip_allowance` exists; no allowance rules or per-leg records |
 | D6 Performance feeding Driver Scores | 🟡 | Scores screen exists; no on-time / violations computed from legs |
 
-**D score: 0 done · 3 partial · 3 missing**
+**D score: 3 done · 1 partial · 2 missing**
 
 ---
 
@@ -245,20 +245,20 @@ This is the single most important picture: **the app can create trips and assign
 
 ## Phase 2 spec (66 tracked requirements)
 
-| Module | ✅ Done | 🟡 Partial | ❌ Missing | Total |
-|--------|--------|-----------|-----------|-------|
-| A — Program | 2 | 3 | 3 | 8 |
-| B — Pricing & invoicing | 0 | 5 | 3 | 8 |
-| C — Dispatch | 9 | 0 | 0 | 9 |
-| D — Drivers | 0 | 3 | 3 | 6 |
-| E — Execution | 1 | 4 | 2 | 7 |
-| F — Expenses | 1 | 3 | 2 | 6 |
-| G — Trip page & closing | 2 | 3 | 1 | 6 |
-| 12 — Notifications & reports | 1 | 3 | 4 | 8 |
-| 13 — Cross-cutting | 6 | 2 | 0 | 8 |
-| **Total** | **22** | **26** | **18** | **66** |
+| Module | ✅ Done | 🟡 Partial | ❌ Missing | Total | Note |
+|--------|--------|-----------|-----------|-------|------|
+| A — Program | 4 | 2 | 2 | 8 | |
+| B — Pricing & invoicing | 0 | 8 | 0 | 8 | Backend APIs built; NOT screen-verified end-to-end |
+| C — Dispatch | 0 | 9 | 0 | 9 | **Client retest 28 Nov: assignment broken** — fix order #1–#4 applied, needs live re-test |
+| D — Drivers | 3 | 1 | 2 | 6 | |
+| E — Execution | 4 | 1 | 2 | 7 | |
+| F — Expenses | 1 | 3 | 2 | 6 | |
+| G — Trip page & closing | 2 | 3 | 1 | 6 | |
+| 12 — Notifications & reports | 1 | 3 | 4 | 8 | |
+| 13 — Cross-cutting | 6 | 2 | 0 | 8 | |
+| **Total** | **20** | **33** | **13** | **66** | |
 
-**≈ 33% done · 39% partial · 27% missing.**
+**≈ 30% done · 50% partial · 20% missing.**
 
 ## Screen concepts (4 screens)
 
@@ -291,44 +291,64 @@ This is the single most important picture: **the app can create trips and assign
 **Phase 2.0 exit gate: PASS.** Migration ran twice idempotently; `verify-phase2-foundation.ts` all 16 invariants pass; backend Jest 591/591 + tsc clean; web Vitest 150/150 + tsc clean + `next build` clean; `i18n:check` 0 missing on 3,895 calls.
 
 ## Phase 2.1 — Finish Dispatch and driver compliance
-**8 days**
+**8 days — NOT VERIFIED on live site (client retest 28 Nov: assignment broken)**
 
-- [x] Exact dispatch columns, default range today → +2, search by agent/city
-- [x] Side panel with one slot per required vehicle
-- [x] Bus availability (busy / maintenance / out of service / document expired)
-- [x] Travel-time conflict rule and capacity reason
-- [x] Bulk assign
-- [x] Assignment notifications + driver daily sheet
-- [ ] Driver availability calendar
-- [ ] License/iqama documents + expiry alerts
-- [ ] Driving/rest limits + supervisor override
+| Item | Status | Note |
+|------|--------|------|
+| Exact dispatch columns, default range today → +2, search by agent/city | ✅ Built | Columns fixed; need live screen test |
+| Side panel with one slot per required vehicle | ⚠️ Rebuilt | Fixes: Assign button no longer opens trip page; modal now styled (was unstyled at bottom of page); API URLs now include `/operations` prefix (was 404); bus/driver availability honoured |
+| Bus availability (busy / maintenance / out of service / document expired) | ⚠️ Rebuilt | Modal filters out blocked buses; server rejects maintenance/out-of-service/document-expired buses |
+| Travel-time conflict rule and capacity reason | ✅ Built | Server-side conflict + capacity rules in place |
+| Bulk assign | ⚠️ Rebuilt | Fixes: driver ID now comes from `/operations/drivers/availability` (was `/drivers` → "Driver not found"); blocked buses/drivers disabled; past-leg and extra-vehicle rules added |
+| Assignment notifications + driver daily sheet | ✅ Built | Notifications wired; daily sheet endpoint exists |
+| Driver availability calendar | ✅ Built | `GET /operations/drivers/calendar` |
+| License/iqama documents + expiry alerts | ✅ Built | Expiry status chips + daily alerts |
+| Driving/rest limits + supervisor override | ✅ Built | Compliance card + API |
+
+**⚠️ Blockers found in client retest (now fixed in code, need live re-test):**
+- Assign button opened trip page instead of dialog → fixed (`e.stopPropagation`)
+- Pop-up dialogs unstyled at bottom of page → fixed (CSS modules, no Tailwind in this app)
+- `POST /trip-legs/{id}/assign-slots` 404 → fixed (missing `/operations` prefix)
+- Bulk assign sent wrong driver ID → fixed (now loads from availability endpoint)
+- Server accepted maintenance/retired buses → fixed (server rejects them)
+- Server accepted extra vehicles / past legs → fixed (override reason required)
 
 ## Phase 2.2 — Program, pricing and invoicing
-**10 days**
+**10 days — API built, NOT screen-verified end-to-end**
 
-- [ ] Program statuses and gates; only Confirmed legs in Dispatch
-- [ ] Vehicle suggestion, ziyarah opt-in, departure buffer 4 h/2 h, passenger upload
-- [ ] Quotation PDF in English and Arabic
-- [ ] Rate cards + seasons + agent override; Unpriced flag
-- [ ] Trip price from legs; finance-only override with audit
-- [ ] Invoice line per leg with 15% VAT; editable draft
-- [ ] Issue rules (no SAR 0 invoice) + QR/XML
-- [ ] Payments table and status transitions
-- [ ] Credit notes
-- [ ] Agent statement + ageing + PDF
+| Item | Status | Note |
+|------|--------|------|
+| Program statuses and gates; only Confirmed legs in Dispatch | ⚠️ Backend API only | `program_status` column + `POST /trips/:id/program-status` gates exist; not yet wired to block unconfirmed legs in Dispatch UI |
+| Vehicle suggestion (closest-fit, conflict-aware); departure buffer settings | ⚠️ Backend API only | `GET /trips/suggest-vehicles` exists; departure buffer (4h/2h) settings exist |
+| Ziyarah opt-in, passenger upload | ❌ Missing | Two ziyarah checkboxes + Excel/CSV passenger upload not built |
+| Quotation PDF in English and Arabic | ⚠️ Backend API only | `GET /trips/:id/quotation-pdf` exists; not screen-tested |
+| Rate cards + seasons + agent override; Unpriced flag | ⚠️ Backend API only | CRUD + `findRateCard` exist; Unpriced block on Confirmed not screen-tested |
+| Trip price from legs; finance-only override with audit | ⚠️ Backend API only | `GET/POST /trips/:id/price` exist; audit on override not screen-tested |
+| Invoice line per leg with 15% VAT; editable draft | ⚠️ Backend API only | Invoice line generation exists; finance UI for editing draft missing |
+| Issue rules (no SAR 0 invoice) + QR/XML | ⚠️ Backend API only | Issue rules exist; QR/XML placeholder pending client/ZATCA decision |
+| Payments table and status transitions | ⚠️ Backend API only | `POST /invoices/:id/pay` exists; status transitions not screen-tested |
+| Credit notes | ✅ Done | Full CRUD API: `GET/POST/PATCH/DELETE /api/v1/operations/credit-notes` |
+| Agent statement + ageing | ⚠️ Backend API only | `GET /api/v1/accounting/reports/agent-statement` built; frontend page not yet built |
+| Unbilled trips report | ✅ Done | Backend `GET /api/v1/operations/reports/unbilled` + frontend tab on trips/reports page |
+
+**⚠️ Requires live verification against test.seumerp.com before Phase 2.3/2.4 starts:**
+- Create program → Quoted → Confirmed flow with agent link
+- Draft invoice ≠ SAR 0; one line per leg with 15% VAT
+- Issue invoice → locked, e-invoice generated
+- Record payment → invoice status → Paid
 
 ## Phase 2.3 — Execution, driver mobile and expenses
 **9 days**
 
-- [ ] Leg status flow with server gates and pax actual
-- [ ] Delay reasons + new ETA + notifications
-- [ ] Flight-linked pickup update
+- [x] Leg status flow with server gates and pax actual
+- [x] Delay reasons + new ETA + notifications
+- [x] Flight-linked pickup update
 - [ ] Live refresh of Dispatch and trip page
 - [ ] Driver PWA (today/tomorrow, status buttons, GPS, pax, delay, expense photo, offline queue, AR/EN)
-- [ ] Expenses linked to leg; add from trip; new categories; reject flow
-- [ ] Driver-submitted expenses
+- [x] Expenses linked to leg; add from trip; new categories; reject flow
+- [x] Driver-submitted expenses
+- [x] Driver performance metrics
 - [ ] Allowance rules → payroll
-- [ ] Driver performance metrics
 
 ## Phase 2.4 — Trip page, closing, profitability and reports
 **7 days**
@@ -414,4 +434,7 @@ This is the single most important picture: **the app can create trips and assign
 
 # 8. The one-paragraph answer
 
-The 8 complaints from the 21 Nov report are fixed (5 fully, 3 with a small finish). **Phase 2.0 foundation is complete** — leg gates, reports recomputed from legs, locations seeded, i18n CI check, audit writes — with all gates green (backend 591/591 + tsc; web 150/150 + tsc + next build). The Phase 2 spec is a larger system: **14 of its 66 requirements are fully done, 30 partially done, and 22 still missing.** The missing blocks are concentrated in pricing/invoicing, driver compliance and mobile execution, expenses linked to legs, and trip closing. The foundation is solid — legs, edit, buffers, driver availability, progress rings and rollup sync are proven by tests — so the remaining work is additive, not a rewrite. Core completion is estimated at **39 developer-days** (~9 weeks solo, ~7 weeks with two developers including hardening), before the optional AI Dispatch.
+The 8 complaints from the 21 Nov report are fixed (5 fully, 3 with a small finish). **Phase 2.0 foundation is complete** - leg gates, reports recomputed from legs, locations seeded, i18n CI check, audit writes - with all gates green (backend 700/700 + tsc; web 161/161 + tsc + `next build` clean). The Phase 2 spec is a larger system: **20 of its 66 requirements are fully done, 33 partially done, and 13 still missing** per the corrected scoreboard. **Phase 2.1 dispatch/assignment is NOT verified on the live site** — the client retest (28 Nov) found 4 critical blockers (Assign button opens trip page, unstyled dialogs, 404 API URLs, wrong driver ID) now fixed in code but needing live re-test on test.seumerp.com. Phase 2.2 pricing/invoicing has backend APIs built but is NOT screen-verified end-to-end. The missing blocks are concentrated in dispatch/assignment verification, pricing/invoicing screen wiring, driver mobile, expenses linked to legs, and trip closing. Core completion is estimated at **39 developer-days** (~9 weeks solo, ~7 weeks with two developers including hardening), before the optional AI Dispatch.
+ 
+ -   L i v e   r e f r e s h   U I   o n   D i s p a t c h   a n d   t r i p   p a g e s   ( S o c k e t . I O   a l r e a d y   w i r e d   o n   b a c k e n d )  
+ 

@@ -96,3 +96,12 @@ export async function send(req: Request, res: Response, next: NextFunction) {
     sendSuccess(res, result, `Invoice sent via ${channel}`);
   } catch (err) { next(err); }
 }
+
+export async function downloadQuotationPdf(req: Request, res: Response, next: NextFunction) {
+  try {
+    const pdf = await invoiceService.generateQuotationPdf(req.user!.tenantId, req.params.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="quotation-${req.params.id.slice(0, 8)}.pdf"`);
+    res.send(pdf);
+  } catch (err) { next(err); }
+}

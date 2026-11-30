@@ -5,6 +5,12 @@
 .headerRight { display: flex; align-items: center; gap: 8px; }
 .manifestBtn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-sm); background: transparent; color: var(--color-primary); font-size: 11px; font-weight: 600; cursor: pointer; }
 .manifestBtn:hover { background: var(--color-primary); color: #fff; }
+.profitBtn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-sm); background: var(--color-primary); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; }
+.profitBtn:hover { background: var(--color-primary-hover); }
+.expenseBtn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-sm); background: var(--color-primary); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; }
+.expenseBtn:hover { background: var(--color-primary-hover); }
+.invoiceBtn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-sm); background: var(--color-primary); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; }
+.invoiceBtn:hover { background: var(--color-primary-hover); }
 .editBtn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-sm); background: transparent; color: var(--color-primary); font-size: 11px; font-weight: 600; text-decoration: none; }
 .editBtn:hover { background: var(--color-primary); color: #fff; }
 .pageTitle { font-size: 22px; font-weight: 700; margin: 0; color: var(--color-text); }
@@ -26,6 +32,9 @@
 .bulkBtn:disabled { opacity: 0.4; cursor: not-allowed; }
 .legAssignLine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; color: var(--color-text-secondary); }
 .legAssignChip { padding: 1px 6px; border-radius: 9999px; background: var(--color-bg); border: 1px solid var(--color-border); }
+.legDispatchLink { color: var(--color-danger); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font-weight: 600; }
+.legDispatchLink:hover { color: #dc2626; }
+.legPaxInfo { margin-left: 8px; font-size: 10px; color: var(--color-text-tertiary); }
 .legStatus { font-size: 10px; font-weight: 600; text-transform: capitalize; color: var(--color-text-tertiary); }
 .detailRow { display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-start; }
 .detailRow:last-child { margin-bottom: 0; }
@@ -47,6 +56,8 @@
 .inlineForm { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .inlineForm input, .inlineForm select { padding: 6px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text); font-size: 11px; outline: none; flex: 1; min-width: 80px; }
 .inlineForm input:focus { border-color: var(--color-primary); }
+.inlineFormInput { padding: 6px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text); font-size: 11px; outline: none; width: 100%; }
+.inlineFormInput:focus { border-color: var(--color-primary); }
 .cancelBtn { padding: 6px 12px; border: none; background: transparent; color: var(--color-text-secondary); font-size: 11px; cursor: pointer; }
 .cancelBtn:hover { color: var(--color-text); }
 .emptyText { font-size: 12px; color: var(--color-text-tertiary); }

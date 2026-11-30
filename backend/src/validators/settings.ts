@@ -17,6 +17,13 @@ export const tripSettingsPatchSchema = z
       })
       .strict()
       .optional(),
+    departureBufferMin: z
+      .object({
+        international: z.number().int().min(0).max(720).optional(),
+        domestic: z.number().int().min(0).max(720).optional(),
+      })
+      .strict()
+      .optional(),
     seatCapacity: seatRecord.optional(),
     legStartWindowMin: z.number().int().min(0).max(1440).optional(),
     maxDrivingHoursPerDay: z.number().int().min(1).max(24).optional(),

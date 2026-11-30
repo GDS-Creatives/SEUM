@@ -12,10 +12,12 @@ import {
   type StatusActor,
   type StatusLeg,
 } from './tripLegWorkflowService';
+import { getTripSettings, resolveExitBuffer } from './companySettingsService';
 import type {
   BulkLegAssignmentInput,
   BulkTripAssignInput,
   DriverAvailabilityQuery,
+  DriverCalendarQuery,
   LegAssignmentInput,
   TripLegQuery,
   UpdateLegAssignmentInput,
@@ -73,6 +75,9 @@ interface LegRow {
   assigned_bus_count: number;
   assigned_capacity: number;
   assignment_json: any[] | null;
+  flight_number: string | null;
+  flight_airline: string | null;
+  landing_time: string | null;
 }
 
 interface AssignmentRow {
@@ -209,6 +214,9 @@ function mapLeg(row: LegRow) {
     atPickupAt: row.at_pickup_at,
     pickedUpAt: row.picked_up_at,
     cancelReason: row.cancel_reason,
+    flightNumber: row.flight_number,
+    flightAirline: row.flight_airline,
+    landingTime: row.landing_time,
     requiredVehicleCount: row.required_vehicle_count ?? row.trip_vehicles_required ?? row.trip_vehicle_count ?? null,
     vehicleType: row.vehicle_type || row.trip_vehicle_type || null,
     source: row.source,
@@ -267,7 +275,7 @@ const LEG_SELECT = `
 `;
 
 export async function listDispatchLegs(tenantId: string, params: TripLegQuery) {
-  const conditions: string[] = ['tl.tenant_id = $1', 't.deleted_at IS NULL'];
+  const conditions: string[] = ['tl.tenant_id = $1', 't.deleted_at IS NULL', "t.program_status = 'confirmed'"];
   const values: any[] = [tenantId];
   let idx = 2;
 
@@ -360,6 +368,9 @@ export async function updateLeg(tenantId: string, legId: string, input: UpdateTr
     notes: 'notes',
     requiredVehicleCount: 'required_vehicle_count',
     vehicleType: 'vehicle_type',
+    flightNumber: 'flight_number',
+    flightAirline: 'flight_airline',
+    landingTime: 'landing_time',
   };
   const fields: string[] = [];
   const values: any[] = [];
@@ -442,6 +453,30 @@ export async function updateLegStatus(
     values
   );
 
+  if (status === 'delayed') {
+    const driverIds = (leg.assignment_json || [])
+      .filter((a: any) => a.driverId)
+      .map((a: any) => a.driverId);
+    for (const driverId of driverIds) {
+      await createNotification({
+        tenantId,
+        userId: driverId,
+        type: 'trip_delayed',
+        title: `Leg ${leg.leg_code || legId.slice(0, 8)} delayed`,
+        message: `Delayed: ${input.delayReason}. New ETA: ${input.estimatedAt || 'TBD'}.`,
+        data: {
+          legId,
+          legCode: leg.leg_code,
+          tripId: leg.trip_id,
+          delayReason: input.delayReason,
+          estimatedAt: input.estimatedAt,
+        },
+        resource: 'trip_leg',
+        resourceId: legId,
+      });
+    }
+  }
+
   if (status === 'cancelled') {
     // A cancelled leg must not hold a bus or driver.
     await query('DELETE FROM trip_leg_assignments WHERE trip_leg_id = $1 AND tenant_id = $2', [
@@ -453,6 +488,37 @@ export async function updateLegStatus(
 
   if (status === 'completed') {
     await createAllowancesForLeg(tenantId, leg as unknown as StatusLeg);
+
+    // Variance alert: pax_actual differs from pax_planned by more than 10%
+    const paxPlanned = Number(leg.pax_planned || 0);
+    const paxActual = Number((input.paxActual ?? leg.pax_actual) || 0);
+    if (paxPlanned > 0 && paxActual > 0) {
+      const variance = Math.abs(paxActual - paxPlanned) / paxPlanned;
+      if (variance > 0.1) {
+        const driverIds = (leg.assignment_json || [])
+          .filter((a: any) => a.driverId)
+          .map((a: any) => a.driverId);
+        for (const driverId of driverIds) {
+          await createNotification({
+            tenantId,
+            userId: driverId,
+            type: 'pax_variance',
+            title: `Pax count variance on leg ${leg.leg_code || legId.slice(0, 8)}`,
+            message: `Actual pax (${paxActual}) differs from planned (${paxPlanned}) by ${Math.abs(paxActual - paxPlanned)}.`,
+            data: {
+              legId,
+              legCode: leg.leg_code,
+              tripId: leg.trip_id,
+              paxPlanned,
+              paxActual,
+              variance: Math.round(variance * 100),
+            },
+            resource: 'trip_leg',
+            resourceId: legId,
+          });
+        }
+      }
+    }
   }
 
   await recalcTripOpsStatus(tenantId, leg.trip_id);
@@ -475,6 +541,98 @@ export async function updateLegStatus(
       delayReason: input.delayReason ?? leg.delay_reason,
       estimatedAt: input.estimatedAt ?? leg.estimated_at,
       cancelReason: input.cancelReason ?? null,
+    },
+    ipAddress: null,
+    userAgent: null,
+  });
+
+  return getLegById(tenantId, legId);
+}
+
+export async function updateLegFlight(
+  tenantId: string,
+  legId: string,
+  input: { flightNumber?: string | null; flightAirline?: string | null; landingTime?: string | null },
+  actor?: StatusActor
+) {
+  const leg = await getLegRow(tenantId, legId);
+  if (!leg) throw new NotFoundError('Trip leg not found');
+
+  const fields: string[] = [];
+  const values: any[] = [];
+  let idx = 1;
+
+  if (input.flightNumber !== undefined) { fields.push(`flight_number = $${idx++}`); values.push(input.flightNumber); }
+  if (input.flightAirline !== undefined) { fields.push(`flight_airline = $${idx++}`); values.push(input.flightAirline); }
+  if (input.landingTime !== undefined) { fields.push(`landing_time = $${idx++}`); values.push(input.landingTime); }
+
+  // If landing time is provided, calculate departure_time = landing_time + arrival buffer
+  if (input.landingTime !== undefined && input.landingTime !== null && leg.origin_location_id) {
+    const loc = await queryOne<{ code: string | null }>(
+      `SELECT code FROM locations WHERE id = $1`,
+      [leg.origin_location_id]
+    );
+    const settings = await getTripSettings(tenantId);
+    const bufferMinutes = loc?.code ? resolveExitBuffer(settings, loc.code) : settings.exitBufferMin.default ?? 60;
+    const landing = new Date(input.landingTime);
+    const departure = new Date(landing.getTime() + bufferMinutes * 60 * 1000);
+    const departureTime = departure.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
+    fields.push(`departure_time = $${idx++}`);
+    values.push(departureTime);
+  }
+
+  if (fields.length > 0) {
+    fields.push('updated_at = NOW()');
+    values.push(legId, tenantId);
+    await query(
+      `UPDATE trip_legs SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1}`,
+      values
+    );
+  }
+
+  // Notify driver
+  const driverIds = (leg.assignment_json || [])
+    .filter((a: any) => a.driverId)
+    .map((a: any) => a.driverId);
+  for (const driverId of driverIds) {
+    await createNotification({
+      tenantId,
+      userId: driverId,
+      type: 'trip_delayed',
+      title: `Flight updated: ${leg.leg_code || legId.slice(0, 8)}`,
+      message: `Flight ${input.flightNumber || '—'} landing time updated. New pickup: ${input.landingTime || '—'}.`,
+      data: {
+        legId,
+        legCode: leg.leg_code,
+        tripId: leg.trip_id,
+        flightNumber: input.flightNumber || leg.flight_number,
+        flightAirline: input.flightAirline || leg.flight_airline,
+        landingTime: input.landingTime || leg.landing_time,
+      },
+      resource: 'trip_leg',
+      resourceId: legId,
+    });
+  }
+
+  await recalcTripOpsStatus(tenantId, leg.trip_id);
+
+  await createAuditLog({
+    tenantId,
+    actorId: actor?.userId ?? '',
+    action: 'leg.flight_updated',
+    resource: 'trip_leg',
+    resourceId: legId,
+    oldValue: {
+      flightNumber: leg.flight_number,
+      flightAirline: leg.flight_airline,
+      landingTime: leg.landing_time,
+      departureTime: leg.departure_time,
+    },
+    newValue: {
+      flightNumber: input.flightNumber || leg.flight_number,
+      flightAirline: input.flightAirline || leg.flight_airline,
+      landingTime: input.landingTime || leg.landing_time,
+      departureTime: input.landingTime ? (leg.departure_time || null) : leg.departure_time,
     },
     ipAddress: null,
     userAgent: null,
@@ -638,6 +796,329 @@ export async function getDriverAvailability(tenantId: string, params: DriverAvai
 }
 
 /**
+ * Driver availability calendar over a date range.
+ * Returns each active driver with their assigned legs and approved leaves
+ * across [startDate, endDate], plus a per-day availability summary.
+ */
+export async function getDriverCalendar(
+  tenantId: string,
+  params: DriverCalendarQuery,
+) {
+  const { startDate, endDate, driverId, search } = params;
+
+  // All active drivers (users with the driver role).
+  const driverConditions = [
+    'u.tenant_id = $1',
+    'u.is_active = true',
+    "r.name = 'driver'",
+    'd.deleted_at IS NULL',
+  ];
+  const driverValues: any[] = [tenantId];
+  let dIdx = 2;
+  if (driverId) {
+    driverConditions.push(`u.id = $${dIdx++}`);
+    driverValues.push(driverId);
+  }
+  if (search) {
+    driverConditions.push(`(u.name ILIKE $${dIdx} OR u.email ILIKE $${dIdx})`);
+    driverValues.push(`%${search}%`);
+    dIdx++;
+  }
+
+  const drivers = await query<any>(
+    `SELECT DISTINCT u.id, u.name, u.email,
+            d.id AS driver_id, d.employee_code, d.license_number,
+            d.license_expiry, d.license_category, d.status AS driver_status
+       FROM users u
+       JOIN user_roles ur ON ur.user_id = u.id
+       JOIN roles r ON r.id = ur.role_id
+       JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+      WHERE ${driverConditions.join(' AND ')}
+      ORDER BY u.name`,
+    driverValues,
+  );
+
+  // Assigned legs across the date range (excluding completed/cancelled).
+  const legConditions = [
+    'a.tenant_id = $1',
+    'a.driver_id IS NOT NULL',
+    'tl.tenant_id = $1',
+    'tl.leg_date >= $2',
+    'tl.leg_date <= $3',
+    'tl.status NOT IN (\'completed\', \'cancelled\')',
+  ];
+  const legValues: any[] = [tenantId, startDate, endDate];
+  let lIdx = 4;
+  if (driverId) {
+    legConditions.push(`a.driver_id = $${lIdx++}`);
+    legValues.push(driverId);
+  }
+
+  const legs = await query<any>(
+    `SELECT a.driver_id, tl.id AS leg_id, tl.leg_code, tl.leg_date,
+            tl.departure_time, tl.arrival_time, tl.origin, tl.destination, tl.status AS leg_status,
+            t.trip_number, t.status AS trip_status,
+            b.id AS bus_id, b.plate_number AS bus_plate
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN buses b ON b.id = a.bus_id
+      WHERE ${legConditions.join(' AND ')}
+      ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
+    legValues,
+  );
+
+  // Approved leaves across the date range.
+  const leaveConditions = [
+    'l.tenant_id = $1',
+    'l.status = \'approved\'',
+    'l.deleted_at IS NULL',
+    'l.start_date <= $2',
+    'l.end_date >= $3',
+  ];
+  const leaveValues: any[] = [tenantId, endDate, startDate];
+  let lvIdx = 4;
+  if (driverId) {
+    leaveConditions.push(`l.driver_id = $${lvIdx++}`);
+    leaveValues.push(driverId);
+  }
+
+  const leaves = await query<any>(
+    `SELECT l.driver_id, l.id AS leave_id, l.leave_type, l.start_date, l.end_date, l.reason
+       FROM driver_leaves l
+      WHERE ${leaveConditions.join(' AND ')}
+      ORDER BY l.start_date`,
+    leaveValues,
+  );
+
+  const legsByDriver = new Map<string, any[]>();
+  for (const leg of legs) {
+    const arr = legsByDriver.get(leg.driver_id) || [];
+    arr.push(leg);
+    legsByDriver.set(leg.driver_id, arr);
+  }
+
+  const leavesByDriver = new Map<string, any[]>();
+  for (const leave of leaves) {
+    const arr = leavesByDriver.get(leave.driver_id) || [];
+    arr.push(leave);
+    leavesByDriver.set(leave.driver_id, arr);
+  }
+
+  // Build a set of dates in range for the day-by-day summary.
+  const dateSet = new Set<string>();
+  let cur = new Date(startDate);
+  const end = new Date(endDate);
+  while (cur <= end) {
+    dateSet.add(cur.toISOString().slice(0, 10));
+    cur = new Date(cur.setDate(cur.getDate() + 1));
+  }
+
+  const result = drivers.map((d: any) => {
+    const driverLegs = (legsByDriver.get(d.id) || []).sort(
+      (a: any, b: any) => (a.leg_date || '').localeCompare(b.leg_date || '')
+        || ((a.departure_time || '').localeCompare(b.departure_time || '')),
+    );
+    const driverLeaves = (leavesByDriver.get(d.driver_id) || []).sort(
+      (a: any, b: any) => (a.start_date || '').localeCompare(b.start_date || ''),
+    );
+
+    const license = licenseStatus(d.license_expiry);
+
+    // Days in range that have at least one leg or leave → not "free".
+    const busyDates = new Set<string>();
+    for (const leg of driverLegs) busyDates.add(leg.leg_date);
+    for (const leave of driverLeaves) {
+      let d2 = new Date(leave.start_date);
+      const end2 = new Date(leave.end_date);
+      while (d2 <= end2) {
+        if (dateSet.has(d2.toISOString().slice(0, 10))) busyDates.add(d2.toISOString().slice(0, 10));
+        d2 = new Date(d2.setDate(d2.getDate() + 1));
+      }
+    }
+
+    return {
+      id: d.id,
+      driverId: d.driver_id,
+      employeeCode: d.employee_code,
+      name: d.name,
+      email: d.email,
+      licenseNumber: d.license_number,
+      licenseCategory: d.license_category,
+      licenseExpiry: d.license_expiry,
+      licenseStatus: license.status,
+      licenseLabel: license.label,
+      driverStatus: d.driver_status,
+      legs: driverLegs.map((leg: any) => ({
+        legId: leg.leg_id,
+        legCode: leg.leg_code,
+        legDate: leg.leg_date,
+        departureTime: leg.departure_time,
+        arrivalTime: leg.arrival_time,
+        origin: leg.origin,
+        destination: leg.destination,
+        status: leg.leg_status,
+        tripNumber: leg.trip_number,
+        tripStatus: leg.trip_status,
+        busId: leg.bus_id,
+        busPlate: leg.bus_plate,
+      })),
+      leaves: driverLeaves.map((leave: any) => ({
+        leaveId: leave.leave_id,
+        leaveType: leave.leave_type,
+        startDate: leave.start_date,
+        endDate: leave.end_date,
+        reason: leave.reason,
+      })),
+      busyDateCount: busyDates.size,
+      totalDaysInRange: dateSet.size,
+    };
+  });
+
+  return {
+    startDate,
+    endDate,
+    drivers: result,
+  };
+}
+
+/**
+ * Driving/rest compliance for a driver on a given date.
+ * Computes total driving hours, rest between consecutive legs, and continuous
+ * driving stretches, then checks against tenant settings:
+ *   - maxDrivingHoursPerDay (default 10h)
+ *   - minRestHours between duties (default 8h)
+ *   - breakWarningHours continuous driving (default 4.5h)
+ * Returns violations and warnings with severity levels.
+ */
+export async function getDriverDrivingRestCompliance(
+  tenantId: string,
+  driverId: string,
+  date: string
+) {
+  const settings = await getTripSettings(tenantId);
+  const maxDrivingHours = settings.maxDrivingHoursPerDay;
+  const minRestHours = settings.minRestHours;
+  const breakWarningHours = settings.breakWarningHours;
+
+  // Verify the driver exists and belongs to the tenant.
+  const driver = await queryOne<{ id: string; name: string }>(
+    `SELECT d.id, u.name FROM drivers d JOIN users u ON u.id = d.user_id
+     WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL`,
+    [driverId, tenantId]
+  );
+  if (!driver) throw new NotFoundError('Driver not found');
+
+  // Get all assigned legs for this driver on the date, sorted by departure time.
+  const legs = await query<any>(
+    `SELECT tl.id AS leg_id, tl.leg_code, tl.leg_date,
+            tl.departure_time, tl.arrival_time, tl.origin, tl.destination, tl.status,
+            t.trip_number, b.id AS bus_id, b.plate_number AS bus_plate
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN buses b ON b.id = a.bus_id
+      WHERE a.driver_id = $1 AND tl.tenant_id = $2
+        AND tl.leg_date = $3
+        AND tl.status NOT IN ('completed', 'cancelled')
+      ORDER BY tl.departure_time NULLS LAST, tl.arrival_time NULLS LAST`,
+    [driverId, tenantId, date]
+  );
+
+  const violations: Array<{
+    type: 'driving_hours_exceeded' | 'rest_below_min' | 'continuous_driving_exceeded';
+    severity: 'error' | 'warning';
+    message: string;
+    legId?: string;
+    legCode?: string;
+    value?: number;
+    limit?: number;
+  }> = [];
+
+  // Compute driving time per leg (hours).
+  const toMinutes = (t: string | null): number => {
+    if (!t) return 0;
+    const [h, m] = String(t).split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+
+  let totalDrivingMinutes = 0;
+  let prevArrivalMinutes: number | null = null;
+  let continuousDrivingMinutes = 0;
+
+  for (const leg of legs) {
+    const dep = toMinutes(leg.departure_time);
+    const arr = toMinutes(leg.arrival_time);
+    const driveMinutes = Math.max(0, arr - dep);
+    totalDrivingMinutes += driveMinutes;
+
+    // Continuous driving: if no rest break between legs, accumulate.
+    if (prevArrivalMinutes !== null) {
+      const restMinutes = dep - prevArrivalMinutes;
+      if (restMinutes > 0) {
+        // There was a break; reset continuous driving counter.
+        continuousDrivingMinutes = driveMinutes;
+      } else {
+        // No break (or negative/zero rest); accumulate.
+        continuousDrivingMinutes += driveMinutes;
+      }
+
+      // Rest below minimum.
+      if (restMinutes < minRestHours * 60 && restMinutes >= 0) {
+        violations.push({
+          type: 'rest_below_min',
+          severity: 'error',
+          message: `Rest between legs ${leg.legCode || leg.leg_id.slice(0, 8)} and previous leg is ${Math.round(restMinutes / 60)}h ${restMinutes % 60}m, below minimum ${minRestHours}h`,
+          legId: leg.leg_id,
+          legCode: leg.leg_code,
+          value: restMinutes / 60,
+          limit: minRestHours,
+        });
+      }
+    } else {
+      continuousDrivingMinutes = driveMinutes;
+    }
+
+    // Continuous driving exceeds break warning.
+    if (continuousDrivingMinutes > breakWarningHours * 60) {
+      violations.push({
+        type: 'continuous_driving_exceeded',
+        severity: 'warning',
+        message: `Continuous driving on leg ${leg.legCode || leg.leg_id.slice(0, 8)} is ${Math.round(continuousDrivingMinutes / 60)}h, exceeding recommended ${breakWarningHours}h break`,
+        legId: leg.leg_id,
+        legCode: leg.leg_code,
+        value: continuousDrivingMinutes / 60,
+        limit: breakWarningHours,
+      });
+    }
+
+    prevArrivalMinutes = arr;
+  }
+
+  // Total driving hours exceeded.
+  const totalDrivingHours = totalDrivingMinutes / 60;
+  if (totalDrivingHours > maxDrivingHours) {
+    violations.push({
+      type: 'driving_hours_exceeded',
+      severity: 'error',
+      message: `Total driving time ${totalDrivingHours.toFixed(1)}h exceeds daily maximum ${maxDrivingHours}h`,
+      value: totalDrivingHours,
+      limit: maxDrivingHours,
+    });
+  }
+
+  return {
+    driver: { id: driver.id, name: driver.name },
+    date,
+    limits: { maxDrivingHours, minRestHours, breakWarningHours },
+    totalDrivingHours: Math.round(totalDrivingHours * 10) / 10,
+    legCount: legs.length,
+    violations,
+    compliant: violations.filter((v) => v.severity === 'error').length === 0,
+  };
+}
+
+/**
  * Travel time in minutes between two locations for a tenant.
  * Returns null when no travel time is configured.
  */
@@ -772,8 +1253,40 @@ async function assertDriverAssignable(
   return driver;
 }
 
-export async function syncTripRollup(tenantId: string, tripId: string) {
-  // trips.bus_id / driver_id are read by legacy reports and services. They are a
+const BUS_BLOCKED_LABEL: Record<string, string> = {
+  in_maintenance: 'in maintenance',
+  out_of_service: 'out of service',
+  document_expired: 'documents expired',
+};
+
+/** Reject buses that cannot legally/physically run a leg. Busy is left to the
+ *  travel-time conflict check so its message stays specific. */
+async function assertBusesAssignable(
+  tenantId: string,
+  buses: Array<{ id: string; plate_number: string }>,
+  date: string,
+  startTime: string | null,
+  endTime: string | null,
+  excludeLegId?: string,
+) {
+  if (buses.length === 0) return;
+  const availability = await getBusAvailability(tenantId, date, startTime, endTime, excludeLegId);
+  for (const bus of buses) {
+    const entry = availability.find((a: any) => a.id === bus.id);
+    if (!entry) continue;
+    if (entry.status !== 'available' && entry.status !== 'busy') {
+      throw new ConflictError(
+        `Bus ${bus.plate_number} cannot be assigned — ${BUS_BLOCKED_LABEL[entry.status] || entry.status}`,
+      );
+    }
+  }
+}
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export async function syncTripRollup(tenantId: string, tripId: string) {  // trips.bus_id / driver_id are read by legacy reports and services. They are a
   // derived rollup of the first leg assignment — never the source of truth.
   await query(
     `UPDATE trips t
@@ -956,6 +1469,28 @@ export async function assignLegSlots(
   );
   if (buses.length !== busIds.length) {
     throw new NotFoundError('One or more buses not found or inactive');
+  }
+
+  // Buses in maintenance, out of service or with expired documents are refused.
+  await assertBusesAssignable(
+    tenantId,
+    buses as Array<{ id: string; plate_number: string }>,
+    leg.leg_date,
+    leg.departure_time,
+    leg.arrival_time,
+    legId,
+  );
+
+  // More vehicles than the leg needs are refused unless an override reason is given.
+  if (input.slots.length > required && !input.overrideReason) {
+    throw new ConflictError(
+      `This leg needs ${required} vehicle(s) but ${input.slots.length} were selected — remove the extra slot or provide an override reason`,
+    );
+  }
+  if (leg.leg_date < todayIso() && !input.overrideReason) {
+    throw new ConflictError(
+      `This leg is dated ${leg.leg_date}, which is already past — provide an override reason to assign it anyway`,
+    );
   }
 
   // Capacity rule: total seated capacity must cover pax_planned, unless an
@@ -1156,6 +1691,18 @@ export async function assignTripLegsBulk(
   );
   if (!bus) throw new NotFoundError('Bus not found or inactive');
 
+  // A bus in maintenance, out of service or with expired documents cannot be
+  // bulk-assigned. Compute per date so one blocked day does not hide the rest.
+  const busBlockedDates = new Map<string, string>();
+  const bulkDates = Array.from(new Set(legs.map((l: any) => l.leg_date as string)));
+  for (const date of bulkDates) {
+    const availability = await getBusAvailability(tenantId, date, null, null);
+    const entry = availability.find((a: any) => a.id === bus.id);
+    if (entry && entry.status !== 'available' && entry.status !== 'busy') {
+      busBlockedDates.set(date, BUS_BLOCKED_LABEL[entry.status] || entry.status);
+    }
+  }
+
   // Validate driver is assignable (we check per-leg conflicts below too).
   const driver = await queryOne<any>(
     `SELECT u.id, u.name FROM users u WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active = true`,
@@ -1183,6 +1730,27 @@ export async function assignTripLegsBulk(
   const toAssign: Array<{ legId: string }> = [];
 
   for (const leg of legs) {
+    if (leg.leg_date < todayIso() && !input.overrideReason) {
+      results.push({
+        legId: leg.id,
+        legCode: leg.leg_code,
+        status: 'skipped',
+        reason: `Leg is dated ${leg.leg_date} (already past)`,
+      });
+      continue;
+    }
+
+    const busBlockedReason = busBlockedDates.get(leg.leg_date);
+    if (busBlockedReason) {
+      results.push({
+        legId: leg.id,
+        legCode: leg.leg_code,
+        status: 'skipped',
+        reason: `Bus ${bus.plate_number} is ${busBlockedReason} on ${leg.leg_date}`,
+      });
+      continue;
+    }
+
     // Bulk assign fills exactly one slot per leg. Multi-vehicle legs need a
     // dispatcher decision per slot instead of a silent partial assignment.
     const required = Math.max(1, Number(leg.required_vehicle_count ?? 1) || 1);

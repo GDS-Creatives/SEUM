@@ -8,6 +8,11 @@ export const createBusSchema = z.object({
   year: z.number().int().min(1990, 'Year must be 1990 or later').max(2030),
   capacitySeated: z.number().int().positive('Seated capacity must be positive'),
   capacityStanding: z.number().int().min(0).default(0),
+  vehicleType: z
+    .string()
+    .min(1, 'Vehicle type is required')
+    .max(50)
+    .describe('Bus, Coaster, Hiace, Staria, GMC, Sedan'),
   color: z.string().max(50).nullable().optional(),
   vin: z.string().max(100).nullable().optional(),
   engineNumber: z.string().max(100).nullable().optional(),

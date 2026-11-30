@@ -293,6 +293,17 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     [tenantId, tripId],
   );
 
+  const allowanceRows = await query<any>(
+    `SELECT da.*, u.name AS driver_name, tl.leg_code
+       FROM driver_allowances da
+       JOIN drivers d ON d.id = da.driver_id
+       JOIN users u ON u.id = d.user_id
+       JOIN trip_legs tl ON tl.id = da.leg_id
+      WHERE da.tenant_id = $1 AND tl.trip_id = $2 AND da.deleted_at IS NULL
+      ORDER BY da.created_at DESC`,
+    [tenantId, tripId],
+  );
+
   const invoices = invoiceRows.map((r: any) => {
     const posted = POSTED_INVOICE_STATUSES.includes(r.status);
     return {
@@ -331,12 +342,27 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     };
   });
 
+  const allowances = allowanceRows.map((r: any) => {
+    const posted = r.status === 'paid' || r.status === 'included';
+    return {
+      id: r.id,
+      driverName: r.driver_name,
+      legCode: r.leg_code,
+      amount: money(r.amount),
+      amountRaw: Number(r.amount || 0),
+      status: r.status,
+      posted,
+    };
+  });
+
   const postedRevenue = invoices.filter((i) => i.posted).reduce((s, i) => s + i.revenueExVat, 0);
   const draftRevenue = invoices.filter((i) => i.status === 'draft').reduce((s, i) => s + i.revenueExVat, 0);
   const postedExpenses = expenses.filter((e) => e.posted).reduce((s, e) => s + e.amount, 0);
   const pendingExpenses = expenses.filter((e) => e.status === 'pending').reduce((s, e) => s + e.amount, 0);
   const vatTotal = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
-  const profit = postedRevenue - postedExpenses;
+  const totalPaid = invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
+  const totalAllowances = allowances.reduce((s, a) => s + a.amountRaw, 0);
+  const profit = postedRevenue - postedExpenses - totalAllowances;
 
   return {
     trip: {
@@ -354,9 +380,12 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     summary: {
       postedRevenue: Math.round(postedRevenue * 100) / 100,
       postedExpenses: Math.round(postedExpenses * 100) / 100,
+      totalAllowances: Math.round(totalAllowances * 100) / 100,
       profit: Math.round(profit * 100) / 100,
       marginPercent: postedRevenue > 0 ? Math.round((profit / postedRevenue) * 10000) / 100 : 0,
       vatTotal: Math.round(vatTotal * 100) / 100,
+      totalPaid: Math.round(totalPaid * 100) / 100,
+      balanceDue: Math.round((invoices.reduce((s, i) => s + Number(i.total || 0), 0) - totalPaid) * 100) / 100,
       draftRevenue: Math.round(draftRevenue * 100) / 100,
       pendingExpenses: Math.round(pendingExpenses * 100) / 100,
       postedInvoiceCount: invoices.filter((i) => i.posted).length,
@@ -366,6 +395,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     },
     invoices,
     expenses,
+    allowances,
   };
 }
 

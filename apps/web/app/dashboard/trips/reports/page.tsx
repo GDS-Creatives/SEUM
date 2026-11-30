@@ -28,8 +28,9 @@ export default function TripReportsPage() {
   const [drivers, setDrivers] = useState<any[]>([]);
   const [routes, setRoutes] = useState<any[]>([]);
   const [buses, setBuses] = useState<any[]>([]);
+  const [unbilled, setUnbilled] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<"summary" | "drivers" | "routes" | "buses">("summary");
+  const [activeTab, setActiveTab] = useState<"summary" | "drivers" | "routes" | "buses" | "unbilled">("summary");
   const [sortField, setSortField] = useState("onTimePct");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [showExport, setShowExport] = useState(false);
@@ -53,6 +54,18 @@ export default function TripReportsPage() {
   }
 
   useEffect(() => { fetchReports(); }, []);
+
+  async function fetchUnbilledTrips() {
+    setLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/reports/unbilled`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) setUnbilled(json.data || []);
+    } catch {} finally { setLoading(false); }
+  }
 
   async function handleExport(section: string) {
     setShowExport(false);
@@ -166,6 +179,9 @@ export default function TripReportsPage() {
         </button>
         <button className={`${styles.tab} ${activeTab === "buses" ? styles.tabActive : ""}`} onClick={() => setActiveTab("buses")}>
           <Bus size={14} /> {t("trips.reports.tabBuses")} ({buses.length})
+        </button>
+        <button className={`${styles.tab} ${activeTab === "unbilled" ? styles.tabActive : ""}`} onClick={() => { setActiveTab("unbilled"); fetchUnbilledTrips(); }}>
+          <FileText size={14} /> {t("trips.reports.tabUnbilled")} ({unbilled.length})
         </button>
       </div>
 
@@ -322,6 +338,46 @@ export default function TripReportsPage() {
                     <td>{b.delayedTrips}</td>
                     <td>{b.cancelledTrips}</td>
                     <td>{b.avgDelayMinutes} {t("trips.reports.min")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Unbilled Trips Tab */}
+      {activeTab === "unbilled" && (
+        <div className={styles.tableCard}>
+          <h3 className={styles.sectionTitle}>{t("trips.reports.tabUnbilled")}</h3>
+          <p className={styles.tableHint}>{t("trips.reports.unbilledHint")}</p>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>{t("trips.reports.colTripNumber")}</th>
+                  <th>{t("trips.reports.colTripTitle")}</th>
+                  <th>{t("trips.reports.colRoute")}</th>
+                  <th>{t("trips.reports.colAgent")}</th>
+                  <th>{t("trips.reports.colDate")}</th>
+                  <th>{t("trips.reports.colPax")}</th>
+                  <th>{t("trips.reports.colSellingPrice")}</th>
+                  <th>{t("trips.reports.colLegs")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unbilled.length === 0 ? (
+                  <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.reports.noUnbilledTrips")}</td></tr>
+                ) : unbilled.map((t: any) => (
+                  <tr key={t.id}>
+                    <td><span className={styles.serialCell}>{t.tripNumber}</span></td>
+                    <td>{t.tripTitle || "—"}</td>
+                    <td className={styles.muted}>{t.routeName || "—"}</td>
+                    <td className={styles.muted}>{t.agentCompany || t.agentName || "—"}</td>
+                    <td>{t.scheduledDate}</td>
+                    <td>{t.noOfPax}</td>
+                    <td className={styles.mono}>{t.sellingPrice != null ? formatCurrency(Number(t.sellingPrice), lang) : "—"}</td>
+                    <td>{t.completedLegs}/{t.totalLegs}</td>
                   </tr>
                 ))}
               </tbody>

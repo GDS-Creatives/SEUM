@@ -229,6 +229,47 @@ export async function getBusUtilization(tenantId: string, startDate: string, end
   }));
 }
 
+// ─── Unbilled Trips ───
+
+export async function getUnbilledTrips(tenantId: string) {
+  const rows = await query<any>(
+    `SELECT t.id, t.trip_number, t.trip_title, t.scheduled_date, t.status AS trip_status,
+            t.program_status, t.no_of_pax, t.selling_price,
+            r.name AS route_name, a.name AS agent_name, a.company_name AS agent_company,
+            COUNT(tl.id)::int AS total_legs,
+            COUNT(*) FILTER (WHERE tl.status = 'completed')::int AS completed_legs
+       FROM trips t
+       LEFT JOIN routes r ON r.id = t.route_id
+       LEFT JOIN customers a ON a.id = t.agent_id AND a.deleted_at IS NULL
+       LEFT JOIN trip_legs tl ON tl.trip_id = t.id AND tl.deleted_at IS NULL
+       LEFT JOIN invoice_line_items ili ON ili.trip_id = t.id
+       LEFT JOIN invoices i ON i.id = ili.invoice_id AND i.status = 'issued' AND i.deleted_at IS NULL
+      WHERE t.tenant_id = $1 AND t.deleted_at IS NULL
+        AND t.program_status IN ('confirmed', 'completed')
+        AND i.id IS NULL
+      GROUP BY t.id, t.trip_number, t.trip_title, t.scheduled_date, t.status, t.program_status,
+               t.no_of_pax, t.selling_price, r.name, a.name, a.company_name
+      ORDER BY t.scheduled_date ASC`,
+    [tenantId],
+  );
+
+  return rows.map((r: any) => ({
+    id: r.id,
+    tripNumber: r.trip_number,
+    tripTitle: r.trip_title,
+    scheduledDate: r.scheduled_date,
+    tripStatus: r.trip_status,
+    programStatus: r.program_status,
+    noOfPax: r.no_of_pax,
+    sellingPrice: Number(r.selling_price || 0),
+    routeName: r.route_name,
+    agentName: r.agent_name,
+    agentCompany: r.agent_company,
+    totalLegs: r.total_legs,
+    completedLegs: r.completed_legs,
+  }));
+}
+
 // ─── CSV Export ───
 
 export async function exportTripReportCSV(tenantId: string, startDate: string, endDate: string): Promise<string> {

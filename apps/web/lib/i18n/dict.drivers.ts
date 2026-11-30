@@ -115,6 +115,13 @@ export const driversEn: Record<string, string> = {
   "drivers.profile.deleteDocConfirm": "Delete this document?",
   "drivers.profile.noUser": "This driver has no user account linked yet.",
 
+  // ─── Document expiry status ───
+  "drivers.profile.docValid": "Valid",
+  "drivers.profile.docExpiring": "Expiring in {{days}} days",
+  "drivers.profile.docExpired": "Expired",
+  "drivers.profile.licenseExpired": "License expired",
+  "drivers.profile.medicalExpired": "Medical fitness expired",
+
   // ─── Driver daily sheet (dashboard/drivers/[id]/sheet) ───
   "drivers.sheet.title": "Driver Daily Sheet",
   "drivers.sheet.subtitle": "Legs in order · pickup points · group leader phone",
@@ -131,6 +138,58 @@ export const driversEn: Record<string, string> = {
   "drivers.sheet.agentPhone": "Agent phone",
   "drivers.sheet.print": "Print sheet",
   "drivers.sheet.back": "Back to driver",
+
+  // ─── Driver daily schedule & compliance ───
+  "drivers.schedule.title": "Driver Daily Sheet",
+  "drivers.schedule.driver": "Driver",
+  "drivers.schedule.date": "Date",
+  "drivers.schedule.loading": "Loading driver sheet…",
+  "drivers.schedule.noLegsToday": "No legs scheduled for today",
+  "drivers.schedule.tomorrow": "Tomorrow",
+  "drivers.schedule.drivingToday": "Driving today",
+  "drivers.schedule.legsToday": "Legs today",
+  "drivers.schedule.compliant": "Compliant",
+  "drivers.schedule.compliantYes": "Within limits",
+  "drivers.schedule.compliantNo": "Over limit",
+  "drivers.schedule.dailyLimit": "Daily driving limit",
+  "drivers.schedule.overLimit": "Over daily limit",
+  "drivers.schedule.withinLimit": "Within daily limit",
+  "drivers.schedule.startLeg": "Start Leg",
+  "drivers.schedule.atPickup": "At Pickup",
+  "drivers.schedule.pickedUp": "Picked Up",
+  "drivers.schedule.completeLeg": "Complete Leg",
+  "drivers.schedule.delay": "Delay",
+  "drivers.schedule.addExpense": "Add Expense",
+  "drivers.schedule.budget": "Budget",
+  "drivers.schedule.colLegCode": "Leg",
+  "drivers.schedule.colRoute": "Route",
+  "drivers.schedule.colTime": "Time",
+  "drivers.schedule.colStatus": "Status",
+  "drivers.schedule.colPax": "Pax",
+  "drivers.schedule.colBus": "Bus",
+  "drivers.schedule.colDriver": "Driver",
+
+  // ─── Driving & rest compliance ───
+  "drivers.compliance.title": "Driving & Rest Compliance",
+  "drivers.compliance.totalDriving": "Total driving today",
+  "drivers.compliance.legsToday": "Legs today",
+  "drivers.compliance.compliant": "Compliant",
+  "drivers.compliance.compliantYes": "Yes",
+  "drivers.compliance.compliantNo": "No — violations",
+  "drivers.compliance.violations": "Violations",
+
+  // ─── Driver availability calendar ───
+  "drivers.calendar.title": "Driver Availability Calendar",
+  "drivers.calendar.today": "Today",
+  "drivers.calendar.loading": "Loading driver calendar…",
+  "drivers.calendar.driver": "Driver",
+  "drivers.calendar.available": "Available",
+  "drivers.calendar.busy": "Busy",
+  "drivers.calendar.onLeave": "On Leave",
+  "drivers.calendar.licenseExpired": "License expired",
+  "drivers.calendar.busyDays": "Busy days",
+  "drivers.calendar.noDrivers": "No drivers found",
+  "drivers.calendar.legend": "Available · Busy · On leave",
 
   // ─── Edit driver (dashboard/drivers/[id]/edit) ───
   "drivers.edit.backToProfile": "Back to Profile",
@@ -489,6 +548,13 @@ export const driversAr: Record<string, string> = {
   "drivers.profile.deleteDocConfirm": "حذف هذا المستند؟",
   "drivers.profile.noUser": "لم يُربط أي حساب مستخدم بهذا السائق بعد.",
 
+  // ─── حالة انتهاء المستندات ───
+  "drivers.profile.docValid": "صالح",
+  "drivers.profile.docExpiring": "ينتهي خلال {{days}} يوم",
+  "drivers.profile.docExpired": "منتهي الصلاحية",
+  "drivers.profile.licenseExpired": "انتهت الرخصة",
+  "drivers.profile.medicalExpired": "انتهت اللياقة الطبية",
+
   // ─── ورقة السائق اليومية ───
   "drivers.sheet.title": "ورقة السائق اليومية",
   "drivers.sheet.subtitle": "المراحل مرتبة · نقاط الالتقاء · جوال قائد المجموعة",
@@ -505,6 +571,28 @@ export const driversAr: Record<string, string> = {
   "drivers.sheet.agentPhone": "جوال الوكيل",
   "drivers.sheet.print": "طباعة الورقة",
   "drivers.sheet.back": "الرجوع إلى السائق",
+
+  // ─── تقويم توفر السائقين ───
+  "drivers.calendar.title": "تقويم توفر السائقين",
+  "drivers.calendar.today": "اليوم",
+  "drivers.calendar.loading": "جارٍ تحميل تقويم السائقين…",
+  "drivers.calendar.driver": "السائق",
+  "drivers.calendar.available": "متاح",
+  "drivers.calendar.busy": "مشغول",
+  "drivers.calendar.onLeave": "في إجازة",
+  "drivers.calendar.licenseExpired": "انتهت الرخصة",
+  "drivers.calendar.busyDays": "أيام مشغولة",
+  "drivers.calendar.noDrivers": "لا يوجد سائقون",
+  "drivers.calendar.legend": "متاح · مشغول · في إجازة",
+
+  // ─── الامتثال لساعات القيادة والراحة ───
+  "drivers.compliance.title": "الامتثال لساعات القيادة والراحة",
+  "drivers.compliance.totalDriving": "إجمالي القيادة اليوم",
+  "drivers.compliance.legsToday": "المراحل اليوم",
+  "drivers.compliance.compliant": "متوافق",
+  "drivers.compliance.compliantYes": "نعم",
+  "drivers.compliance.compliantNo": "لا — مخالفات",
+  "drivers.compliance.violations": "المخالفات",
 
   // ─── تعديل السائق ───
   "drivers.edit.backToProfile": "رجوع إلى الملف",

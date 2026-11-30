@@ -48,6 +48,13 @@ export async function getBusUtilizationReport(req: Request, res: Response, next:
   } catch (err) { next(err); }
 }
 
+export async function getUnbilledTrips(req: Request, res: Response, next: NextFunction) {
+  try {
+    const data = await reportService.getUnbilledTrips(req.user!.tenantId);
+    return sendSuccess(res, data, 'Unbilled trips retrieved');
+  } catch (err) { next(err); }
+}
+
 export async function exportTripReport(req: Request, res: Response, next: NextFunction) {
   try {
     const q = tripReportQuerySchema.parse(req.query);

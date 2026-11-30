@@ -240,9 +240,10 @@ ALTER TABLE trips ADD COLUMN IF NOT EXISTS closed_by UUID REFERENCES users(id) O
 UPDATE trips SET program_status = 'confirmed' WHERE program_status IS NULL;
 ALTER TABLE trips ALTER COLUMN program_status SET DEFAULT 'draft';
 ALTER TABLE trips ALTER COLUMN program_status SET NOT NULL;
+-- Full program lifecycle: draft → quoted → confirmed → in_progress → completed → closed
 ALTER TABLE trips DROP CONSTRAINT IF EXISTS chk_trips_program_status;
 ALTER TABLE trips ADD CONSTRAINT chk_trips_program_status
-  CHECK (program_status IN ('draft', 'quoted', 'confirmed', 'cancelled'));
+  CHECK (program_status IN ('draft', 'quoted', 'confirmed', 'in_progress', 'completed', 'closed', 'cancelled'));
 
 UPDATE trips SET closing_status = 'open' WHERE closing_status IS NULL;
 ALTER TABLE trips ALTER COLUMN closing_status SET DEFAULT 'open';
@@ -257,6 +258,10 @@ ALTER TABLE trips ALTER COLUMN vehicles_required SET NOT NULL;
 ALTER TABLE trips DROP CONSTRAINT IF EXISTS chk_trips_vehicles_required;
 ALTER TABLE trips ADD CONSTRAINT chk_trips_vehicles_required
   CHECK (vehicles_required >= 1);
+
+-- Unpriced flag: a trip is unpriced when no rate card matches its legs
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS unpriced BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_trips_unpriced ON trips(unpriced) WHERE unpriced = true;
 
 -- Derive the initial operational status from the legs (null-only).
 UPDATE trips t
@@ -305,6 +310,9 @@ ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS estimated_at TIMESTAMPTZ;
 ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS at_pickup_at TIMESTAMPTZ;
 ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS picked_up_at TIMESTAMPTZ;
 ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS cancel_reason TEXT;
+ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS flight_number VARCHAR(50);
+ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS flight_airline VARCHAR(100);
+ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS landing_time TIMESTAMPTZ;
 
 UPDATE trip_legs
    SET leg_type = CASE route_type

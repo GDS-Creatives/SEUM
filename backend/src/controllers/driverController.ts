@@ -82,7 +82,7 @@ export async function deleteDocument(req: Request, res: Response, next: NextFunc
 
 export async function getExpiringLicenses(req: Request, res: Response, next: NextFunction) {
   try {
-    const days = parseInt(req.query.days as string) || 30;
+    const days = req.query.days ? parseInt(req.query.days as string) : undefined;
     const drivers = await driverService.getExpiringLicenses(req.user!.tenantId, days);
     return sendSuccess(res, drivers, 'Expiring licenses retrieved');
   } catch (err) { next(err); }
@@ -90,7 +90,7 @@ export async function getExpiringLicenses(req: Request, res: Response, next: Nex
 
 export async function getExpiringMedical(req: Request, res: Response, next: NextFunction) {
   try {
-    const days = parseInt(req.query.days as string) || 30;
+    const days = req.query.days ? parseInt(req.query.days as string) : undefined;
     const drivers = await driverService.getExpiringMedicalFitness(req.user!.tenantId, days);
     return sendSuccess(res, drivers, 'Expiring medical fitness retrieved');
   } catch (err) { next(err); }

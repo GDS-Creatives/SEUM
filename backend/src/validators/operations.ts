@@ -161,6 +161,9 @@ export const updateTripLegSchema = z.object({
   notes: z.string().max(500).nullable().optional(),
   requiredVehicleCount: z.number().int().min(0).max(100).nullable().optional(),
   vehicleType: z.string().max(100).nullable().optional(),
+  flightNumber: z.string().max(50).nullable().optional(),
+  flightAirline: z.string().max(100).nullable().optional(),
+  landingTime: z.string().regex(DATE_REGEX).optional(),
 });
 
 export const tripLegQuerySchema = z.object({
@@ -230,6 +233,15 @@ export const driverAvailabilityQuerySchema = z.object({
   legId: z.string().uuid().optional(),
   search: z.string().optional(),
 });
+
+/** Driver availability calendar over a date range. */
+export const driverCalendarQuerySchema = z.object({
+  startDate: z.string().regex(DATE_REGEX, 'Start date must be YYYY-MM-DD'),
+  endDate: z.string().regex(DATE_REGEX, 'End date must be YYYY-MM-DD'),
+  driverId: z.string().uuid().optional(),
+  search: z.string().optional(),
+});
+export type DriverCalendarQuery = z.infer<typeof driverCalendarQuerySchema>;
 
 export const addPassengerSchema = z.object({
   passengerName: z.string().min(1, 'Passenger name is required').max(255),
@@ -331,3 +343,21 @@ export type CreateRecurringTripPatternInput = z.infer<typeof createRecurringTrip
 export type UpdateRecurringTripPatternInput = z.infer<typeof updateRecurringTripPatternSchema>;
 export type RecurringTripPatternQuery = z.infer<typeof recurringTripPatternQuerySchema>;
 export type GenerateTripsInput = z.infer<typeof generateTripsSchema>;
+
+// ─── Program status transitions ───
+export const programStatusSchema = z.object({
+  targetStatus: z.enum(['draft', 'quoted', 'confirmed', 'in_progress', 'completed', 'closed', 'cancelled']),
+  reason: z.string().max(500).optional(),
+});
+export type ProgramStatusInput = z.infer<typeof programStatusSchema>;
+
+// ─── Vehicle suggestion ───
+export const suggestVehiclesQuerySchema = z.object({
+  pax: z.coerce.number().int().min(0).max(1000),
+  vehicleType: z.string().optional(),
+  legDate: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),
+  departureTime: z.string().regex(TIME_REGEX).optional(),
+  arrivalTime: z.string().regex(TIME_REGEX).optional(),
+  excludeLegId: z.string().uuid().optional(),
+});
+export type SuggestVehiclesQuery = z.infer<typeof suggestVehiclesQuerySchema>;

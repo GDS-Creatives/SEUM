@@ -6,6 +6,8 @@ export interface TripSettings {
   exitBufferMin: Record<string, number>;
   /** Minutes before departure the passenger must be at the airport. */
   checkInMin: { international: number; domestic: number };
+  /** Minutes buffer before departure: international / domestic. */
+  departureBufferMin: { international: number; domestic: number };
   /** Usable seats per vehicle type. */
   seatCapacity: Record<string, number>;
   /** How early a leg may be started before pickup. */
@@ -21,6 +23,7 @@ export interface TripSettings {
 export const DEFAULT_TRIP_SETTINGS: TripSettings = {
   exitBufferMin: { JED: 90, MED: 60, default: 60 },
   checkInMin: { international: 240, domestic: 120 },
+  departureBufferMin: { international: 240, domestic: 120 },
   seatCapacity: { Bus: 45, Coaster: 22, Hiace: 11, Staria: 8, GMC: 6, Sedan: 4 },
   legStartWindowMin: 180,
   maxDrivingHoursPerDay: 10,
@@ -55,6 +58,9 @@ export function mergeTripSettings(
     checkInMin: isPlainObject(patch.checkInMin)
       ? { ...base.checkInMin, ...(patch.checkInMin as Partial<TripSettings['checkInMin']>) }
       : { ...base.checkInMin },
+    departureBufferMin: isPlainObject(patch.departureBufferMin)
+      ? { ...base.departureBufferMin, ...(patch.departureBufferMin as Partial<TripSettings['departureBufferMin']>) }
+      : { ...base.departureBufferMin },
     seatCapacity: isPlainObject(patch.seatCapacity)
       ? { ...base.seatCapacity, ...(patch.seatCapacity as Record<string, number>) }
       : { ...base.seatCapacity },
@@ -120,6 +126,11 @@ export function resolveExitBuffer(settings: TripSettings, airportCode: string | 
 /** Check-in minutes for an international or domestic departure. */
 export function resolveCheckIn(settings: TripSettings, international: boolean): number {
   return international ? settings.checkInMin.international : settings.checkInMin.domestic;
+}
+
+/** Departure buffer minutes for an international or domestic departure. */
+export function resolveDepartureBuffer(settings: TripSettings, international: boolean): number {
+  return international ? settings.departureBufferMin.international : settings.departureBufferMin.domestic;
 }
 
 /**

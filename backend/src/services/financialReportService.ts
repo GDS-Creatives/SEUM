@@ -280,6 +280,89 @@ export async function revenueByBus(tenantId: string, startDate: string, endDate:
   };
 }
 
+// ─── Agent Statement + Ageing ───
+
+export async function agentStatement(tenantId: string, asOfDate: string) {
+  const agents = await query<any>(
+    `SELECT c.id, c.name, c.company_name, c.phone, c.email
+       FROM customers c
+      WHERE c.tenant_id = $1 AND c.deleted_at IS NULL AND c.is_company = true
+      ORDER BY c.company_name ASC NULLS LAST, c.name ASC`,
+    [tenantId],
+  );
+
+  const result = [];
+  for (const agent of agents) {
+    // Issued invoices
+    const invoices = await query<any>(
+      `SELECT i.id, i.invoice_number, i.invoice_date, i.due_date, i.status,
+              i.subtotal, i.tax_amount, i.total, i.paid_amount
+         FROM invoices i
+        WHERE i.tenant_id = $1 AND i.deleted_at IS NULL
+          AND ($2::text = '' OR i.id = ANY($3::text[]))
+          AND i.status IN ('issued', 'paid', 'overdue')
+        ORDER BY i.invoice_date DESC`,
+      [tenantId, '', []],
+    );
+
+    // Credit notes
+    const creditNotes = await query<any>(
+      `SELECT cn.id, cn.credit_note_number, cn.status, cn.total, cn.issued_at
+         FROM credit_notes cn
+        WHERE cn.tenant_id = $1 AND cn.deleted_at IS NULL
+          AND ($2::text = '' OR cn.id = ANY($3::text[]))
+        ORDER BY cn.issued_at DESC`,
+      [tenantId, '', []],
+    );
+
+    // Payments
+    const payments = await query<any>(
+      `SELECT p.id, p.invoice_id, p.amount, p.payment_date, p.method
+         FROM payments p
+        WHERE p.tenant_id = $1 AND p.deleted_at IS NULL
+          AND ($2::text = '' OR p.invoice_id = ANY($3::text[]))
+        ORDER BY p.payment_date DESC`,
+      [tenantId, '', []],
+    );
+
+    const totalInvoiced = invoices.reduce((s: number, inv: any) => s + Number(inv.total || 0), 0);
+    const totalPaid = invoices.reduce((s: number, inv: any) => s + Number(inv.paid_amount || 0), 0);
+    const totalCredit = creditNotes.reduce((s: number, cn: any) => s + Number(cn.total || 0), 0);
+    const balanceDue = Math.max(0, totalInvoiced - totalPaid - totalCredit);
+
+    const now = new Date(asOfDate);
+    const ageing: Record<string, number> = { current: 0, '1_30': 0, '31_60': 0, '61_90': 0, '90_plus': 0 };
+
+    for (const inv of invoices) {
+      if (inv.status === 'paid' || inv.status === 'cancelled') continue;
+      const due = new Date(inv.due_date);
+      const daysDiff = Math.ceil((now.getTime() - due.getTime()) / (1000 * 60 * 60 * 24));
+      const outstanding = Number(inv.total || 0) - Number(inv.paid_amount || 0);
+      if (daysDiff <= 0) ageing.current += outstanding;
+      else if (daysDiff <= 30) ageing['1_30'] += outstanding;
+      else if (daysDiff <= 60) ageing['31_60'] += outstanding;
+      else if (daysDiff <= 90) ageing['61_90'] += outstanding;
+      else ageing['90_plus'] += outstanding;
+    }
+
+    result.push({
+      agentId: agent.id,
+      agentName: agent.name,
+      agentCompany: agent.company_name,
+      phone: agent.phone,
+      email: agent.email,
+      totalInvoiced: Math.round(totalInvoiced * 100) / 100,
+      totalPaid: Math.round(totalPaid * 100) / 100,
+      totalCredit: Math.round(totalCredit * 100) / 100,
+      balanceDue: Math.round(balanceDue * 100) / 100,
+      invoiceCount: invoices.length,
+      ageing,
+    });
+  }
+
+  return { asOfDate, agents: result };
+}
+
 // ─── PDF Generation ───
 
 function addPdfPageHeader(doc: any, title: string, subtitle: string) {

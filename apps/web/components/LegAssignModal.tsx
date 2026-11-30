@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { Bus, UserRound, AlertTriangle, X, Plus, Minus, Clock, Trash2 } from "lucide-react";
+import { useState, useEffect } from "react";
+import { Bus, UserRound, AlertTriangle, X, Plus, Clock, Trash2 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
+import styles from "./AssignModals.module.css";
 
 interface BusOption {
   id: string;
@@ -12,7 +13,7 @@ interface BusOption {
   vehicleType?: string | null;
   capacitySeated: number;
   isActive: boolean;
-  availability?: 'available' | 'busy' | 'in_maintenance' | 'out_of_service' | 'document_expired';
+  availability?: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired";
   conflictingLeg?: string | null;
 }
 
@@ -63,10 +64,9 @@ function interpolate(key: string, vars: Record<string, string | number>): string
 }
 
 export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAssignModalProps) {
-  const { lang, t } = useLanguage();
+  const { t } = useLanguage();
   const [buses, setBuses] = useState<BusOption[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
-  const [busAvailability, setBusAvailability] = useState<Record<string, { status: string; conflictingLeg?: string | null }>>({});
   const [slots, setSlots] = useState<SlotState[]>([{ busId: null, driverId: null }]);
   const [overrideReason, setOverrideReason] = useState("");
   const [loading, setLoading] = useState(false);
@@ -74,15 +74,16 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
 
   const requiredSlots = Math.max(1, Number(leg.requiredVehicleCount || 1));
   const allSlotsFilled = slots.every((s) => !!s.busId && !!s.driverId);
-  const someSlotsFilled = slots.some((s) => !!s.busId || !!s.driverId);
 
   useEffect(() => {
     if (!open) return;
+    setError("");
+    setOverrideReason("");
+    initSlots();
     loadBuses();
     loadDrivers();
-    loadBusAvailability();
-    initSlots();
-  }, [open]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, leg.id]);
 
   function initSlots() {
     const existing = leg.assignments || [];
@@ -99,6 +100,42 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   }
 
   async function loadBuses() {
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const params = new URLSearchParams({
+        date: leg.legDate,
+        startTime: leg.departureTime || "",
+        endTime: leg.arrivalTime || leg.departureTime || "",
+        excludeLegId: leg.id,
+      });
+      const res = await fetch(`${API}/operations/buses/availability?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success && Array.isArray(json.data)) {
+        setBuses(
+          json.data
+            .filter((b: any) => b.is_active !== false)
+            .map((b: any) => ({
+              id: b.id,
+              plateNumber: b.plateNumber || b.plate_number || "",
+              make: b.make || null,
+              model: b.model || null,
+              vehicleType: b.vehicleType || b.vehicle_type || null,
+              capacitySeated: Number(b.capacitySeated || b.capacity_seated || 0),
+              isActive: b.is_active !== false,
+              availability: b.status || "available",
+              conflictingLeg: b.conflictingLeg || null,
+            }))
+        );
+      }
+    } catch {
+      /* availability falls back to the plain fleet list below */
+      loadFleetFallback();
+    }
+  }
+
+  async function loadFleetFallback() {
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/fleet/buses?pageSize=100`, {
@@ -120,7 +157,9 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             }))
         );
       }
-    } catch {}
+    } catch {
+      /* ignore */
+    }
   }
 
   async function loadDrivers() {
@@ -150,68 +189,90 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
           }))
         );
       }
-    } catch {}
+    } catch {
+      /* ignore */
+    }
   }
 
-  async function loadBusAvailability() {
-    try {
-      const token = localStorage.getItem("seum_access_token");
-      const params = new URLSearchParams({
-        date: leg.legDate,
-        startTime: leg.departureTime || "",
-        endTime: leg.arrivalTime || leg.departureTime || "",
-        excludeLegId: leg.id,
-      });
-      const res = await fetch(`${API}/buses/availability?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        const byBus: Record<string, { status: string; conflictingLeg?: string | null }> = {};
-        json.data.forEach((b: any) => {
-          byBus[b.id] = { status: b.status, conflictingLeg: b.conflictingLeg || null };
-        });
-        // Merge availability into existing bus options
-        setBuses((prev) => prev.map((b) => ({ ...b, ...byBus[b.id] })));
-        setBusAvailability(byBus);
-      }
-    } catch {}
+  function busBlocked(bus?: BusOption): boolean {
+    return !!bus?.availability && bus.availability !== "available";
+  }
+
+  function driverBlocked(driver?: DriverOption): boolean {
+    if (!driver) return false;
+    return (
+      driver.availability === "busy" ||
+      driver.availability === "on_leave" ||
+      driver.availability === "expired" ||
+      driver.licenseStatus === "expired"
+    );
+  }
+
+  function busStatusLabel(bus: BusOption): string | null {
+    switch (bus.availability) {
+      case "busy":
+        return `${t("trips.dispatch.busy")}${bus.conflictingLeg ? `: ${bus.conflictingLeg}` : ""}`;
+      case "in_maintenance":
+        return t("trips.dispatch.inMaintenance");
+      case "out_of_service":
+        return t("trips.dispatch.outOfService");
+      case "document_expired":
+        return t("trips.dispatch.documentExpired");
+      default:
+        return null;
+    }
+  }
+
+  function driverStatusLabel(driver: DriverOption): string {
+    if (driver.availability === "busy") {
+      return `${t("trips.dispatch.busy")}${driver.conflictingLeg ? `: ${driver.conflictingLeg}` : ""}`;
+    }
+    if (driver.availability === "on_leave") {
+      return `${t("trips.dispatch.driverOnLeave")}${driver.conflictingLeg ? ` (${driver.conflictingLeg})` : ""}`;
+    }
+    if (driver.availability === "expired" || driver.licenseStatus === "expired") {
+      return driver.licenseLabel || t("trips.dispatch.driverLicenseExpired");
+    }
+    if (driver.licenseStatus === "expiring" && driver.licenseLabel) {
+      return driver.licenseLabel;
+    }
+    return t("trips.dispatch.available");
   }
 
   function computeSlotWarnings(slotIndex: number): string[] {
     const w: string[] = [];
     const s = slots[slotIndex];
-    if (!s?.busId || !s?.driverId) return w;
+    if (!s?.busId && !s?.driverId) return w;
+
     const bus = buses.find((b) => b.id === s.busId);
     const driver = drivers.find((d) => d.id === s.driverId);
-    if (!bus || !driver) return w;
 
-    const pax = Number(leg.passengerCount || 0);
-    const cap = Number(bus.capacitySeated || 0);
-    if (pax > 0 && cap < pax) {
-      w.push(
-        interpolate(t("trips.dispatch.warnCapacityShortfall"), { cap, pax }) ||
-          `Capacity ${cap} below ${pax} passengers`
-      );
+    if (bus && busBlocked(bus)) {
+      w.push(busStatusLabel(bus) || t("trips.dispatch.busy"));
     }
-    const reqType = leg.vehicleType || bus.vehicleType;
-    if (reqType && bus.vehicleType && !typesMatch(reqType, bus.vehicleType)) {
-      w.push(
-        interpolate(t("trips.dispatch.warnVehicleTypeMismatch"), {
-          req: reqType,
-          actual: bus.vehicleType,
-        }) ||
-          `Vehicle type mismatch: requires ${reqType}, bus is ${bus.vehicleType}`
-      );
+    if (driver && driverBlocked(driver)) {
+      w.push(driverStatusLabel(driver));
     }
-    if (driver.availability === "busy") {
-      w.push(driver.conflictingLeg || t("trips.dispatch.driverBusy"));
-    }
-    if (driver.availability === "on_leave") {
-      w.push(driver.conflictingLeg || t("trips.dispatch.driverOnLeave"));
-    }
-    if (driver.licenseStatus === "expired") {
-      w.push(driver.licenseLabel || t("trips.dispatch.driverLicenseExpired"));
+
+    if (bus && driver) {
+      const pax = Number(leg.passengerCount || 0);
+      const cap = Number(bus.capacitySeated || 0);
+      if (pax > 0 && cap < pax) {
+        w.push(
+          interpolate(t("trips.dispatch.warnCapacityShortfall"), { cap, pax }) ||
+            `Capacity ${cap} below ${pax} passengers`
+        );
+      }
+      const reqType = leg.vehicleType || bus.vehicleType;
+      if (reqType && bus.vehicleType && !typesMatch(reqType, bus.vehicleType)) {
+        w.push(
+          interpolate(t("trips.dispatch.warnVehicleTypeMismatch"), {
+            req: reqType,
+            actual: bus.vehicleType,
+          }) ||
+            `Vehicle type mismatch: requires ${reqType}, bus is ${bus.vehicleType}`
+        );
+      }
     }
     return w;
   }
@@ -240,6 +301,12 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     return w;
   }
 
+  const hardBlocked = slots.some((s) => {
+    const bus = buses.find((b) => b.id === s.busId);
+    const driver = drivers.find((d) => d.id === s.driverId);
+    return busBlocked(bus) || driverBlocked(driver);
+  });
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -265,7 +332,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     setLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
-      const res = await fetch(`${API}/trip-legs/${leg.id}/assign-slots`, {
+      const res = await fetch(`${API}/operations/trip-legs/${leg.id}/assign-slots`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -296,78 +363,77 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const slotWarnings = allWarnings();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true">
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-sm"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div className="relative w-full max-w-2xl mx-4 bg-surface border border-border rounded-xl shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-200">
-        <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-          <h3 className="text-base font-semibold text-text">
-            {leg.assignments.length > 0
-              ? t("trips.dispatch.editAssignment")
-              : t("trips.dispatch.assignLeg")}
-          </h3>
-          <button type="button" onClick={onClose} className="text-text-tertiary hover:text-text">
-            <X size={18} />
+    <div className={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="leg-assign-title">
+      <div className={styles.modal}>
+        <div className={styles.header}>
+          <div className={styles.headerText}>
+            <h3 id="leg-assign-title" className={styles.title}>
+              {leg.assignments.length > 0
+                ? t("trips.dispatch.editAssignment")
+                : t("trips.dispatch.assignLeg")}
+            </h3>
+            <p className={styles.subtitle}>{leg.origin} → {leg.destination}</p>
+          </div>
+          <button type="button" onClick={onClose} className={styles.closeBtn} aria-label={t("common.close")}>
+            <X size={16} />
           </button>
         </div>
-        <div className="px-6 py-4">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <Clock size={14} />
-              <span className="text-sm text-text-secondary">
-                {t("trips.dispatch.pickupAt")}:{" "}
+
+        <div className={styles.body}>
+          <div className={styles.summary}>
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>{t("trips.dispatch.pickupAt")}</span>
+              <span className={styles.summaryValue}>
+                <Clock size={12} />
                 {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <Bus size={14} />
-              <span className="text-sm text-text-secondary">
-                {t("trips.dispatch.route")}:{" "}
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>{t("trips.dispatch.route")}</span>
+              <span className={styles.summaryValue}>
+                <Bus size={12} />
                 {leg.origin} → {leg.destination}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <UserRound size={14} />
-              <span className="text-sm text-text-secondary">
-                {t("trips.dispatch.pax")}: {leg.passengerCount}
+            <div className={styles.summaryItem}>
+              <span className={styles.summaryLabel}>{t("trips.dispatch.pax")}</span>
+              <span className={styles.summaryValue}>
+                <UserRound size={12} />
+                {leg.passengerCount}
               </span>
             </div>
           </div>
 
-          <div className="border border-border rounded-lg p-4 mt-4">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                {t("trips.dispatch.slots")}
-              </span>
-              <span className="text-xs text-text-secondary">
+          <div className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <span className={styles.sectionTitle}>{t("trips.dispatch.slots")}</span>
+              <span className={styles.sectionMeta}>
                 {interpolate(t("trips.dispatch.slotsRequired"), { n: requiredSlots })}
               </span>
             </div>
-            <div className="space-y-2">
+
+            <div className={styles.slotList}>
               {slots.map((slot, i) => (
-                <div key={i} className="border border-border rounded p-3">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold text-text-secondary">
+                <div key={i} className={styles.slot}>
+                  <div className={styles.slotHeader}>
+                    <span className={styles.slotTitle}>
                       {interpolate(t("trips.dispatch.slot"), { n: i + 1 })}
                     </span>
                     {slots.length > 1 && (
                       <button
                         type="button"
                         onClick={() => removeSlot(i)}
-                        className="text-text-tertiary hover:text-text-destructive"
+                        className={styles.iconBtn}
+                        aria-label={t("common.delete")}
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={12} />
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-2">
-                      <label className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                        {t("trips.dispatch.colBus")}
-                      </label>
+
+                  <div className={styles.slotGrid}>
+                    <div className={styles.field}>
+                      <label className={styles.fieldLabel}>{t("trips.dispatch.colBus")}</label>
                       <select
                         value={slot.busId || ""}
                         onChange={(e) => {
@@ -376,41 +442,25 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                           setSlots(next);
                         }}
                         disabled={loading}
-                        className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary"
+                        className={styles.select}
                       >
                         <option value="">{t("trips.dispatch.selectBus")}</option>
                         {buses.map((b) => {
-                          const avail = b.availability;
-                          const statusLabel =
-                            avail === 'busy' ? t("trips.dispatch.busy") :
-                            avail === 'in_maintenance' ? t("trips.dispatch.inMaintenance") :
-                            avail === 'out_of_service' ? t("trips.dispatch.outOfService") :
-                            avail === 'document_expired' ? t("trips.dispatch.documentExpired") :
-                            t("trips.dispatch.available");
-                          const statusColor =
-                            avail === 'available' ? 'text-emerald-600' :
-                            avail === 'busy' || avail === 'document_expired' ? 'text-red-600' :
-                            'text-amber-600';
+                          const label = busStatusLabel(b);
                           return (
-                            <option
-                              key={b.id}
-                              value={b.id}
-                              disabled={avail && avail !== 'available'}
-                              className={statusColor}
-                            >
+                            <option key={b.id} value={b.id} disabled={busBlocked(b)}>
                               {b.plateNumber}
                               {b.vehicleType ? ` · ${b.vehicleType}` : ""}
                               {b.capacitySeated > 0 ? ` · ${b.capacitySeated} seats` : ""}
-                              {avail && avail !== 'available' ? ` · ${statusLabel}` : ""}
+                              {label ? ` · ${label}` : ""}
                             </option>
                           );
                         })}
                       </select>
                     </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-                        {t("trips.dispatch.colDriver")}
-                      </label>
+
+                    <div className={styles.field}>
+                      <label className={styles.fieldLabel}>{t("trips.dispatch.colDriver")}</label>
                       <select
                         value={slot.driverId || ""}
                         onChange={(e) => {
@@ -419,129 +469,93 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                           setSlots(next);
                         }}
                         disabled={loading}
-                        className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary"
+                        className={styles.select}
                       >
                         <option value="">{t("trips.dispatch.selectDriver")}</option>
-                        {drivers.map((d) => {
-                          const badge =
-                            d.availability === "busy"
-                              ? "· busy"
-                              : d.availability === "on_leave"
-                                ? "· on leave"
-                                : d.licenseStatus === "expired"
-                                  ? "· license expired"
-                                  : "· available";
-                          const badgeClass =
-                            d.availability === "available" && d.licenseStatus !== "expired"
-                              ? "text-emerald-600"
-                              : "text-text-secondary";
-                          return (
-                            <option
-                              key={d.id}
-                              value={d.id}
-                              disabled={
-                                d.availability === "busy" ||
-                                d.availability === "on_leave" ||
-                                d.licenseStatus === "expired"
-                              }
-                              className={badgeClass}
-                            >
-                              {d.name} {badge}
-                            </option>
-                          );
-                        })}
+                        {drivers.map((d) => (
+                          <option key={d.id} value={d.id} disabled={driverBlocked(d)}>
+                            {d.name} · {driverStatusLabel(d)}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
+
                   {computeSlotWarnings(i).length > 0 && (
-                    <div className="mt-1 rounded border border-red-200 bg-red-50 p-2">
-                      <div className="flex items-start gap-1">
-                        <AlertTriangle size={12} className="text-red-600 mt-0.5" />
-                        <div className="text-xs text-red-800">
-                          {computeSlotWarnings(i).map((msg, j) => (
-                            <div key={j} className="flex items-start gap-1 mt-0.5">
-                              <span className="mt-0.5 text-red-600">⚠</span>
-                              <span>{msg}</span>
-                            </div>
-                          ))}
-                        </div>
+                    <div className={`${styles.alert} ${styles.warn}`}>
+                      <AlertTriangle size={12} className={styles.alertIcon} />
+                      <div className={styles.alertList}>
+                        {computeSlotWarnings(i).map((msg, j) => (
+                          <span key={j}>{msg}</span>
+                        ))}
                       </div>
                     </div>
                   )}
                 </div>
               ))}
+
               <button
                 type="button"
                 onClick={addSlot}
                 disabled={loading}
-                className="w-full px-3 py-2 bg-surface border border-border border-dashed rounded text-text text-sm hover:bg-hover disabled:opacity-50"
+                className={styles.addSlotBtn}
               >
-                <Plus size={14} /> {t("trips.dispatch.addSlot")}
+                <Plus size={13} /> {t("trips.dispatch.addSlot")}
               </button>
             </div>
           </div>
 
           {!allSlotsFilled && (
-            <div className="mt-3">
-              <label className="block text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">
-                {t("trips.dispatch.overrideReason")}
-              </label>
-              <textarea
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                rows={2}
-                className="w-full px-3 py-2 bg-bg border border-border rounded text-text text-sm outline-none focus:border-primary"
-                placeholder={t("trips.dispatch.overrideReasonPlaceholder")}
-              />
+            <div className={styles.section}>
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>{t("trips.dispatch.overrideReason")}</label>
+                <textarea
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  rows={2}
+                  className={styles.textarea}
+                  placeholder={t("trips.dispatch.overrideReasonPlaceholder")}
+                />
+                <span className={styles.fieldHint}>{t("trips.dispatch.overrideReasonHelper")}</span>
+              </div>
             </div>
           )}
 
           {slotWarnings.length > 0 && (
-            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3">
-              <div className="flex items-start gap-2">
-                <AlertTriangle size={14} className="text-red-600 mt-0.5" />
-                <div className="text-sm text-red-800 space-y-1">
-                  {slotWarnings.map((msg, i) => (
-                    <div key={i} className="flex items-start gap-2">
-                      <span className="mt-0.5 text-red-600">⚠</span>
-                      <span>{msg}</span>
-                    </div>
-                  ))}
-                </div>
+            <div className={styles.alert}>
+              <AlertTriangle size={14} className={styles.alertIcon} />
+              <div className={styles.alertList}>
+                {slotWarnings.map((msg, i) => (
+                  <span key={i}>{msg}</span>
+                ))}
               </div>
             </div>
           )}
 
           {error && (
-            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              {error}
+            <div className={styles.alert}>
+              <AlertTriangle size={14} className={styles.alertIcon} />
+              <span>{error}</span>
             </div>
           )}
+        </div>
 
-          <div className="flex gap-3 pt-4 border-t border-border">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={loading}
-              className="flex-1 px-4 py-2 bg-surface border border-border rounded text-text text-sm font-semibold hover:bg-hover disabled:opacity-50"
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              type="submit"
-              onClick={handleSubmit}
-              disabled={
-                loading ||
-                (!allSlotsFilled && !overrideReason.trim()) ||
-                slotWarnings.some(
-                  (w) => w.includes("expired") || w.includes("busy") || w.includes("leave")
-                )
-              }
-              className="flex-1 px-4 py-2 bg-primary border border-primary rounded text-white text-sm font-semibold hover:bg-primary-hover disabled:opacity-50"
-            >
-              {loading ? t("common.saving") : t("trips.dispatch.assign")}
-            </button>
-          </div>
+        <div className={styles.footer}>
+          <button type="button" onClick={onClose} disabled={loading} className={styles.btn}>
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmit}
+            disabled={
+              loading ||
+              hardBlocked ||
+              (!allSlotsFilled && !overrideReason.trim())
+            }
+            className={`${styles.btn} ${styles.primaryBtn}`}
+          >
+            {loading ? t("common.saving") : t("trips.dispatch.assign")}
+          </button>
         </div>
       </div>
     </div>

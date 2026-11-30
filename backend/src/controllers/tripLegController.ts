@@ -1,15 +1,23 @@
 import { Request, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import * as legService from '../services/tripLegService';
+import * as tripService from '../services/tripService';
+import * as expenseService from '../services/expenseService';
 import {
   bulkLegAssignmentSchema,
   bulkTripAssignSchema,
+  DATE_REGEX,
   driverAvailabilityQuerySchema,
+  driverCalendarQuerySchema,
   legAssignmentSchema,
+  programStatusSchema,
+  suggestVehiclesQuerySchema,
   tripLegQuerySchema,
   updateLegAssignmentSchema,
   updateLegStatusSchema,
   updateTripLegSchema,
 } from '../validators/operations';
+import { createExpenseSchema } from '../validators/expenses';
 import { sendSuccess, sendPaginated } from '../utils/response';
 
 const actorOf = (req: Request) => ({ userId: req.user!.userId, roles: req.user!.roles });
@@ -114,5 +122,117 @@ export async function driverAvailability(req: Request, res: Response, next: Next
     const query = driverAvailabilityQuerySchema.parse(req.query);
     const result = await legService.getDriverAvailability(req.user!.tenantId, query);
     sendSuccess(res, result, 'Driver availability retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function driverCalendar(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = driverCalendarQuerySchema.parse(req.query);
+    const result = await legService.getDriverCalendar(req.user!.tenantId, query);
+    sendSuccess(res, result, 'Driver calendar retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function driverDrivingRestCompliance(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legService.getDriverDrivingRestCompliance(
+      req.user!.tenantId,
+      req.params.id,
+      req.query.date as string
+    );
+    sendSuccess(res, result, 'Driving/rest compliance retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function setProgramStatus(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = programStatusSchema.parse(req.body);
+    const result = await tripService.setProgramStatus(
+      req.user!.tenantId,
+      req.params.id,
+      input,
+      { userId: req.user!.userId, roles: req.user!.roles }
+    );
+    sendSuccess(res, result, `Program status set to ${input.targetStatus}`);
+  } catch (err) { next(err); }
+}
+
+export async function updateLegFlight(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = z.object({
+      flightNumber: z.string().max(50).optional().nullable(),
+      flightAirline: z.string().max(100).optional().nullable(),
+      landingTime: z.string().regex(DATE_REGEX).optional().nullable(),
+    }).parse(req.body);
+    const result = await legService.updateLegFlight(
+      req.user!.tenantId,
+      req.params.id,
+      input,
+      { userId: req.user!.userId, roles: req.user!.roles }
+    );
+    sendSuccess(res, result, 'Flight updated');
+  } catch (err) { next(err); }
+}
+
+export async function getDriverLegs(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await tripService.getDriverLegs(req.user!.tenantId, req.user!.userId);
+    sendSuccess(res, result, 'Driver legs retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function updateDriverLegStatus(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = updateLegStatusSchema.parse(req.body);
+    const result = await legService.updateLegStatus(
+      req.user!.tenantId,
+      req.params.id,
+      input,
+      { userId: req.user!.userId, roles: req.user!.roles }
+    );
+    sendSuccess(res, result, 'Leg status updated');
+  } catch (err) { next(err); }
+}
+
+export async function createDriverExpense(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = createExpenseSchema.parse(req.body);
+    const result = await expenseService.createExpense(
+      req.user!.tenantId,
+      input,
+      req.user!.userId
+    );
+    sendSuccess(res, result, 'Expense created', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function calculateTripPrice(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await tripService.calculateTripPrice(req.user!.tenantId, req.params.id);
+    sendSuccess(res, result, 'Trip price calculated');
+  } catch (err) { next(err); }
+}
+
+export async function setTripPrice(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = z.object({
+      sellingPrice: z.number().min(0),
+      reason: z.string().min(1).max(500),
+    }).parse(req.body);
+    const result = await tripService.setTripPrice(
+      req.user!.tenantId,
+      req.params.id,
+      input,
+      { userId: req.user!.userId, roles: req.user!.roles }
+    );
+    sendSuccess(res, result, 'Trip price set');
+  } catch (err) { next(err); }
+}
+
+export async function suggestVehicles(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = suggestVehiclesQuerySchema.parse(req.query);
+    const result = await tripService.suggestVehicles(req.user!.tenantId, input);
+    sendSuccess(res, result, 'Vehicle suggestions retrieved');
   } catch (err) { next(err); }
 }

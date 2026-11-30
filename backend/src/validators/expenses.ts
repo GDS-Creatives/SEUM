@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const CATEGORIES = ['fuel','maintenance','salary','tolls','parking','permits','insurance','utilities','office','other'] as const;
+const CATEGORIES = ['fuel','maintenance','salary','tolls','parking','permits','insurance','utilities','office','accommodation','meals','driver_allowance','other'] as const;
 
 export const createExpenseSchema = z.object({
   expense_category: z.enum(CATEGORIES),

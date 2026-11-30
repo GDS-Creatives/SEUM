@@ -6,6 +6,8 @@ import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, Refresh
 import { useLanguage, formatDate } from "@/lib/i18n";
 import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
 import LegAssignModal from "@/components/LegAssignModal";
+import DriverCalendarView from "@/components/DriverCalendarView";
+import { useSocketEvent } from "@/components/SocketProvider";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -41,6 +43,20 @@ export default function DailyDispatchPage() {
   const pageSize = 50;
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignLeg, setAssignLeg] = useState<Leg | null>(null);
+  const [showCalendar, setShowCalendar] = useState(false);
+  const [showScrollHint, setShowScrollHint] = useState(true);
+
+  const handleTableScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollLeft, scrollWidth, clientWidth } = e.currentTarget;
+    const atEnd = scrollLeft + clientWidth >= scrollWidth - 2;
+    setShowScrollHint(scrollLeft < 20 && !atEnd);
+  }, []);
+
+  useEffect(() => {
+    // Auto-hide scroll hint after 5 seconds
+    const timer = setTimeout(() => setShowScrollHint(false), 5000);
+    return () => clearTimeout(timer);
+  }, []);
 
   const fetchLegs = useCallback(async () => {
     setLoading(true);
@@ -63,6 +79,16 @@ export default function DailyDispatchPage() {
   }, [page, search, statusFilter, dateFrom, dateTo]);
 
   useEffect(() => { fetchLegs(); }, [fetchLegs]);
+
+  // Realtime: listen for leg status changes and update the dispatch table live
+  useSocketEvent<{ tenantId: string; tripId: string; legId?: string; legCode?: string; status: string; delayMinutes?: number; delayReason?: string }>("trip:status_changed", (payload) => {
+    setLegs((prev) => prev.map((leg) => {
+      if (leg.id === payload.legId || leg.legCode === payload.legCode) {
+        return { ...leg, status: payload.status, ...(payload.delayMinutes !== undefined ? { delayMinutes: payload.delayMinutes } : {}), ...(payload.delayReason !== undefined ? { delayReason: payload.delayReason } : {}) };
+      }
+      return leg;
+    }));
+  });
 
   const handleSearch = () => { setPage(1); fetchLegs(); };
 
@@ -138,6 +164,12 @@ export default function DailyDispatchPage() {
           <button className={styles.refreshBtn} onClick={fetchLegs} disabled={loading}>
             <RefreshCw size={12} />
           </button>
+          <button
+            className={styles.secondaryBtn}
+            onClick={() => setShowCalendar((prev) => !prev)}
+          >
+            <UserRound size={12} /> {t("trips.dispatch.driverCalendar")}
+          </button>
         </div>
       </div>
 
@@ -167,8 +199,14 @@ export default function DailyDispatchPage() {
         </div>
       </div>
 
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
+      <div className={styles.tableWrapContainer} onScroll={handleTableScroll}>
+        <div className={styles.tableWrap}>
+          <div className={`${styles.scrollHint} ${showScrollHint ? styles.scrollHintVisible : ''}`}>
+            <span className={styles.scrollHintIcon}>→</span>
+            {t("trips.dispatch.scrollHint")}
+          </div>
+          <div className={`${styles.scrollFade} ${showScrollHint ? styles.scrollFadeVisible : ''}`}></div>
+          <table className={styles.table}>
           <thead>
             <tr>
               <th style={{ width: 70 }}>{t("trips.dispatch.colSerial")}</th>
@@ -229,7 +267,10 @@ export default function DailyDispatchPage() {
                   <div className={styles.statusActions}>
                     <button
                       className={styles.assignBtn}
-                      onClick={() => openAssign(leg)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openAssign(leg);
+                      }}
                       disabled={loading}
                     >
                       <Plus size={11} /> {t("trips.dispatch.assign")}
@@ -239,7 +280,10 @@ export default function DailyDispatchPage() {
                         key={o.value}
                         className={styles.statusBtn}
                         disabled={leg.status === o.value || loading}
-                        onClick={() => setLegStatus(leg, o.value)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLegStatus(leg, o.value);
+                        }}
                       >
                         {o.label}
                       </button>
@@ -250,6 +294,7 @@ export default function DailyDispatchPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
 
       {totalPages > 1 && (
@@ -257,6 +302,12 @@ export default function DailyDispatchPage() {
           <button disabled={page <= 1} onClick={() => setPage(page - 1)}>{t("trips.list.prev")}</button>
           <span>{t("trips.list.page")} {page} {t("trips.list.of")} {totalPages}</span>
           <button disabled={page >= totalPages} onClick={() => setPage(page + 1)}>{t("trips.list.next")}</button>
+        </div>
+      )}
+
+      {showCalendar && (
+        <div className={styles.calendarCard}>
+          <DriverCalendarView startDate={dateFrom} endDate={dateTo} />
         </div>
       )}
 

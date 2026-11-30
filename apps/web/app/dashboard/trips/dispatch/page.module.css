@@ -29,6 +29,58 @@
 .searchBtn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .tableWrap { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow-x: auto; }
+.tableWrapContainer { position: relative; }
+
+.scrollHint {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.scrollHintVisible {
+  opacity: 1;
+}
+
+.scrollHintIcon {
+  display: inline-block;
+  animation: scrollPulse 2s infinite;
+}
+
+@keyframes scrollPulse {
+  0%, 100% { transform: translateX(0); opacity: 1; }
+  50% { transform: translateX(6px); opacity: 0.6; }
+}
+
+.scrollFade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 40px;
+  height: 100%;
+  background: linear-gradient(to right, transparent, var(--color-bg));
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.scrollFadeVisible {
+  opacity: 1;
+}
 .table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1100px; }
 .table th { padding: 10px 14px; text-align: left; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-text-secondary); background: var(--color-bg-subtle); border-bottom: 1px solid var(--color-border); white-space: nowrap; }
 .table td { padding: 10px 14px; border-bottom: 1px solid var(--color-border); color: var(--color-text); vertical-align: middle; }
@@ -63,3 +115,5 @@
 .pagination button { padding: 6px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 11px; cursor: pointer; }
 .pagination button:disabled { opacity: 0.4; cursor: not-allowed; }
 .pagination button:not(:disabled):hover { background: var(--color-hover); }
+
+.calendarCard { margin-top: 20px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }

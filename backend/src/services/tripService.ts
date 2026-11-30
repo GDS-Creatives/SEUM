@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import { query, queryOne, transaction } from '../db';
-import { NotFoundError, ConflictError } from '../utils/errors';
+import { NotFoundError, ConflictError, CodedError, ForbiddenError } from '../utils/errors';
 import { config } from '../config';
 import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
@@ -8,7 +8,11 @@ import { checkBusReadiness } from './fleetService';
 import { progressFromCounts, syncTripRollup } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
-import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput } from '../validators/operations';
+import { createAuditLog } from '../middleware/audit';
+import type { StatusActor } from './tripLegWorkflowService';
+import * as rateCardService from './rateCardService';
+import { getTripSettings, resolveSeatCapacity } from './companySettingsService';
+import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -28,7 +32,8 @@ interface TripRow {
   vehicle_count: number | null;
   group_leader: string | null; group_leader_no: string | null;
   nationality: string | null; agent: string | null; group_no: string | null;
-  no_of_pax: number | null; selling_price: number | null;
+  no_of_pax: number | null; selling_price: number | null; unpriced: boolean;
+  closing_status: string | null;
   nusuk_info: any; groups: any; flights: any; hotels: any;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
@@ -479,6 +484,8 @@ export async function getTripById(tenantId: string, tripId: string) {
     legCount: legList.length,
     ...progress,
     progress,
+    sellingPrice: row.selling_price,
+    unpriced: row.unpriced,
   };
 }
 
@@ -674,6 +681,27 @@ export async function completeTrip(tenantId: string, tripId: string) {
   if (!existing) throw new NotFoundError('Trip not found');
   if (existing.status !== 'en_route') throw new ConflictError(`Cannot complete trip with status "${existing.status}"`);
 
+  // A trip follows its legs: it can only be completed when every leg is
+  // completed or cancelled, and at least one leg actually ran.
+  const counts = await query<{ total: number; completed: number; cancelled: number }>(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
+       FROM trip_legs
+      WHERE trip_id = $1 AND tenant_id = $2`,
+    [tripId, tenantId],
+  );
+  const countRow = counts?.[0];
+  const total = Number(countRow?.total || 0);
+  const completedLegs = Number(countRow?.completed || 0);
+  const cancelledLegs = Number(countRow?.cancelled || 0);
+  const openLegs = total - completedLegs - cancelledLegs;
+  if (total > 0 && (openLegs > 0 || completedLegs === 0)) {
+    throw new ConflictError(
+      `Cannot complete this trip: ${openLegs} leg(s) are still open. Complete or cancel every leg first.`,
+    );
+  }
+
   await query(
     `UPDATE trips SET status = 'completed', actual_end_time = NOW(), updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
     [tripId, tenantId]
@@ -684,6 +712,103 @@ export async function completeTrip(tenantId: string, tripId: string) {
     tenantId, tripId, status: completed.status, actualEndTime: completed.actualEndTime,
   });
   return completed;
+}
+
+/** Close a trip: locks it after all checklist items pass. */
+export async function closeTrip(tenantId: string, tripId: string, actorId: string) {
+  const existing = await queryOne<TripRow>(
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId],
+  );
+  if (!existing) throw new NotFoundError('Trip not found');
+  if (existing.closing_status === 'closed') throw new ConflictError('Trip is already closed');
+
+  // All legs must be completed or cancelled.
+  const counts = await queryOne<{ total: number; completed: number; cancelled: number }>(
+    `SELECT COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
+       FROM trip_legs
+      WHERE trip_id = $1 AND tenant_id = $2`,
+    [tripId, tenantId],
+  );
+  const countRow = counts;
+  const total = Number(countRow?.total || 0);
+  const completedLegs = Number(countRow?.completed || 0);
+  const cancelledLegs = Number(countRow?.cancelled || 0);
+  const openLegs = total - completedLegs - cancelledLegs;
+  if (total > 0 && openLegs > 0) {
+    throw new ConflictError(`Cannot close trip: ${openLegs} leg(s) are not completed or cancelled.`);
+  }
+
+  // No pending expenses.
+  const pendingExp = await queryOne<{ cnt: number }>(
+    `SELECT COUNT(*)::int AS cnt FROM expenses WHERE trip_id = $1 AND tenant_id = $2 AND status = 'pending'`,
+    [tripId, tenantId],
+  );
+  if (Number(pendingExp?.cnt || 0) > 0) {
+    throw new ConflictError('Cannot close trip: pending expenses must be approved or rejected first.');
+  }
+
+  // Invoice must be issued.
+  const invCount = await queryOne<{ cnt: number }>(
+    `SELECT COUNT(DISTINCT i.id)::int AS cnt
+       FROM invoices i
+       JOIN invoice_line_items li ON li.invoice_id = i.id
+      WHERE i.tenant_id = $1 AND li.trip_id = $2 AND i.status = 'issued'`,
+    [tenantId, tripId],
+  );
+  if (Number(invCount?.cnt || 0) === 0) {
+    throw new ConflictError('Cannot close trip: no issued invoice found for this trip.');
+  }
+
+  await query(
+    `UPDATE trips SET closing_status = 'closed', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+    [tripId, tenantId],
+  );
+
+  await createAuditLog({
+    tenantId,
+    actorId,
+    action: 'trip.close',
+    resource: 'trip',
+    resourceId: tripId,
+    oldValue: { closing_status: 'open' },
+    newValue: { closing_status: 'closed' },
+    ipAddress: null,
+    userAgent: null,
+  });
+
+  return getTripById(tenantId, tripId);
+}
+
+/** Reopen a closed trip (finance role only). */
+export async function reopenTrip(tenantId: string, tripId: string, actorId: string) {
+  const existing = await queryOne<TripRow>(
+    'SELECT id, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId],
+  );
+  if (!existing) throw new NotFoundError('Trip not found');
+  if (existing.closing_status === 'open') throw new ConflictError('Trip is not closed');
+
+  await query(
+    `UPDATE trips SET closing_status = 'open', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+    [tripId, tenantId],
+  );
+
+  await createAuditLog({
+    tenantId,
+    actorId,
+    action: 'trip.reopen',
+    resource: 'trip',
+    resourceId: tripId,
+    oldValue: { closing_status: 'closed' },
+    newValue: { closing_status: 'open' },
+    ipAddress: null,
+    userAgent: null,
+  });
+
+  return getTripById(tenantId, tripId);
 }
 
 export async function delayTrip(tenantId: string, tripId: string, input: DelayTripInput) {
@@ -710,6 +835,302 @@ export async function delayTrip(tenantId: string, tripId: string, input: DelayTr
     delayMinutes: input.delayMinutes, delayReason: input.delayReason,
   });
   return delayed;
+}
+
+// ─── Vehicle suggestion ───
+
+/** Suggest vehicles that can seat the given passenger count and are available
+ * on the given date/time window. Returns buses sorted by capacity (closest fit first). */
+export async function suggestVehicles(
+  tenantId: string,
+  input: {
+    pax: number;
+    vehicleType?: string | null;
+    legDate: string;
+    departureTime?: string | null;
+    arrivalTime?: string | null;
+    excludeLegId?: string | null;
+  }
+) {
+  const settings = await getTripSettings(tenantId);
+  const pax = Math.max(0, Number(input.pax) || 0);
+
+  // Determine candidate vehicle types: if a preference is given, only that;
+  // otherwise all configured seat-capacity types that can fit the pax.
+  const allTypes = Object.keys(settings.seatCapacity);
+  const candidateTypes = input.vehicleType
+    ? [input.vehicleType]
+    : allTypes.filter((t) => {
+        const cap = resolveSeatCapacity(settings, t);
+        return cap != null && cap >= pax;
+      });
+
+  if (candidateTypes.length === 0) {
+    return {
+      pax,
+      suggestedVehicles: [],
+      best: null,
+      message: pax > 0 ? 'No vehicle type with enough capacity for this passenger count' : 'No vehicle types configured',
+    };
+  }
+
+  // Fetch active buses matching candidate types.
+  const typePlaceholders = candidateTypes.map((_, i) => `$${i + 1}`).join(',');
+  const buses = await query<any>(
+    `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
+       FROM buses
+      WHERE tenant_id = $${candidateTypes.length + 1}
+        AND is_active = true
+        AND vehicle_type = ANY($${candidateTypes.length + 2})
+      ORDER BY capacity_seated ASC`,
+    [...candidateTypes, tenantId, candidateTypes]
+  );
+
+  // Check availability: exclude buses already assigned to a conflicting leg
+  // on the same date within the time window.
+  const availableBuses: any[] = [];
+  for (const bus of buses) {
+    const cap = resolveSeatCapacity(settings, bus.vehicle_type);
+    const conflicts = await query<any>(
+      `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+        WHERE a.bus_id = $1 AND tl.tenant_id = $2
+          AND tl.leg_date = $3
+          AND tl.status NOT IN ('completed', 'cancelled')
+          AND ($4::uuid IS NULL OR tl.id <> $4)
+          AND tl.departure_time IS NOT NULL
+          AND tl.arrival_time IS NOT NULL`,
+      [bus.id, tenantId, input.legDate, input.excludeLegId || null]
+    );
+
+    let conflict = false;
+    if (input.departureTime && input.arrivalTime && conflicts.length > 0) {
+      const newStart = toMinutes(input.departureTime);
+      const newEnd = toMinutes(input.arrivalTime);
+      for (const c of conflicts) {
+        const cStart = toMinutes(c.departure_time);
+        const cEnd = toMinutes(c.arrival_time);
+        if (newStart < cEnd && cStart < newEnd) {
+          conflict = true;
+          break;
+        }
+      }
+    }
+
+    if (!conflict) {
+      availableBuses.push({
+        id: bus.id,
+        plateNumber: bus.plate_number,
+        make: bus.make,
+        model: bus.model,
+        vehicleType: bus.vehicle_type,
+        capacitySeated: cap ?? bus.capacity_seated,
+        seats: cap ?? bus.capacity_seated,
+        surplus: (cap ?? bus.capacity_seated) - pax,
+      });
+    }
+  }
+
+  availableBuses.sort((a: any, b: any) => a.surplus - b.surplus);
+
+  return {
+    pax,
+    suggestedVehicles: availableBuses,
+    best: availableBuses[0] || null,
+  };
+}
+
+function toMinutes(t: string | null): number {
+  if (!t) return 0;
+  const [h, m] = String(t).split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+// ─── Program Status Transitions ───
+
+/** Allowed program status transitions. */
+const PROGRAM_TRANSITIONS: Record<string, string[]> = {
+  draft: ['quoted', 'cancelled'],
+  quoted: ['confirmed', 'cancelled'],
+  confirmed: ['in_progress', 'cancelled'],
+  in_progress: ['completed', 'cancelled'],
+  completed: ['closed'],
+  closed: [],
+  cancelled: [],
+};
+
+/** Transition a trip's program_status with server-enforced gates and audit. */
+export async function setProgramStatus(
+  tenantId: string,
+  tripId: string,
+  input: ProgramStatusInput,
+  actor?: StatusActor
+) {
+  const existing = await queryOne<{ id: string; program_status: string; trip_number: string | null }>(
+    'SELECT id, program_status, trip_number FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId]
+  );
+  if (!existing) throw new NotFoundError('Trip not found');
+
+  const allowed = PROGRAM_TRANSITIONS[existing.program_status];
+  if (!allowed || !allowed.includes(input.targetStatus)) {
+    throw new CodedError(
+      'INVALID_PROGRAM_TRANSITION',
+      409,
+      `Cannot move program status from "${existing.program_status}" to "${input.targetStatus}"`,
+    );
+  }
+
+  await query(
+    `UPDATE trips SET program_status = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+    [input.targetStatus, tripId, tenantId]
+  );
+
+  if (actor) {
+    await createAuditLog({
+      tenantId,
+      actorId: actor.userId,
+      action: 'trip.program_status_changed',
+      resource: 'trip',
+      resourceId: tripId,
+      oldValue: { program_status: existing.program_status },
+      newValue: { program_status: input.targetStatus, reason: input.reason || null },
+      ipAddress: null,
+      userAgent: null,
+    });
+  }
+
+  emitToTenant(tenantId, REALTIME_EVENTS.TRIP_STATUS_CHANGED, {
+    tenantId, tripId, programStatus: input.targetStatus,
+    tripNumber: existing.trip_number, reason: input.reason || null,
+  });
+
+  return getTripById(tenantId, tripId);
+}
+
+// ─── Trip Pricing ───
+
+const VAT_RATE = 0.15;
+
+/** Calculate trip price from legs using rate cards.
+ * Returns the total price with per-leg breakdown.
+ * Marks trip as unpriced if any leg has no matching rate card. */
+export async function calculateTripPrice(tenantId: string, tripId: string) {
+  const trip = await queryOne<{ id: string; no_of_pax: number | null; vehicle_type: string | null; vehicles_required: number | null }>(
+    'SELECT id, no_of_pax, vehicle_type, vehicles_required FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId]
+  );
+  if (!trip) throw new NotFoundError('Trip not found');
+
+  const legs = await query<any>(
+    'SELECT tl.* FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no',
+    [tripId]
+  );
+
+  let totalPrice = 0;
+  let allPriced = true;
+  const legPrices: any[] = [];
+
+  for (const leg of legs) {
+    const rateCard = await rateCardService.findRateCard(tenantId, {
+      legType: leg.route_type,
+      fromCity: leg.origin,
+      toCity: leg.destination,
+      vehicleType: leg.vehicle_type,
+    });
+
+    if (!rateCard) {
+      allPriced = false;
+      legPrices.push({
+        legId: leg.id,
+        legCode: leg.leg_code,
+        pricePerVehicle: null,
+        vehicleCount: leg.required_vehicle_count || 1,
+        lineTotal: null,
+        priced: false,
+      });
+      continue;
+    }
+
+    const vehicleCount = leg.required_vehicle_count || 1;
+    const lineTotal = rateCard.pricePerVehicle * vehicleCount;
+    totalPrice += lineTotal;
+
+    legPrices.push({
+      legId: leg.id,
+      legCode: leg.leg_code,
+      pricePerVehicle: rateCard.pricePerVehicle,
+      vehicleCount,
+      lineTotal,
+      priced: true,
+    });
+  }
+
+  const subtotal = totalPrice;
+  const vatAmount = subtotal * VAT_RATE;
+  const total = subtotal + vatAmount;
+
+  // Update trip with calculated price and unpriced flag
+  await query(
+    `UPDATE trips SET selling_price = $1, unpriced = $2, updated_at = NOW() WHERE id = $3 AND tenant_id = $4`,
+    [total, !allPriced, tripId, tenantId]
+  );
+
+  return {
+    tripId,
+    subtotal,
+    vatAmount,
+    total,
+    unpriced: !allPriced,
+    legs: legPrices,
+  };
+}
+
+/** Set trip price with finance-only override. Requires finance/company_admin/super_admin role. */
+export async function setTripPrice(
+  tenantId: string,
+  tripId: string,
+  input: { sellingPrice: number; reason: string },
+  actor?: StatusActor
+) {
+  const financeRoles = ['finance_accountant', 'company_admin', 'super_admin'];
+  if (!actor?.roles.some((r) => financeRoles.includes(r))) {
+    throw new ForbiddenError('Only finance roles can override trip price');
+  }
+
+  const existing = await queryOne<{ id: string; selling_price: number | null; unpriced: boolean }>(
+    'SELECT id, selling_price, unpriced FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId]
+  );
+  if (!existing) throw new NotFoundError('Trip not found');
+
+  const sellingPrice = input.sellingPrice;
+
+  await query(
+    `UPDATE trips SET selling_price = $1, unpriced = false, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+    [sellingPrice, tripId, tenantId]
+  );
+
+  if (actor) {
+    await createAuditLog({
+      tenantId,
+      actorId: actor.userId,
+      action: 'trip.price_override',
+      resource: 'trip',
+      resourceId: tripId,
+      oldValue: { selling_price: existing.selling_price, unpriced: existing.unpriced },
+      newValue: { selling_price: sellingPrice, unpriced: false, reason: input.reason },
+      ipAddress: null,
+      userAgent: null,
+    });
+  }
+
+  emitToTenant(tenantId, REALTIME_EVENTS.TRIP_STATUS_CHANGED, {
+    tenantId, tripId, sellingPrice, reason: input.reason,
+  });
+
+  return getTripById(tenantId, tripId);
 }
 
 // ─── Passengers ───
@@ -999,5 +1420,46 @@ export async function getDriverSchedule(tenantId: string, driverId: string, star
     notes: r.notes, rejectionReason: r.rejection_reason,
     routeName: r.route_name, origin: r.origin, destination: r.destination,
     busPlate: r.plate_number,
+  }));
+}
+
+export async function getDriverLegs(tenantId: string, driverId: string) {
+  const today = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+
+  const rows = await query<any>(
+    `SELECT tl.id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
+            tl.origin, tl.destination, tl.status,
+            tl.pax_planned, tl.pax_actual, tl.flight_number, tl.flight_airline, tl.landing_time,
+            t.trip_number, t.trip_title,
+            b.plate_number as bus_plate
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN buses b ON b.id = a.bus_id
+      WHERE a.driver_id = $1 AND tl.tenant_id = $2
+        AND tl.leg_date >= $3 AND tl.leg_date <= $4
+        AND tl.status NOT IN ('cancelled')
+      ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
+    [driverId, tenantId, today, tomorrow]
+  );
+
+  return rows.map((r: any) => ({
+    legId: r.id,
+    legCode: r.leg_code,
+    legDate: r.leg_date,
+    departureTime: r.departure_time,
+    arrivalTime: r.arrival_time,
+    origin: r.origin,
+    destination: r.destination,
+    status: r.status,
+    paxPlanned: r.pax_planned,
+    paxActual: r.pax_actual,
+    flightNumber: r.flight_number,
+    flightAirline: r.flight_airline,
+    landingTime: r.landing_time,
+    tripNumber: r.trip_number,
+    tripTitle: r.trip_title,
+    busPlate: r.bus_plate,
   }));
 }

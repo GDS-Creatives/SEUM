@@ -68,6 +68,22 @@ export async function computeScore(tenantId: string, driverId: string, periodSta
   const totalDays = parseInt(punctuality?.total_days || '0', 10);
   const punctualityScore = totalDays > 0 ? Math.max(0, 100 - (lateDays / totalDays) * 100) : 85;
 
+  // On-time pickup rate from legs (departure within 15 min of scheduled time)
+  const legStats = await queryOne<{ total_legs: string; on_time_legs: string }>(
+    `SELECT
+       COUNT(*)::text AS total_legs,
+       COALESCE(SUM(CASE WHEN tl.actual_start_time IS NOT NULL AND tl.departure_time IS NOT NULL
+         AND EXTRACT(EPOCH FROM (tl.actual_start_time - tl.departure_time::time)) / 60 <= 15 THEN 1 ELSE 0 END), 0)::text AS on_time_legs
+      FROM trip_legs tl
+      JOIN trip_leg_assignments a ON a.trip_leg_id = tl.id AND a.driver_id = $1 AND a.driver_id IS NOT NULL
+      WHERE tl.tenant_id = $2 AND tl.leg_date >= $3 AND tl.leg_date <= $4
+        AND tl.status IN ('completed', 'picked_up')`,
+    [driverId, tenantId, periodStart, periodEnd]
+  );
+  const totalLegs = parseInt(legStats?.total_legs || '0', 10);
+  const onTimeLegs = parseInt(legStats?.on_time_legs || '0', 10);
+  const onTimeRate = totalLegs > 0 ? Math.round((onTimeLegs / totalLegs) * 100) : 100;
+
   // Customer score from customer_complaint violations
   const customer = await queryOne<{ complaint_count: string }>(
     `SELECT COUNT(*)::text AS complaint_count
@@ -111,7 +127,13 @@ export async function computeScore(tenantId: string, driverId: string, periodSta
 
   const recommendation = getRecommendation(overallScore);
 
-  return { score: mapScore(result!), recommendation };
+  return {
+    score: {
+      ...mapScore(result!),
+      onTimeRate,
+    },
+    recommendation,
+  };
 }
 
 function getRecommendation(score: number): { eligible: boolean; tier: string; bonus?: string } | null {

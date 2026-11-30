@@ -90,6 +90,14 @@ export async function exportReport(req: Request, res: Response) {
   } catch (err: any) { res.status(500).json({ success: false, error: err.message }); }
 }
 
+export async function getAgentStatement(req: Request, res: Response) {
+  try {
+    const { as_of_date } = req.query;
+    const data = await reportService.agentStatement(req.user!.tenantId, as_of_date as string);
+    res.json({ success: true, data });
+  } catch (err: any) { res.status(500).json({ success: false, error: err.message }); }
+}
+
 // ─── Report Schedule CRUD ───
 
 export async function listSchedules(req: Request, res: Response) {

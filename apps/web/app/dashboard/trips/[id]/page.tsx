@@ -3,10 +3,11 @@
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil, Bus } from "lucide-react";
+import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil, Bus, Plus, ClipboardList } from "lucide-react";
 import TripTimeline from "@/components/TripTimeline";
 import ProgressRing from "@/components/ProgressRing";
 import BulkAssignModal from "@/components/BulkAssignModal";
+import { useSocketEvent } from "@/components/SocketProvider";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
 import "./print.css";
@@ -41,6 +42,15 @@ export default function TripDetailPage() {
   const [cancelReason, setCancelReason] = useState("");
   const [showManifest, setShowManifest] = useState(false);
   const [showBulkAssign, setShowBulkAssign] = useState(false);
+  const [showAddExpense, setShowAddExpense] = useState(false);
+  const [showClosing, setShowClosing] = useState(false);
+  const [expenseForm, setExpenseForm] = useState({
+    category: "fuel",
+    amount: "",
+    description: "",
+    date: new Date().toISOString().slice(0, 10),
+  });
+  const [expenseLoading, setExpenseLoading] = useState(false);
   const [financials, setFinancials] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
   const [error, setError] = useState("");
@@ -70,6 +80,24 @@ export default function TripDetailPage() {
   }
 
   useEffect(() => { fetchTrip(); fetchFinancials(); }, [id]);
+
+  // Realtime: listen for leg status changes and update the trip page live
+  useSocketEvent<{ tenantId: string; tripId: string; legId?: string; legCode?: string; status: string; delayMinutes?: number; delayReason?: string }>("trip:status_changed", (payload) => {
+    if (payload.tripId !== id) return;
+    setTrip((prev: any) => {
+      if (!prev) return prev;
+      if (!prev.legs) return prev;
+      return {
+        ...prev,
+        legs: prev.legs.map((leg: any) => {
+          if (leg.id === payload.legId || leg.legCode === payload.legCode) {
+            return { ...leg, status: payload.status, ...(payload.delayMinutes !== undefined ? { delayMinutes: payload.delayMinutes } : {}), ...(payload.delayReason !== undefined ? { delayReason: payload.delayReason } : {}) };
+          }
+          return leg;
+        }),
+      };
+    });
+  });
 
   async function fetchFinancials() {
     setFinLoading(true);
@@ -127,6 +155,33 @@ export default function TripDetailPage() {
     } catch {} finally { setActionLoading(""); }
   }
 
+  async function addExpense() {
+    if (!expenseForm.amount || !expenseForm.description) return;
+    setExpenseLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/accounting/expenses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          expense_category: expenseForm.category,
+          amount: Number(expenseForm.amount),
+          description: expenseForm.description,
+          date: expenseForm.date,
+          trip_id: id,
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setExpenseForm({ category: "fuel", amount: "", description: "", date: new Date().toISOString().slice(0, 10) });
+        setShowAddExpense(false);
+        await fetchFinancials();
+      } else {
+        alert(json.message || t("trips.detail.failedAddExpense"));
+      }
+    } catch { alert(t("trips.detail.failedAddExpense")); } finally { setExpenseLoading(false); }
+  }
+
   if (loading) return <div className={styles.page}><p>{t("trips.detail.loading")}</p></div>;
   if (!trip) return <div className={styles.page}><p>{error || t("trips.detail.notFound")}</p></div>;
 
@@ -158,6 +213,21 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           {trip.tripType === "round" && (
             <button className={styles.manifestBtn} onClick={() => setShowManifest(true)}>
               <Printer size={13} /> {t("trips.detail.printManifest")}
+            </button>
+          )}
+          {canModify && (
+            <button className={styles.profitBtn} onClick={() => router.push(`/dashboard/accounting/trip-profitability?search=${trip.tripNumber}`)}>
+              <FileText size={13} /> {t("trips.detail.headerProfitability")}
+            </button>
+          )}
+          {canModify && (
+            <button className={styles.expenseBtn} onClick={() => setShowAddExpense(true)}>
+              <Plus size={13} /> {t("trips.detail.headerAddExpense")}
+            </button>
+          )}
+          {canModify && (
+            <button className={styles.invoiceBtn} onClick={() => router.push(`/dashboard/accounting/invoices?trip_id=${trip.id}`)}>
+              <FileText size={13} /> {t("trips.detail.headerInvoice")}
             </button>
           )}
           <span className={`${styles.statusBadge} ${styles[`status_${trip.status}`]}`}>
@@ -215,7 +285,9 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                       </div>
                       <div className={styles.legAssignLine}>
                         {(leg.assignments || []).length === 0 ? (
-                          <span>{t("trips.dispatch.unassigned")}</span>
+                          <span className={styles.legDispatchLink} onClick={() => router.push(`/dashboard/trips/dispatch?tripId=${trip.id}`)} role="button" tabIndex={0}>
+                            {t("trips.detail.dispatchLink")}
+                          </span>
                         ) : (
                           (leg.assignments || []).map((a: any) => (
                             <span key={a.id} className={styles.legAssignChip}>
@@ -223,6 +295,10 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                             </span>
                           ))
                         )}
+                        <span className={styles.legPaxInfo}>
+                          {t("trips.detail.paxPlanned")}: {leg.paxPlanned ?? leg.passengerCount ?? 0}
+                          {leg.paxActual != null ? ` · ${t("trips.detail.paxActual")}: ${leg.paxActual}` : ""}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -396,8 +472,24 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                   <div className={styles.finValue}>{formatCurrency(financials.summary.postedRevenue, lang)}</div>
                 </div>
                 <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.vat")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.vatTotal, lang)}</div>
+                </div>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.paidAmount")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.totalPaid, lang)}</div>
+                </div>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.balanceDue")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.balanceDue, lang)}</div>
+                </div>
+                <div className={styles.finStat}>
                   <div className={styles.finLabel}>{t("trips.detail.postedExpenses")}</div>
                   <div className={styles.finValue}>{formatCurrency(financials.summary.postedExpenses, lang)}</div>
+                </div>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.driverAllowances")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.totalAllowances, lang)}</div>
                 </div>
                 <div className={`${styles.finStat} ${styles.finProfit}`}>
                   <div className={styles.finLabel}>{t("trips.detail.tripProfit")}</div>
@@ -471,10 +563,111 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                     </tbody>
                   </table>
                 )}
+                </div>
+
+                <div className={styles.financeSection}>
+                  <h4 className={styles.financeSectionTitle}>{t("trips.detail.driverAllowances")}</h4>
+                  {financials.allowances.length === 0 ? (
+                    <p className={styles.emptyText}>{t("trips.detail.noExpenses")}</p>
+                  ) : (
+                    <table className={styles.finTable}>
+                      <thead>
+                        <tr>
+                          <th>{t("trips.detail.colDriver")}</th>
+                          <th>{t("trips.detail.colLeg")}</th>
+                          <th>{t("trips.detail.colAmount")}</th>
+                          <th>{t("trips.detail.colStatus")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {financials.allowances.map((a: any) => {
+                          const aBadge = styles.finBadge + " " + styles["finStatus_" + a.status];
+                          return (
+                            <tr key={a.id}>
+                              <td>{a.driverName}</td>
+                              <td className={styles.muted}>{a.legCode}</td>
+                              <td className={styles.mono}>{a.amount}</td>
+                              <td>
+                                <span className={aBadge}>{a.posted ? t("trips.detail.posted") : a.status}</span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+          )}
+
+          {financials && isCompleted && (
+            <div className={styles.card}>
+              <h3 className={styles.cardTitle}>{t("trips.detail.closingChecklist")}</h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: "#10b981", fontWeight: 700 }}>✓</span>
+                  <span>{t("trips.detail.checklistAllLegsCompleted")}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: "#10b981", fontWeight: 700 }}>✓</span>
+                  <span>{t("trips.detail.checklistNoPendingExpenses")}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: financials.summary.postedInvoiceCount > 0 ? "#10b981" : "#ef4444", fontWeight: 700 }}>
+                    {financials.summary.postedInvoiceCount > 0 ? "✓" : "✗"}
+                  </span>
+                  <span>{t("trips.detail.checklistInvoiceIssued")}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: financials.summary.totalAllowances > 0 ? "#10b981" : "#ef4444", fontWeight: 700 }}>
+                    {financials.summary.totalAllowances > 0 ? "✓" : "✗"}
+                  </span>
+                  <span>{t("trips.detail.checklistAllowancesCreated")}</span>
+                </div>
+                <div style={{ marginTop: 10, fontSize: 11, color: financials.summary.postedInvoiceCount > 0 && financials.summary.totalAllowances > 0 ? "#10b981" : "#ef4444", fontWeight: 600 }}>
+                  {financials.summary.postedInvoiceCount > 0 && financials.summary.totalAllowances > 0
+                    ? t("trips.detail.checklistAllPass")
+                    : t("trips.detail.checklistSomeFail")}
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                  {trip.closing_status === "closed" ? (
+                    <button
+                      onClick={() => {
+                        if (confirm(t("trips.detail.reopenTrip"))) {
+                          fetch(`${API}/operations/trips/${id}/reopen`, {
+                            method: "POST",
+                            headers: { Authorization: `Bearer ${localStorage.getItem("seum_access_token")}` },
+                          }).then(async (r) => {
+                            if (r.ok) { await fetchTrip(); }
+                          });
+                        }
+                      }}
+                      className={styles.actionBtn}
+                    >
+                      {t("trips.detail.reopenTrip")}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        if (confirm(t("trips.detail.closeTrip"))) {
+                          fetch(`${API}/operations/trips/${id}/close`, {
+                            method: "POST",
+                            headers: { Authorization: `Bearer ${localStorage.getItem("seum_access_token")}` },
+                          }).then(async (r) => {
+                            if (r.ok) { await fetchTrip(); }
+                          });
+                        }
+                      }}
+                      disabled={financials.summary.postedInvoiceCount === 0 || financials.summary.totalAllowances === 0}
+                      className={styles.actionBtn}
+                    >
+                      {t("trips.detail.closeTrip")}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
-
           <div className={styles.card}>
             <h3 className={styles.cardTitle}>{t("trips.detail.passengers")} ({passengers.length})</h3>
             {canModify && (
@@ -606,6 +799,47 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           legs={trip.legs}
           onAssigned={fetchTrip}
         />
+      )}
+
+      {showAddExpense && (
+        <div className={styles.overlay} onClick={() => setShowAddExpense(false)}>
+          <div className={styles.manifestModal} onClick={e => e.stopPropagation()}>
+            <div className={styles.manifestToolbar}>
+              <h2>{t("trips.detail.headerAddExpense")}</h2>
+              <button className={styles.manifestClose} onClick={() => setShowAddExpense(false)}><X size={15} /></button>
+            </div>
+            <div className={styles.manifestSheet}>
+              <form onSubmit={(e) => { e.preventDefault(); addExpense(); }} className={styles.inlineForm}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 12 }}>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.detail.expenseCategory")}</label>
+                    <select value={expenseForm.category} onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })} className={styles.inlineFormInput} style={{ width: "100%" }}>
+                      {["fuel", "maintenance", "tolls", "parking", "permits", "accommodation", "meals", "driver_allowance", "other"].map((c) => (
+                        <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1).replace("_", " ")}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.detail.expenseAmount")}</label>
+                    <input type="number" value={expenseForm.amount} onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })} className={styles.inlineFormInput} />
+                  </div>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.detail.expenseDate")}</label>
+                    <input type="date" value={expenseForm.date} onChange={(e) => setExpenseForm({ ...expenseForm, date: e.target.value })} className={styles.inlineFormInput} />
+                  </div>
+                </div>
+                <div style={{ marginBottom: 12 }}>
+                  <label className={styles.detailLabel}>{t("trips.detail.expenseDescription")}</label>
+                  <input type="text" value={expenseForm.description} onChange={(e) => setExpenseForm({ ...expenseForm, description: e.target.value })} className={styles.inlineFormInput} style={{ width: "100%" }} />
+                </div>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button type="button" onClick={() => setShowAddExpense(false)} className={styles.cancelBtn}>{t("common.cancel")}</button>
+                  <button type="submit" disabled={expenseLoading} className={styles.actionBtn}>{expenseLoading ? t("trips.detail.saving") : t("common.add")}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid';
 import bcrypt from 'bcrypt';
 import { query, queryOne } from '../db';
 import { ConflictError, NotFoundError } from '../utils/errors';
+import { getTripSettings } from './companySettingsService';
 import type { CreateDriverInput, UpdateDriverInput, ListDriversQuery, CreateDriverDocInput } from '../validators/drivers';
 
 const SALT_ROUNDS = 12;
@@ -301,7 +302,9 @@ export async function deleteDriverDocument(tenantId: string, driverId: string, d
   return { id: docId };
 }
 
-export async function getExpiringLicenses(tenantId: string, days: number = 30) {
+export async function getExpiringLicenses(tenantId: string, days?: number) {
+  const settings = await getTripSettings(tenantId);
+  const warningDays = days != null ? days : settings.licenseWarningDays;
   const rows = await query<any>(
     `SELECT d.*, u.name AS user_name, u.email AS user_email
      FROM drivers d
@@ -311,12 +314,14 @@ export async function getExpiringLicenses(tenantId: string, days: number = 30) {
        AND d.license_expiry <= CURRENT_DATE + $2::integer
        AND d.license_expiry >= CURRENT_DATE
      ORDER BY d.license_expiry`,
-    [tenantId, days]
+    [tenantId, warningDays]
   );
   return rows.map(mapDriverWithUser);
 }
 
-export async function getExpiringMedicalFitness(tenantId: string, days: number = 30) {
+export async function getExpiringMedicalFitness(tenantId: string, days?: number) {
+  const settings = await getTripSettings(tenantId);
+  const warningDays = days ?? settings.licenseWarningDays;
   const rows = await query<any>(
     `SELECT d.*, u.name AS user_name, u.email AS user_email
      FROM drivers d
@@ -326,7 +331,7 @@ export async function getExpiringMedicalFitness(tenantId: string, days: number =
        AND d.medical_fitness_expiry <= CURRENT_DATE + $2::integer
        AND d.medical_fitness_expiry >= CURRENT_DATE
      ORDER BY d.medical_fitness_expiry`,
-    [tenantId, days]
+    [tenantId, warningDays]
   );
   return rows.map(mapDriverWithUser);
 }

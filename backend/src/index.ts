@@ -46,6 +46,8 @@ import agentRoutes from './routes/agents';
 import communicationRoutes from './routes/communications';
 import gpsRoutes from './routes/gps';
 import { runReminderJob } from './services/customerCommunicationService';
+import { listTenants } from './services/authService';
+import { createDriverDocumentExpiryNotifications } from './services/notificationService';
 import { scheduleRecurringTripsCron } from './jobs/recurringTripsCron';
 
 const app = express();
@@ -130,6 +132,34 @@ if (!process.env.VERCEL) {
     runReminderJob().catch((err) => logger.error({ err }, 'Reminder job failed'));
   }, REMINDER_INTERVAL_MS);
   logger.info('Trip reminder job scheduled (hourly)');
+
+  // Daily driver document expiry notifications (HR + dispatch)
+  const EXPIRY_INTERVAL_MS = 60 * 60 * 1000; // hourly check
+  (async () => {
+    try {
+      const tenants = await listTenants();
+      for (const t of tenants) {
+        await createDriverDocumentExpiryNotifications(t.id).catch((err) =>
+          logger.error({ err, tenantId: t.id }, 'Driver document expiry job failed')
+        );
+      }
+    } catch (err) {
+      logger.error({ err }, 'Driver document expiry job setup failed');
+    }
+  })();
+  setInterval(async () => {
+    try {
+      const tenants = await listTenants();
+      for (const t of tenants) {
+        await createDriverDocumentExpiryNotifications(t.id).catch((err) =>
+          logger.error({ err, tenantId: t.id }, 'Driver document expiry job failed')
+        );
+      }
+    } catch (err) {
+      logger.error({ err }, 'Driver document expiry job interval failed');
+    }
+  }, EXPIRY_INTERVAL_MS);
+  logger.info('Driver document expiry job scheduled (hourly)');
 
   // Daily recurring trips auto-generation (next 14 days). Respects RECURRING_TRIPS_AUTO_GENERATE env.
   scheduleRecurringTripsCron();

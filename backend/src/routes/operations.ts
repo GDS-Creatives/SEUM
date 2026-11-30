@@ -3,6 +3,10 @@ import multer from 'multer';
 import * as routeController from '../controllers/routeController';
 import * as tripController from '../controllers/tripController';
 import * as tripLegController from '../controllers/tripLegController';
+import * as invoiceController from '../controllers/invoiceController';
+import * as seasonController from '../controllers/seasonController';
+import * as rateCardController from '../controllers/rateCardController';
+import * as creditNoteController from '../controllers/creditNoteController';
 import * as recurringTripController from '../controllers/recurringTripController';
 import * as driverAssignmentController from '../controllers/driverAssignmentController';
 import * as monitoringController from '../controllers/monitoringController';
@@ -40,6 +44,14 @@ router.get('/buses/availability', authenticate, requireRole(...OPS_READ), tripLe
 router.patch('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updateAssignment);
 router.delete('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.removeAssignment);
 router.get('/drivers/availability', authenticate, requireRole(...OPS_READ), tripLegController.driverAvailability);
+router.get('/drivers/calendar', authenticate, requireRole(...OPS_READ), tripLegController.driverCalendar);
+router.get('/drivers/:id/driving-rest', authenticate, requireRole(...OPS_READ), tripLegController.driverDrivingRestCompliance);
+
+// ─── Driver PWA endpoints ───
+router.get('/drivers/me/legs', authenticate, requireRole(...CAP.driverSelfService), tripLegController.getDriverLegs);
+router.patch('/drivers/legs/:id/status', authenticate, requireRole(...CAP.driverSelfService), tripLegController.updateDriverLegStatus);
+router.post('/drivers/expenses', authenticate, requireRole(...CAP.driverSelfService), tripLegController.createDriverExpense);
+
 
 // ─── Trip Excel Import (must precede /trips/:id) ───
 const tripImportUpload = multer({
@@ -67,6 +79,44 @@ router.post('/trips/:id/complete', authenticate, requireRole(...OPS_WRITE), trip
 router.post('/trips/:id/delay', authenticate, requireRole(...OPS_WRITE), tripController.delayTrip);
 router.post('/trips/:id/cancel', authenticate, requireRole(...OPS_WRITE), tripController.cancelTrip);
 
+// ─── Trip Closing ───
+router.post('/trips/:id/close', authenticate, requireRole(...OPS_WRITE), tripController.closeTrip);
+router.post('/trips/:id/reopen', authenticate, requireRole(...CAP.financeWrite), tripController.reopenTrip);
+
+// ─── Program Status Transitions ───
+router.post('/trips/:id/program-status', authenticate, requireRole(...OPS_WRITE), tripLegController.setProgramStatus);
+router.patch('/trip-legs/:id/flight', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLegFlight);
+router.get('/trips/:id/price', authenticate, requireRole(...OPS_READ), tripLegController.calculateTripPrice);
+router.post('/trips/:id/price', authenticate, requireRole(...OPS_WRITE), tripLegController.setTripPrice);
+
+// ─── Vehicle Suggestion ───
+router.get('/trips/suggest-vehicles', authenticate, requireRole(...OPS_READ), tripLegController.suggestVehicles);
+
+// ─── Quotation PDF ───
+router.get('/trips/:id/quotation-pdf', authenticate, requireRole(...OPS_READ), invoiceController.downloadQuotationPdf);
+
+// ─── Seasons ───
+router.get('/seasons', authenticate, requireRole(...OPS_READ), seasonController.listSeasons);
+router.post('/seasons', authenticate, requireRole(...OPS_WRITE), seasonController.createSeason);
+router.get('/seasons/:id', authenticate, requireRole(...OPS_READ), seasonController.getSeason);
+router.patch('/seasons/:id', authenticate, requireRole(...OPS_WRITE), seasonController.updateSeason);
+router.delete('/seasons/:id', authenticate, requireRole(...OPS_WRITE), seasonController.deleteSeason);
+
+// ─── Rate Cards ───
+router.get('/rate-cards', authenticate, requireRole(...OPS_READ), rateCardController.listRateCards);
+router.post('/rate-cards', authenticate, requireRole(...OPS_WRITE), rateCardController.createRateCard);
+router.get('/rate-cards/:id', authenticate, requireRole(...OPS_READ), rateCardController.getRateCard);
+router.patch('/rate-cards/:id', authenticate, requireRole(...OPS_WRITE), rateCardController.updateRateCard);
+router.delete('/rate-cards/:id', authenticate, requireRole(...OPS_WRITE), rateCardController.deleteRateCard);
+router.get('/rate-cards/find', authenticate, requireRole(...OPS_READ), rateCardController.findRateCard);
+
+// ─── Credit Notes ───
+router.get('/credit-notes', authenticate, requireRole(...OPS_READ), creditNoteController.listCreditNotes);
+router.post('/credit-notes', authenticate, requireRole(...OPS_WRITE), creditNoteController.createCreditNote);
+router.get('/credit-notes/:id', authenticate, requireRole(...OPS_READ), creditNoteController.getCreditNote);
+router.patch('/credit-notes/:id', authenticate, requireRole(...OPS_WRITE), creditNoteController.updateCreditNote);
+router.delete('/credit-notes/:id', authenticate, requireRole(...OPS_WRITE), creditNoteController.deleteCreditNote);
+
 // ─── Trip Passengers ───
 router.post('/trips/:id/passengers', authenticate, requireRole(...OPS_WRITE), tripController.addPassenger);
 router.delete('/trips/:id/passengers/:passengerId', authenticate, requireRole(...OPS_WRITE), tripController.removePassenger);
@@ -93,6 +143,7 @@ router.get('/reports/trip/summary', authenticate, requireRole(...OPS_READ), repo
 router.get('/reports/drivers', authenticate, requireRole(...OPS_READ), reportController.getDriverReport);
 router.get('/reports/routes', authenticate, requireRole(...OPS_READ), reportController.getRouteReport);
 router.get('/reports/buses', authenticate, requireRole(...OPS_READ), reportController.getBusUtilizationReport);
+router.get('/reports/unbilled', authenticate, requireRole(...OPS_READ), reportController.getUnbilledTrips);
 router.get('/reports/export', authenticate, requireRole(...OPS_READ), reportController.exportTripReport);
 
 // ─── Trip Monitoring (Pre-GPS) ───

@@ -16,6 +16,7 @@ interface BusRow {
   year: number;
   capacity_seated: number;
   capacity_standing: number;
+  vehicle_type: string | null;
   color: string | null;
   vin: string | null;
   engine_number: string | null;
@@ -40,6 +41,7 @@ function mapBus(row: BusRow) {
     year: row.year,
     capacitySeated: row.capacity_seated,
     capacityStanding: row.capacity_standing,
+    vehicleType: row.vehicle_type,
     color: row.color,
     vin: row.vin,
     engineNumber: row.engine_number,
@@ -67,14 +69,14 @@ export async function createBus(tenantId: string, input: CreateBusInput) {
   const row = await queryOne<BusRow>(
     `INSERT INTO buses (
       id, tenant_id, plate_number, chassis_number, make, model, year,
-      capacity_seated, capacity_standing, color, vin, engine_number,
+      capacity_seated, capacity_standing, vehicle_type, color, vin, engine_number,
       fuel_type, status, purchase_date, purchase_price, assigned_depot
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
     RETURNING *`,
     [
       id, tenantId, input.plateNumber, input.chassisNumber || null,
       input.make, input.model, input.year, input.capacitySeated,
-      input.capacityStanding, input.color || null, input.vin || null,
+      input.capacityStanding, input.vehicleType, input.color || null, input.vin || null,
       input.engineNumber || null, input.fuelType, input.status,
       input.purchaseDate || null, input.purchasePrice || null,
       input.assignedDepot || null,
@@ -192,6 +194,7 @@ export async function updateBus(tenantId: string, busId: string, input: UpdateBu
     year: 'year',
     capacitySeated: 'capacity_seated',
     capacityStanding: 'capacity_standing',
+    vehicleType: 'vehicle_type',
     color: 'color',
     vin: 'vin',
     engineNumber: 'engine_number',

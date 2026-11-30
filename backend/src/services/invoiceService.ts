@@ -1,5 +1,5 @@
 import { query, queryOne } from '../db';
-import { NotFoundError, ConflictError } from '../utils/errors';
+import { NotFoundError, ConflictError, CodedError } from '../utils/errors';
 import PDFDocument from 'pdfkit';
 
 interface InvoiceRow {
@@ -48,6 +48,21 @@ function mapLineItem(r: LineItemRow) {
 
 async function nextInvoiceNumber(tenantId: string): Promise<string> {
   const prefix = 'INV';
+  const year = new Date().getFullYear();
+  const last = await queryOne<{ invoice_number: string }>(
+    `SELECT invoice_number FROM invoices WHERE tenant_id = $1 AND invoice_number LIKE $2 ORDER BY invoice_number DESC LIMIT 1`,
+    [tenantId, `${prefix}-${year}-%`]
+  );
+  let seq = 1;
+  if (last) {
+    const parts = last.invoice_number.split('-');
+    seq = parseInt(parts[parts.length - 1], 10) + 1;
+  }
+  return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
+}
+
+async function nextQuotationNumber(tenantId: string): Promise<string> {
+  const prefix = 'QUO';
   const year = new Date().getFullYear();
   const last = await queryOne<{ invoice_number: string }>(
     `SELECT invoice_number FROM invoices WHERE tenant_id = $1 AND invoice_number LIKE $2 ORDER BY invoice_number DESC LIMIT 1`,
@@ -246,11 +261,17 @@ export async function updateInvoice(tenantId: string, id: string, input: {
 
 export async function issueInvoice(tenantId: string, id: string) {
   const invoice = await queryOne<InvoiceRow>(
-    'SELECT id, status FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    'SELECT id, status, total FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [id, tenantId],
   );
   if (!invoice) throw new NotFoundError('Invoice not found');
   checkTransition(invoice.status, 'issued');
+
+  // Issue rules: no SAR 0 invoice
+  const total = parseFloat(invoice.total || '0');
+  if (total <= 0) {
+    throw new ConflictError('Cannot issue invoice with SAR 0 total. Please set a price first.');
+  }
 
   const result = await queryOne<InvoiceRow>(
     `UPDATE invoices SET status = 'issued', updated_at = NOW() WHERE id = $1 RETURNING *`,
@@ -298,6 +319,65 @@ export async function cancelInvoice(tenantId: string, id: string) {
     [id],
   );
   return getInvoiceDetail(tenantId, result!.id);
+}
+
+/**
+ * Generate invoice line items from trip legs with rate card pricing.
+ * Each leg becomes a separate line item with price from rate cards.
+ * VAT is 15% and calculated at the invoice level.
+ */
+export async function generateInvoiceLinesFromTripLegs(
+  tenantId: string,
+  tripId: string,
+  legs: Array<{
+    legId: string;
+    legCode: string | null;
+    origin: string;
+    destination: string;
+    legDate: string | null;
+    departureTime: string | null;
+    pax_planned: number | null;
+    required_vehicle_count: number | null;
+    vehicle_type: string | null;
+    route_type: string | null;
+    pricePerVehicle: number | null;
+    lineTotal: number | null;
+    priced: boolean;
+  }>
+) {
+  const lineItems: Array<{
+    description: string;
+    quantity: number;
+    unit_price: number;
+    total: number;
+    trip_id: string;
+  }> = [];
+
+  for (const leg of legs) {
+    if (!leg.priced || !leg.pricePerVehicle || !leg.lineTotal) continue;
+
+    const vehicleCount = leg.required_vehicle_count || 1;
+    const description = [
+      leg.legCode || `Leg ${leg.legId}`,
+      leg.origin,
+      '→',
+      leg.destination,
+      leg.legDate,
+      leg.departureTime,
+      `Pax: ${leg.pax_planned || 0}`,
+      `Vehicle: ${leg.vehicle_type || '—'}`,
+    ].filter(Boolean).join(' - ');
+
+    lineItems.push({
+      description,
+      quantity: vehicleCount,
+      unit_price: leg.pricePerVehicle,
+      total: leg.lineTotal,
+      trip_id: tripId,
+    });
+  }
+
+  return lineItems;
 }
 
 export async function refundInvoice(tenantId: string, id: string) {
@@ -422,3 +502,336 @@ export async function sendInvoice(tenantId: string, id: string, channel: 'email'
   // In production, queue email/WhatsApp via notification service
   return { sent: true, channel, invoiceId: id };
 }
+
+/**
+ * Generate a bilingual (English + Arabic) quotation PDF from trip data.
+ * The quotation includes trip details, leg-by-leg breakdown, and VAT-inclusive pricing.
+ */
+export async function generateQuotationPdf(
+  tenantId: string,
+  tripId: string,
+  companyName?: string
+): Promise<Buffer> {
+  // Fetch trip data directly (avoid circular import with tripService)
+  const trip = await queryOne<any>(
+    `SELECT t.*, r.name AS route_name, r.origin AS route_origin, r.destination AS route_destination,
+            c.id AS agent_id, c.name AS agent_name, c.company_name AS agent_company_name,
+            c.phone AS agent_phone, c.email AS agent_email
+       FROM trips t
+       LEFT JOIN routes r ON r.id = t.route_id
+       LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
+      WHERE t.id = $1 AND t.tenant_id = $2 AND t.deleted_at IS NULL`,
+    [tripId, tenantId]
+  );
+  if (!trip) throw new NotFoundError('Trip not found');
+
+  // Fetch legs for the trip
+  const legs = await query<any>(
+    `SELECT tl.* FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no`,
+    [tripId]
+  );
+
+  // Generate quotation number
+  const quotationNumber = await nextQuotationNumber(tenantId);
+  const today = new Date().toISOString().slice(0, 10);
+  const validUntil = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+
+  // Calculate pricing
+  const vatRate = 0.15;
+  const sellingPrice = Number(trip.selling_price || 0);
+  const subtotal = sellingPrice > 0 ? sellingPrice / (1 + vatRate) : 0;
+  const vatAmount = sellingPrice > 0 ? sellingPrice - subtotal : 0;
+  const total = sellingPrice > 0 ? sellingPrice : 0;
+  const legsList = legs || [];
+  const perLegPrice = total > 0 && legsList.length > 0 ? total / legsList.length : 0;
+
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ margin: 50, size: 'A4' });
+      const buffers: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => buffers.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(buffers)));
+
+      const leftX = 50;
+      let topY = 50;
+
+      // ============================================================
+      // ENGLISH SECTION
+      // ============================================================
+      doc.fontSize(20).font('Helvetica-Bold').text('QUOTATION', leftX, topY);
+      doc.fontSize(10).font('Helvetica').fillColor('#666');
+      doc.text(`Quotation #: ${quotationNumber}`, leftX, topY + 25);
+      doc.text(`Date: ${today}`, leftX, topY + 38);
+      doc.text(`Valid Until: ${validUntil}`, leftX, topY + 51);
+      doc.text(`Trip #: ${trip.trip_number || trip.id.slice(0, 8)}`, leftX, topY + 64);
+      topY += 90;
+
+      // Customer info
+      doc.fontSize(10).font('Helvetica-Bold').fillColor('#000');
+      doc.text('Bill To:', leftX, topY);
+      topY += 14;
+      doc.font('Helvetica').fontSize(10);
+      doc.text(trip.agent_company_name || trip.agent_name || 'Customer', leftX, topY);
+      topY += 12;
+      if (trip.agent_phone) {
+        doc.text(trip.agent_phone);
+        topY += 12;
+      }
+      topY += 20;
+
+      // Trip details
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('Trip Details:', leftX, topY);
+      topY += 14;
+      doc.font('Helvetica').fontSize(10);
+      doc.text(`Route: ${trip.route_name || trip.route_origin || ''} → ${trip.route_destination || ''}`, leftX, topY);
+      topY += 12;
+      doc.text(`Date: ${trip.scheduled_date}`, leftX, topY);
+      topY += 12;
+      doc.text(`Time: ${trip.scheduled_start_time || ''}`, leftX, topY);
+      topY += 12;
+      doc.text(`Passengers: ${trip.no_of_pax || 0}`, leftX, topY);
+      topY += 12;
+      doc.text(`Vehicle Type: ${trip.vehicle_type || '—'}`, leftX, topY);
+      topY += 12;
+      doc.text(`Vehicle Count: ${trip.vehicle_count || 1}`, leftX, topY);
+      topY += 20;
+
+      // Leg breakdown table
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('Leg Breakdown:', leftX, topY);
+      topY += 14;
+
+      const tableTop = topY;
+      const colX = [leftX, 150, 220, 290, 360, 430];
+      doc.fontSize(8).font('Helvetica-Bold');
+      doc.rect(leftX, tableTop, 500, 18).fill('#f3f4f6');
+      doc.fillColor('#000');
+      doc.text('Leg', colX[0] + 4, tableTop + 4, { width: 70 });
+      doc.text('Date', colX[1] + 4, tableTop + 4, { width: 70 });
+      doc.text('Origin', colX[2] + 4, tableTop + 4, { width: 70 });
+      doc.text('Destination', colX[3] + 4, tableTop + 4, { width: 70 });
+      doc.text('Pax', colX[4] + 4, tableTop + 4, { width: 70, align: 'right' });
+      doc.text('Price (SAR)', colX[5] + 4, tableTop + 4, { width: 70, align: 'right' });
+
+      let yPos = tableTop + 22;
+      doc.font('Helvetica').fontSize(8);
+      for (const leg of legsList) {
+        doc.text(leg.leg_code || `L${leg.leg_no}`, colX[0] + 4, yPos, { width: 70 });
+        doc.text(leg.leg_date || '', colX[1] + 4, yPos, { width: 70 });
+        doc.text(leg.origin || '', colX[2] + 4, yPos, { width: 70 });
+        doc.text(leg.destination || '', colX[3] + 4, yPos, { width: 70 });
+        doc.text(String(leg.pax_planned || 0), colX[4] + 4, yPos, { width: 70, align: 'right' });
+        doc.text(perLegPrice.toFixed(2), colX[5] + 4, yPos, { width: 70, align: 'right' });
+        yPos += 16;
+      }
+
+      // Totals
+      yPos += 10;
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('Subtotal:', 380, yPos, { width: 80, align: 'right' });
+      doc.text(subtotal.toFixed(2), 470, yPos, { width: 80, align: 'right' });
+      yPos += 16;
+      doc.text('VAT (15%):', 380, yPos, { width: 80, align: 'right' });
+      doc.text(vatAmount.toFixed(2), 470, yPos, { width: 80, align: 'right' });
+      yPos += 16;
+      doc.text('Total:', 380, yPos, { width: 80, align: 'right' });
+      doc.text(total.toFixed(2), 470, yPos, { width: 80, align: 'right' });
+
+      // ============================================================
+      // ARABIC SECTION (new page)
+      // ============================================================
+      doc.addPage();
+      topY = 50;
+
+      doc.fontSize(20).font('Helvetica-Bold').text('عرض سعر', leftX, topY);
+      doc.fontSize(10).font('Helvetica').fillColor('#666');
+      doc.text(`رقم عرض السعر: ${quotationNumber}`, leftX, topY + 25);
+      doc.text(`التاريخ: ${today}`, leftX, topY + 38);
+      doc.text(`ساري حتى: ${validUntil}`, leftX, topY + 51);
+      doc.text(`رقم الرحلة: ${trip.trip_number || trip.id.slice(0, 8)}`, leftX, topY + 64);
+      topY += 90;
+
+      // Customer info in Arabic
+      doc.fontSize(10).font('Helvetica-Bold').fillColor('#000');
+      doc.text('الفاتورة إلى:', leftX, topY);
+      topY += 14;
+      doc.font('Helvetica').fontSize(10);
+      doc.text(trip.agent_company_name || trip.agent_name || 'العميل', leftX, topY);
+      topY += 12;
+      if (trip.agent_phone) {
+        doc.text(trip.agent_phone);
+        topY += 12;
+      }
+      topY += 20;
+
+      // Trip details in Arabic
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('تفاصيل الرحلة:', leftX, topY);
+      topY += 14;
+      doc.font('Helvetica').fontSize(10);
+      doc.text(`المسار: ${trip.route_name || ''} → ${trip.route_destination || ''}`, leftX, topY);
+      topY += 12;
+      doc.text(`التاريخ: ${trip.scheduled_date}`, leftX, topY);
+      topY += 12;
+      doc.text(`الوقت: ${trip.scheduled_start_time || ''}`, leftX, topY);
+      topY += 12;
+      doc.text(`عدد الركاب: ${trip.no_of_pax || 0}`, leftX, topY);
+      topY += 12;
+      doc.text(`نوع المركبة: ${trip.vehicle_type || '—'}`, leftX, topY);
+      topY += 12;
+      doc.text(`عدد المركبات: ${trip.vehicle_count || 1}`, leftX, topY);
+      topY += 20;
+
+      // Leg breakdown table in Arabic
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('تفصيل المراحل:', leftX, topY);
+      topY += 14;
+
+      const arTableTop = topY;
+      doc.fontSize(8).font('Helvetica-Bold');
+      doc.rect(leftX, arTableTop, 500, 18).fill('#f3f4f6');
+      doc.fillColor('#000');
+      doc.text('المرحلة', colX[0] + 4, arTableTop + 4, { width: 70 });
+      doc.text('التاريخ', colX[1] + 4, arTableTop + 4, { width: 70 });
+      doc.text('من', colX[2] + 4, arTableTop + 4, { width: 70 });
+      doc.text('إلى', colX[3] + 4, arTableTop + 4, { width: 70 });
+      doc.text('الركاب', colX[4] + 4, arTableTop + 4, { width: 70, align: 'right' });
+      doc.text('السعر (ريال)', colX[5] + 4, arTableTop + 4, { width: 70, align: 'right' });
+
+      let arYPos = arTableTop + 22;
+      doc.font('Helvetica').fontSize(8);
+      for (const leg of legsList) {
+        doc.text(leg.leg_code || `L${leg.leg_no}`, colX[0] + 4, arYPos, { width: 70 });
+        doc.text(leg.leg_date || '', colX[1] + 4, arYPos, { width: 70 });
+        doc.text(leg.origin || '', colX[2] + 4, arYPos, { width: 70 });
+        doc.text(leg.destination || '', colX[3] + 4, arYPos, { width: 70 });
+        doc.text(String(leg.pax_planned || 0), colX[4] + 4, arYPos, { width: 70, align: 'right' });
+        doc.text(perLegPrice.toFixed(2), colX[5] + 4, arYPos, { width: 70, align: 'right' });
+        arYPos += 16;
+      }
+
+      // Arabic totals
+      arYPos += 10;
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text('المجموع الفرعي:', 380, arYPos, { width: 80, align: 'right' });
+      doc.text(subtotal.toFixed(2), 470, arYPos, { width: 80, align: 'right' });
+      arYPos += 16;
+      doc.text('ضريبة القيمة المضافة (15%):', 380, arYPos, { width: 80, align: 'right' });
+      doc.text(vatAmount.toFixed(2), 470, arYPos, { width: 80, align: 'right' });
+      arYPos += 16;
+      doc.text('المجموع:', 380, arYPos, { width: 80, align: 'right' });
+      doc.text(total.toFixed(2), 470, arYPos, { width: 80, align: 'right' });
+
+      // Footer
+      const footerY = doc.page.height - 60;
+      doc.fontSize(7).fillColor('#999').font('Helvetica');
+      doc.text('Quotation generated by SEUM — بilingual English / Arabic', leftX, footerY, { align: 'center' });
+      doc.text(`Quotation #${quotationNumber} | ${today}`, leftX, footerY + 10, { align: 'center' });
+
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+  /**
+   * Generate ZATCA-compliant QR code for e-invoicing.
+   * Placeholder — QR code generation depends on ZATCA phase requirements
+   * which depend on client decisions.
+   */
+  export async function generateQRCode(tenantId: string, invoiceId: string): Promise<string> {
+    throw new CodedError(
+      'QR_CODE_NOT_IMPLEMENTED',
+      501,
+      'QR code generation not yet implemented. ZATCA phase requirements pending client decision.',
+    );
+  }
+
+  /**
+   * Generate ZATCA-compliant XML for e-invoicing.
+   * Placeholder — XML generation depends on ZATCA phase requirements
+   * which depend on client decisions.
+   */
+  export async function generateInvoiceXML(tenantId: string, invoiceId: string): Promise<string> {
+    throw new CodedError(
+      'XML_NOT_IMPLEMENTED',
+      501,
+      'XML generation not yet implemented. ZATCA phase requirements pending client decision.',
+    );
+  }
+
+  /**
+   * Get agent statement with ageing buckets.
+   * Returns all invoices for an agent categorized by ageing bucket:
+   * 0-30, 30-60, 60-90, 90+ days overdue.
+   */
+  export async function getAgentStatement(
+    tenantId: string,
+    agentId: string,
+    asOfDate?: string
+  ) {
+    const asOf = asOfDate || new Date().toISOString().slice(0, 10);
+
+    const rows = await query<any>(
+      `SELECT i.*, i.invoice_date, i.total, i.paid_amount, i.status, i.due_date,
+              c.name as agent_name, c.company_name as agent_company_name
+         FROM invoices i
+         LEFT JOIN customers c ON c.id = i.customer_id
+        WHERE i.tenant_id = $1 AND i.customer_id = $2 AND i.deleted_at IS NULL
+        ORDER BY i.invoice_date DESC`,
+      [tenantId, agentId]
+    );
+
+    const buckets: Record<string, any[]> = {
+      '0-30': [],
+      '30-60': [],
+      '60-90': [],
+      '90+': [],
+    };
+
+    let totalOutstanding = 0;
+    let totalOverdue = 0;
+
+    for (const row of rows) {
+      const dueDate = row.due_date ? new Date(row.due_date) : null;
+      const asOfDateObj = new Date(asOf);
+      const daysOverdue = dueDate ? Math.floor((asOfDateObj.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)) : 0;
+
+      const rowData = {
+        invoiceId: row.id,
+        invoiceNumber: row.invoice_number,
+        invoiceDate: row.invoice_date,
+        dueDate: row.due_date,
+        total: Number(row.total),
+        paidAmount: Number(row.paid_amount || 0),
+        outstanding: Number(row.total) - Number(row.paid_amount || 0),
+        status: row.status,
+        daysOverdue: Math.max(0, daysOverdue),
+      };
+
+      totalOutstanding += rowData.outstanding;
+
+      if (daysOverdue <= 0) {
+        buckets['0-30'].push(rowData);
+      } else if (daysOverdue <= 30) {
+        buckets['30-60'].push(rowData);
+        totalOverdue += rowData.outstanding;
+      } else if (daysOverdue <= 60) {
+        buckets['60-90'].push(rowData);
+        totalOverdue += rowData.outstanding;
+      } else {
+        buckets['90+'].push(rowData);
+        totalOverdue += rowData.outstanding;
+      }
+    }
+
+    return {
+      agentId,
+      asOfDate,
+      totalOutstanding,
+      totalOverdue,
+      buckets,
+    };
+  }

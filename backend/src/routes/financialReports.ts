@@ -21,6 +21,7 @@ router.get('/revenue-bus', requireRole(...FIN_READ), ctrl.getRevenueByBus);
 
 // Export
 router.get('/export/:report_type/:format', requireRole(...FIN_READ), ctrl.exportReport);
+router.get('/agent-statement', requireRole(...FIN_READ), ctrl.getAgentStatement);
 
 // Scheduled reports
 router.get('/schedules', requireRole(...FIN_READ), ctrl.listSchedules);

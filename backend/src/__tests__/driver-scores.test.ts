@@ -13,6 +13,7 @@ describe('computeScore', () => {
     mockQ1.mockResolvedValueOnce({ id: DID });
     mockQ1.mockResolvedValueOnce({ total_points: '20', violation_count: '5' });
     mockQ1.mockResolvedValueOnce({ late_days: '2', total_days: '22' });
+    mockQ1.mockResolvedValueOnce({ total_legs: '10', on_time_legs: '8' });
     mockQ1.mockResolvedValueOnce({ complaint_count: '0' });
     mockQ1.mockResolvedValueOnce(null);
     mockQ1.mockResolvedValueOnce({ id: SID, tenant_id: TID, driver_id: DID, period_start: '2025-01-01', period_end: '2025-01-31', safety_score: '80', punctuality_score: '90', customer_score: '85', fuel_efficiency_score: '70', overall_score: '81', computed_by: null, computed_at: '2025-02-01', created_at: '2025-02-01', updated_at: '2025-02-01', deleted_at: null });

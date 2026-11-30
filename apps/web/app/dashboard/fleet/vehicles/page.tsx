@@ -76,6 +76,7 @@ export default function VehiclesPage() {
     year: new Date().getFullYear(),
     capacitySeated: 30,
     capacityStanding: 10,
+    vehicleType: "Bus",
     fuelType: "diesel",
     color: "",
     vin: "",
@@ -152,6 +153,7 @@ export default function VehiclesPage() {
         year: new Date().getFullYear(),
         capacitySeated: 30,
         capacityStanding: 10,
+        vehicleType: "Bus",
         fuelType: "diesel",
         color: "",
         vin: "",
@@ -322,6 +324,14 @@ export default function VehiclesPage() {
                 <div className={styles.field}>
                   <label className={styles.label}>{t("fleet.vehicles.fCapStanding")}</label>
                   <input className={styles.input} name="capacityStanding" type="number" value={formData.capacityStanding} onChange={handleInputChange} />
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>{t("fleet.vehicles.fVehicleType")}</label>
+                  <select className={styles.select} name="vehicleType" value={formData.vehicleType} onChange={handleInputChange} required>
+                    {["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"].map((vt) => (
+                      <option key={vt} value={vt}>{vt}</option>
+                    ))}
+                  </select>
                 </div>
                 <div className={styles.field}>
                   <label className={styles.label}>{t("fleet.vehicles.fFuel")}</label>

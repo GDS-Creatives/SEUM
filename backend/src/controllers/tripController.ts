@@ -72,6 +72,20 @@ export async function cancelTrip(req: Request, res: Response, next: NextFunction
   } catch (err) { next(err); }
 }
 
+export async function closeTrip(req: Request, res: Response, next: NextFunction) {
+  try {
+    const trip = await tripService.closeTrip(req.user!.tenantId, req.params.id, req.user!.userId);
+    return sendSuccess(res, trip, 'Trip closed');
+  } catch (err) { next(err); }
+}
+
+export async function reopenTrip(req: Request, res: Response, next: NextFunction) {
+  try {
+    const trip = await tripService.reopenTrip(req.user!.tenantId, req.params.id, req.user!.userId);
+    return sendSuccess(res, trip, 'Trip reopened');
+  } catch (err) { next(err); }
+}
+
 export async function addPassenger(req: Request, res: Response, next: NextFunction) {
   try {
     const data = addPassengerSchema.parse(req.body);
