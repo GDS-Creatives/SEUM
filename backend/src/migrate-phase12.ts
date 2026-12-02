@@ -217,10 +217,12 @@ CREATE TABLE IF NOT EXISTS driver_allowances (
   status VARCHAR(20) NOT NULL DEFAULT 'pending',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ,
   CONSTRAINT chk_driver_allowances_status CHECK (status IN ('pending', 'included', 'paid', 'cancelled')),
   CONSTRAINT chk_driver_allowances_amount CHECK (amount >= 0),
   UNIQUE (leg_id, driver_id)
 );
+ALTER TABLE driver_allowances ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_driver_allowances_driver ON driver_allowances(driver_id, status);
 CREATE INDEX IF NOT EXISTS idx_driver_allowances_payroll ON driver_allowances(payroll_id);

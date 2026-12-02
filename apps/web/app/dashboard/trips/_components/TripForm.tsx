@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer } from "lucide-react";
+import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useLanguage } from "@/lib/i18n";
 import { COUNTRIES, countryLabel } from "@/lib/countries";
@@ -115,7 +115,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [submitting, setSubmitting] = useState(false);
   const [locked, setLocked] = useState(false);
   const [error, setError] = useState("");
-  const [draftNote, setDraftNote] = useState<"" | "saved" | "restored">("");
+  const [draftNote, setDraftNote] = useState<"" | "saved" | "restored" | "regenerated">("");
   const [arrivalBuffers, setArrivalBuffers] = useState<Record<string, number> | undefined>(undefined);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [form, setForm] = useState<any>({
@@ -277,14 +277,32 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     setForm((f: any) => ({ ...f, hotels: f.hotels.map((x: any, i: number) => i === idx ? { ...x, [key]: value } : x) }));
   }
 
+  // Track if this is the initial mount to avoid re-running mergeAutoLegs on load.
+  // mergeAutoLegs only runs when flights/hotels change after mount.
+  const isInitialMount = useRef(true);
+
   // Auto-populate legs whenever flights/hotels change, keeping manual legs.
   // Edit mode regenerates too so edits to flights/hotels refresh the legs,
   // while user-made manual edits are preserved via mergeAutoLegs.
   // Wait for the tenant buffers so a generated pickup uses the configured value.
   useEffect(() => {
     if (!settingsLoaded) return;
+    // Skip on initial mount — legs are already loaded from the API via formFromTrip.
+    // Only regenerate when flights/hotels change after mount.
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
     setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers) }));
   }, [form.flights, form.hotels, settingsLoaded, arrivalBuffers]);
+
+  function regenerateLegs() {
+    setForm((f: any) => ({
+      ...f,
+      legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers),
+    }));
+    setDraftNote("regenerated");
+  }
 
   function saveDraft() {
     try {
@@ -776,6 +794,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
               </button>
             </div>
           ))}
+          <div className={styles.field} style={{ gridColumn: "1 / -1", marginTop: 8 }}>
+            <button type="button" className={styles.secondaryBtn} onClick={regenerateLegs}>
+              <RefreshCw size={13} /> {t("trips.new.regenerateLegs")}
+            </button>
+          </div>
           <button type="button" className={styles.addBtn} onClick={() => setForm((f: any) => ({ ...f, legs: [...f.legs, emptyLeg()] }))}>
             <Plus size={13} /> {t("trips.new.addLeg")}
           </button>

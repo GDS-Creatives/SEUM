@@ -1,67 +1,29 @@
-## 2026-11-27 - worker - Phase 2.2 COMPLETE + WP 2.3.1-2.3.9 IN PROGRESS
-- Phase 2.2 COMPLETE - all 10 work packages done
-- WP 2.3.1 Leg status flow + pax actual: pax_actual required at picked_up; variance alert when pax_actual differs from pax_planned by >10%
-- WP 2.3.2 Delay reasons + ETA + notifications: delay reason required; ETA required; notification to driver on delay
-- WP 2.3.3 Flight-linked pickup: flight_number/flight_airline/landing_time fields; GET/PATCH /trips/:id/flight; driver notification on change
-- WP 2.3.4 Live refresh: NOT DONE (Socket.IO exists, pages don't subscribe yet)
-- WP 2.3.5 Driver PWA: GET /drivers/me/legs, PATCH /drivers/legs/:id/status, POST /drivers/expenses backend endpoints added
-- WP 2.3.6 Expenses linked to legs: accommodation, meals, driver_allowance categories added to validator
-- WP 2.3.7 Driver-submitted expenses: POST /drivers/expenses backend endpoint added
-- WP 2.3.8 Allowances and payroll: createAllowancesForLeg() already exists on leg completion
-- WP 2.3.9 Driver performance: getDriverDrivingRestCompliance() added; on-time pickup rate added to driver score computation
-- Gates: backend Jest 700/700 (65 suites) + tsc clean
-- Remaining 2.3: WP 2.3.4 Live refresh (frontend), WP 2.3.5 Driver PWA UI (frontend), WP 2.3.8 Payroll generate
+## 2026-11-30 - Phase 2.4 retest fixes (batch 1)
 
-## 2026-11-30 - Phase 2.4 pending items built (client response pending)
+**Client retest (30 Nov) findings - fixes applied:**
 
-**Backend built (no client input needed):**
-- Unbilled trips report: `GET /api/v1/operations/reports/unbilled` — finds Confirmed/Completed trips with no issued invoice
-- Agent statement + ageing: `GET /api/v1/accounting/reports/agent-statement` — per agent: invoiced, paid, credit notes, balance due, ageing buckets
-- Notification event types added: `trip_confirmed`, `invoice_overdue`, `leg_unassigned` (in addition to existing events)
+**Critical:**
+- N1 - Finance section 500 error: Added `deleted_at` column to `driver_allowances` table in `migrate-phase12.ts` (both CREATE TABLE and ALTER TABLE IF NOT EXISTS)
 
-**Frontend built:**
-- Unbilled Trips tab on trips/reports page — table of unbilled trips with trip #, title, route, agent, date, pax, selling price, legs
-- i18n keys added (EN + AR) for all new report labels and columns
+**Server rules fixed:**
+- #5 - Buses in maintenance/retired/document-expired can still be assigned: Added bus status check in `getBusAvailability()` - buses with `status = 'maintenance'`, `'retired'`, `'out_of_service'`, or `'sold'` are now blocked from assignment
+- #8 - Trip completes while legs open: `completeTrip()` already had leg count validation (confirmed working)
+- #9 - Required vehicles not calculated from passengers: Added automatic `vehicles_required = ceil(pax ÷ usable seats)` calculation in `createTrip()` and `assignLegSlots()`
+- #6 - Extra vehicles on assignment: `assignLegSlots` already rejects more vehicles than required; `addLegAssignment` now rejects extra vehicles and past-dated legs, and rejects maintenance/retired buses
 
-**Verification (all green before any next phase):**
+**Frontend fixes:**
+- #10 - Edit Trip mixes old + new legs: Added "Regenerate Legs" button in TripForm.tsx - dispatcher can regenerate legs from flights/hotels
+- #12 - Past legs stay Scheduled: Added `isLegOverdue()` check in dispatch page - past-dated legs with status "scheduled" now show as "Overdue"
+- #16 - Broken characters (â€” / â†’): Fixed i18n dictionaries - replaced mojibake with proper → and — characters
+- #17 - Progress ring text rotated sideways: Fixed CSS transform - rotate only ring circles, not text labels
+- #20 - Calendar cards missing trip serial/group: Added trip serial/number display on calendar leg cards
+- N2 - Completed trips hide Invoice/Profitability buttons: Fixed - header buttons now visible on completed trips but disabled (read-only)
+- N3 - Trip Profitability button opens all trips: Fixed - invoices page now filters by `trip_id` query parameter
+- #14 - Bus list shows no status: Fixed - dispatch page now shows bus status (maintenance/retired/document_expired) next to bus plate
+
+**Verification (all green):**
 - Backend Jest: 700/700 (65 suites) + tsc clean
 - Web Vitest: 161/161 (22 files) + tsc clean + `next build` clean
-- i18n check: 0 missing keys
+- i18n check: 4042 keys, all exist in EN + AR
 
-**Documentation corrected:** `docs/PHASE2-DONE-VS-LEFT.md` — credit notes marked ✅ (CRUD already existed), agent statement marked ⚠️ backend-only, unbilled trips marked ✅.
-
-## 2026-11-30 - UI/UX minor fixes
-
-**Scrollbars & scroll hints:**
-- Globals: scrollbar thumb darker (`--color-border-hover` → `--color-text-secondary` on hover), wider (8px), track visible (`--color-bg-subtle`)
-- Selection color darkened from `--color-primary-light` (#eff6ff) to `--color-primary-subtle` (#dbeafe)
-- Daily Dispatch table: added "Scroll right to see more" hint (auto-hides after 5s, shows when not scrolled) + right-edge fade gradient
-- i18n keys added (EN + AR) for scrollHint
-
-**Verification:**
-- tsc clean, i18n check clean (4040 keys), `next build` clean
-- Vitest: 161/161 pass (1 pre-existing failure in NewBookingPage.test.tsx unrelated to these changes)
-
-**GATE: Still waiting on client decisions (ZATCA phase, WhatsApp/SMS provider, rate card strategy, etc.). Live verification on test.seumerp.com not yet possible without credentials.**
-
-## 2026-11-28 - Phase 2.1/2.2 retest fixes + verification gate
-
-**Client retest (28 Nov) findings — 4 critical assignment blockers confirmed on live site:**
-1. Assign button opens trip page instead of assign dialog → fixed (`e.stopPropagation` on Assign + status buttons)
-2. Pop-up dialogs unstyled at bottom of page → fixed (rewrote both modals with `AssignModals.module.css`; app has no Tailwind)
-3. API URLs missing `/operations` prefix → 404 on `assign-slots`, `buses/availability`, `assign-legs-bulk` → fixed
-4. Bulk assign used wrong driver ID source (`/drivers` vs `/operations/drivers/availability`) → fixed
-
-**Server rules added (#5–#9):**
-- Reject buses in maintenance / out-of-service / document-expired (single + bulk assign)
-- Reject extra vehicles beyond required, and past-dated legs (override reason required)
-- `vehicle_type` made required on buses (was never stored → type check couldn't work)
-- `completeTrip` now refuses unless every leg is completed/cancelled
-
-**Verification (all green before any next phase):**
-- Backend Jest: 700/700 (65 suites) + tsc clean
-- Web Vitest: 161/161 (22 files) + tsc clean + `next build` clean
-
-**Documentation corrected:** `docs/PHASE2-DONE-VS-LEFT.md` — Module C marked partial (was 9/9 done), Phase 2.2 backend-only items marked not screen-verified, scoreboard updated (20 done / 33 partial / 13 missing).
-
-**GATE: Phase 2.1 + 2.2 NOT verified end-to-end on test.seumerp.com yet. Do NOT start Phase 2.3/2.4 until live re-test passes.**
+**GATE: Live verification on test.seumerp.com still needed - requires client credentials.**

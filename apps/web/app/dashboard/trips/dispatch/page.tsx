@@ -14,6 +14,17 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
 type LegStatus = "scheduled" | "en_route" | "completed" | "cancelled";
 
+interface BusAvailability {
+  id: string;
+  plateNumber: string;
+  make: string | null;
+  model: string | null;
+  vehicleType: string | null;
+  capacitySeated: number;
+  status: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired";
+  conflictingLeg: string | null;
+}
+
 interface Leg {
   id: string; legId: string; tripId: string; tripNumber: string | null;
   tripTitle: string | null; tripStatus: string; routeName: string | null;
@@ -45,6 +56,8 @@ export default function DailyDispatchPage() {
   const [assignLeg, setAssignLeg] = useState<Leg | null>(null);
   const [showCalendar, setShowCalendar] = useState(false);
   const [showScrollHint, setShowScrollHint] = useState(true);
+  const [busAvailability, setBusAvailability] = useState<BusAvailability[]>([]);
+  const [busLoading, setBusLoading] = useState(false);
 
   const handleTableScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const { scrollLeft, scrollWidth, clientWidth } = e.currentTarget;
@@ -78,7 +91,25 @@ export default function DailyDispatchPage() {
     } catch {} finally { setLoading(false); }
   }, [page, search, statusFilter, dateFrom, dateTo]);
 
+  const fetchBusAvailability = useCallback(async () => {
+    setBusLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      // Fetch for the date range (start date to end date)
+      const params = new URLSearchParams({ date: dateFrom });
+      if (dateTo && dateTo !== dateFrom) params.set("endDate", dateTo);
+      const res = await fetch(`${API}/operations/buses/availability?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (json.success) {
+        setBusAvailability(json.data);
+      }
+    } catch {} finally { setBusLoading(false); }
+  }, [dateFrom, dateTo]);
+
   useEffect(() => { fetchLegs(); }, [fetchLegs]);
+  useEffect(() => { fetchBusAvailability(); }, [fetchBusAvailability]);
 
   // Realtime: listen for leg status changes and update the dispatch table live
   useSocketEvent<{ tenantId: string; tripId: string; legId?: string; legCode?: string; status: string; delayMinutes?: number; delayReason?: string }>("trip:status_changed", (payload) => {
@@ -100,6 +131,16 @@ export default function DailyDispatchPage() {
     { value: "completed", label: t("trips.dispatch.statusCompleted") },
     { value: "cancelled", label: t("trips.dispatch.statusCancelled") },
   ];
+
+  /** Check if a leg is past-dated but still shows as scheduled */
+  function isLegOverdue(leg: any): boolean {
+    if (leg.status !== "scheduled") return false;
+    if (!leg.legDate) return false;
+    const legDate = new Date(leg.legDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return legDate < today;
+  }
 
   async function setLegStatus(leg: Leg, nextStatus: LegStatus) {
     try {
@@ -125,12 +166,30 @@ export default function DailyDispatchPage() {
     if (leg.assignedBusCount === 0) return <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>;
     return (
       <div style={{ fontSize: 11, lineHeight: 1.4 }}>
-        {leg.assignments.map((a: any) => (
-          <div key={a.id} className={styles.busChip}>
-            {a.plateNumber || a.busId}
-            {a.driverName ? ` · ${a.driverName}` : ""}
-          </div>
-        ))}
+        {leg.assignments.map((a: any) => {
+          const busAvail = busAvailability.find((b) => b.id === a.busId || b.plateNumber === a.plateNumber);
+          const statusKey = busAvail?.status
+            ? `trips.dispatch.${busAvail.status === "in_maintenance" ? "inMaintenance"
+                : busAvail.status === "out_of_service" ? "outOfService"
+                : busAvail.status === "document_expired" ? "documentExpired"
+                : busAvail.status}`
+            : "";
+          const statusLabel = statusKey ? t(statusKey) : "";
+          const statusColor = busAvail?.status === "available" ? "#10b981"
+            : busAvail?.status === "busy" ? "#f59e0b"
+            : busAvail?.status === "in_maintenance" ? "#ef4444"
+            : busAvail?.status === "out_of_service" ? "#6b7280"
+            : busAvail?.status === "document_expired" ? "#f97316"
+            : "#6b7280";
+          return (
+            <div key={a.id} className={styles.busChip}>
+              {a.plateNumber || a.busId}
+              {busAvail && <span style={{ marginLeft: 6, fontSize: 10, color: statusColor }}>{statusLabel}</span>}
+              {a.driverName ? ` · ${a.driverName}` : ""}
+              {busAvail?.conflictingLeg && <span style={{ marginLeft: 6, fontSize: 10, color: "#f59e0b" }} title={busAvail.conflictingLeg}>⚠ {t("trips.dispatch.busyWith").replace("{{leg}}", busAvail.conflictingLeg)}</span>}
+            </div>
+          );
+        })}
       </div>
     );
   }
@@ -259,8 +318,10 @@ export default function DailyDispatchPage() {
                   </span>
                 </td>
                 <td>
-                  <span className={styles.statusDot} style={{ background: statusColor(leg.status) }} />
-                  <span className={styles.statusLabel}>{t(statusKey(leg.status)) || statusFallback(leg.status)}</span>
+                  <span className={styles.statusDot} style={{ background: statusColor(isLegOverdue(leg) ? "delayed" : leg.status) }} />
+                  <span className={styles.statusLabel}>
+                    {isLegOverdue(leg) ? t("trips.dispatch.statusOverdue") : t(statusKey(leg.status)) || statusFallback(leg.status)}
+                  </span>
                 </td>
                 <td>{warningsHtml(leg)}</td>
                 <td>

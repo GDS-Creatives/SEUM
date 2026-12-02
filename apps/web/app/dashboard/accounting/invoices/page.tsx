@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import { useSearchParams } from "next/navigation";
 import { Plus, X, Trash2, Download, ArrowUpRight, Ban, RotateCcw, DollarSign } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
@@ -64,7 +65,7 @@ export default function InvoicesPage() {
   const [payForm, setPayForm] = useState({ amount: 0, method: "bank_transfer", date: "", reference: "" });
   const [accounts, setAccounts] = useState<any[]>([]);
 
-  const [filters, setFilters] = useState({ status: "", customer_name: "", start_date: "", end_date: "" });
+  const [filters, setFilters] = useState({ status: "", customer_name: "", start_date: "", end_date: "", trip_id: "" });
 
   const [form, setForm] = useState({
     customer_name: "", customer_contact: "",
@@ -80,6 +81,7 @@ export default function InvoicesPage() {
     const params = new URLSearchParams({ page: String(page), pageSize: "20" });
     if (filters.status) params.set("status", filters.status);
     if (filters.customer_name) params.set("customer_name", filters.customer_name);
+    if (filters.trip_id) params.set("trip_id", filters.trip_id);
     if (filters.start_date) params.set("start_date", filters.start_date);
     if (filters.end_date) params.set("end_date", filters.end_date);
     try {
@@ -106,7 +108,14 @@ export default function InvoicesPage() {
     } catch {}
   }
 
-  useEffect(() => { fetchInvoices(); }, []);
+  useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const tripId = searchParams.get("trip_id");
+    if (tripId) {
+      setFilters(prev => ({ ...prev, trip_id: tripId }));
+    }
+    fetchInvoices();
+  }, []);
 
   function openCreate() {
     fetchAccounts();
@@ -260,7 +269,21 @@ export default function InvoicesPage() {
       {loading ? (
         <div className={styles.loading}>{t("finance.invoices.loading")}</div>
       ) : invoices.length === 0 ? (
-        <div className={styles.loading}>{t("finance.invoices.empty")}</div>
+        <div className={styles.emptyState}>
+          {filters.trip_id ? (
+            <>
+              <p>{t("finance.invoices.emptyForTrip")}</p>
+              <button
+                className={`${styles.actionBtn} ${styles.primaryBtn}`}
+                onClick={openCreate}
+              >
+                {t("finance.invoices.createForTrip")}
+              </button>
+            </>
+          ) : (
+            <p>{t("finance.invoices.empty")}</p>
+          )}
+        </div>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.table}>

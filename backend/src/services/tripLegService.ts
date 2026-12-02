@@ -1381,10 +1381,26 @@ export async function addLegAssignment(
   }
 
   const bus = await queryOne<any>(
-    'SELECT id, plate_number FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
+    'SELECT id, plate_number, vehicle_type, status FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
     [input.busId, tenantId],
   );
-  if (!bus) throw new NotFoundError('Bus not found');
+  if (!bus) throw new NotFoundError('Bus not found or inactive');
+
+  // Reject buses in maintenance, out of service, or with expired documents
+  if (bus.status !== 'active') {
+    throw new ConflictError(`Bus ${bus.plate_number} cannot be assigned — ${bus.status}`);
+  }
+
+  // Reject past-dated legs
+  if (leg.leg_date < todayIso()) {
+    throw new ConflictError(`This leg is dated ${leg.leg_date}, which is already past.`);
+  }
+
+  // Check if adding another bus would exceed vehicles_required
+  const currentAssignments = (leg.assignment_json || []).filter((a: any) => a.busId);
+  if (currentAssignments.length >= (leg.trip_vehicles_required || 1)) {
+    throw new ConflictError(`This leg already has ${currentAssignments.length} of ${leg.trip_vehicles_required} vehicle(s) assigned`);
+  }
 
   const duplicate = await queryOne<any>(
     'SELECT id FROM trip_leg_assignments WHERE trip_leg_id = $1 AND bus_id = $2',
@@ -2169,16 +2185,24 @@ export async function getBusAvailability(
 
   return buses.map((b: any) => {
     let status: 'available' | 'busy' | 'in_maintenance' | 'out_of_service' | 'document_expired' = 'available';
-    const readinessStatus = readinessByBus.get(b.id);
 
-    if (readinessStatus === 'out_of_service') {
-      status = 'out_of_service';
-    } else if (readinessStatus === 'in_maintenance' || maintenanceBuses.has(b.id)) {
+    // Bus's own status takes precedence
+    if (b.status === 'maintenance' || b.status === 'retired') {
       status = 'in_maintenance';
-    } else if (expiredDocBuses.has(b.id)) {
-      status = 'document_expired';
-    } else if (conflictByBus.has(b.id)) {
-      status = 'busy';
+    } else if (b.status === 'out_of_service' || b.status === 'sold') {
+      status = 'out_of_service';
+    } else {
+      const readinessStatus = readinessByBus.get(b.id);
+
+      if (readinessStatus === 'out_of_service') {
+        status = 'out_of_service';
+      } else if (readinessStatus === 'in_maintenance' || maintenanceBuses.has(b.id)) {
+        status = 'in_maintenance';
+      } else if (expiredDocBuses.has(b.id)) {
+        status = 'document_expired';
+      } else if (conflictByBus.has(b.id)) {
+        status = 'busy';
+      }
     }
 
     return {

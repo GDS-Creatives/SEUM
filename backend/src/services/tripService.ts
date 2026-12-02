@@ -11,8 +11,10 @@ import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
 import type { StatusActor } from './tripLegWorkflowService';
 import * as rateCardService from './rateCardService';
-import { getTripSettings, resolveSeatCapacity } from './companySettingsService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
+
+// Default usable seat capacities per vehicle type (minus 1 guide seat on Bus/Coaster for assignment)
+const DEFAULT_SEAT_CAPACITY: Record<string, number> = { Bus: 45, Coaster: 22, Hiace: 11, Staria: 8, GMC: 6, Sedan: 4 };
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -210,6 +212,11 @@ export async function createTrip(tenantId: string, userId: string, input: Create
   const effNoOfPax = input.noOfPax ?? firstGroup?.noOfPax ?? null;
   const effNusukInfo = (input as any).nusukInfo || firstGroup?.nusukInfo || null;
 
+  // Calculate vehicles_required from pax ÷ usable seats of vehicle type
+  const vehiclesRequired = input.vehicleType && effNoOfPax
+    ? Math.ceil(effNoOfPax / (DEFAULT_SEAT_CAPACITY[input.vehicleType] || 1))
+    : null;
+
   await transaction(async (client) => {
     const res = await client.query(
       `INSERT INTO trips (id, tenant_id, route_id, bus_id, driver_id, trip_type, trip_number, scheduled_date,
@@ -221,7 +228,7 @@ export async function createTrip(tenantId: string, userId: string, input: Create
       [tripId, tenantId, input.routeId || null, input.busId || null, input.driverId || null,
        tripType, tripNumber, input.scheduledDate, input.scheduledStartTime, input.scheduledEndTime || null,
        input.notes || null, userId,
-       input.tripTitle || null, input.vehicleType || null, (input as any).vehicleCount ?? null,
+       input.tripTitle || null, input.vehicleType || null, vehiclesRequired,
        effGroupLeader, effGroupLeaderNo, effNationality, resolvedAgentDisplay || null,
        resolvedAgentId, effGroupNo, effNoOfPax, (input as any).sellingPrice ?? null,
        effNusukInfo ? JSON.stringify(effNusukInfo) : null,
@@ -235,6 +242,10 @@ export async function createTrip(tenantId: string, userId: string, input: Create
     if (input.legs && input.legs.length > 0) {
       for (let i = 0; i < input.legs.length; i++) {
         const leg = input.legs[i] as any;
+        const legVehicleType = leg.vehicleType ?? (input.vehicleType || null);
+        const legVehiclesRequired = legVehicleType && leg.passengerCount
+          ? Math.ceil(leg.passengerCount / (DEFAULT_SEAT_CAPACITY[legVehicleType] || 1))
+          : null;
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
             leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
@@ -244,8 +255,8 @@ export async function createTrip(tenantId: string, userId: string, input: Create
           [uuid(), tenantId, tripId, i + 1, `${tripNumber}-S${i + 1}`, leg.origin, leg.destination,
            leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
            leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
-           leg.status || 'scheduled', leg.requiredVehicleCount ?? (input as any).vehicleCount ?? null,
-           leg.vehicleType ?? input.vehicleType ?? null, leg.source || 'manual',
+           leg.status || 'scheduled', legVehiclesRequired,
+           legVehicleType, leg.source || 'manual',
            leg.srcId || null, leg.autoKey || null, leg.autoSig || null]
         );
       }
@@ -266,6 +277,7 @@ export async function createTrip(tenantId: string, userId: string, input: Create
     noOfPax: effNoOfPax,
     agentName: resolvedAgentDisplay,
     groupLeader: effGroupLeader,
+    sellingPrice: (input as any).sellingPrice ?? null,
   }).catch((err) => logger.warn({ err, tripId }, 'Auto draft invoice failed'));
 
   return created;
@@ -285,6 +297,7 @@ async function autoDraftInvoiceForTrip(
     scheduledStartTime: string; vehicleType: string | null;
     vehicleCount: number | null; noOfPax: number | null;
     agentName: string | null; groupLeader: string | null;
+    sellingPrice: number | null;
   },
 ): Promise<void> {
   const { createInvoice } = await import('./invoiceService');
@@ -297,16 +310,23 @@ async function autoDraftInvoiceForTrip(
     `${info.noOfPax ?? 0} pax`,
     `${info.vehicleCount ?? 1}x ${info.vehicleType || 'vehicle'}`,
   ];
+  const quantity = info.vehicleCount ?? 1;
+  const unitPrice = info.sellingPrice ? info.sellingPrice / quantity : 0;
+  const taxAmount = unitPrice * quantity * 0.15; // 15% VAT
+
   const invoice: any = await createInvoice(tenantId, {
     customer_name: customer,
     invoice_date: today,
     due_date: due,
-    notes: 'Auto-generated rough invoice on trip creation — amount pending finance pricing (supervisor review).',
+    tax_amount: taxAmount,
+    notes: info.sellingPrice
+      ? 'Auto-generated invoice on trip creation.'
+      : 'Auto-generated rough invoice on trip creation — amount pending finance pricing (supervisor review).',
     reference_trip_ids: [tripId],
     line_items: [{
       description: `Trip service — ${scopeBits.join(' — ')}`,
-      quantity: info.vehicleCount ?? 1,
-      unit_price: 0,
+      quantity,
+      unit_price: unitPrice,
       trip_id: tripId,
     }],
   }, undefined);
@@ -852,16 +872,15 @@ export async function suggestVehicles(
     excludeLegId?: string | null;
   }
 ) {
-  const settings = await getTripSettings(tenantId);
   const pax = Math.max(0, Number(input.pax) || 0);
 
   // Determine candidate vehicle types: if a preference is given, only that;
   // otherwise all configured seat-capacity types that can fit the pax.
-  const allTypes = Object.keys(settings.seatCapacity);
+  const allTypes = Object.keys(DEFAULT_SEAT_CAPACITY);
   const candidateTypes = input.vehicleType
     ? [input.vehicleType]
     : allTypes.filter((t) => {
-        const cap = resolveSeatCapacity(settings, t);
+        const cap = DEFAULT_SEAT_CAPACITY[t];
         return cap != null && cap >= pax;
       });
 
@@ -890,7 +909,7 @@ export async function suggestVehicles(
   // on the same date within the time window.
   const availableBuses: any[] = [];
   for (const bus of buses) {
-    const cap = resolveSeatCapacity(settings, bus.vehicle_type);
+    const cap = DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 1;
     const conflicts = await query<any>(
       `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
          FROM trip_leg_assignments a

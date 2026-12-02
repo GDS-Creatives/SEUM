@@ -71,7 +71,7 @@ export default function ProgressRing({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-      <svg viewBox={viewBox} width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
+      <svg viewBox={viewBox} width={size} height={size}>
         <circle
           cx={cx}
           cy={cy}
@@ -79,6 +79,7 @@ export default function ProgressRing({
           fill="none"
           stroke={trackColor}
           strokeWidth={strokeWidth}
+          style={{ transform: "rotate(-90deg)", transformOrigin: `${cx}px ${cy}px` }}
         />
         <circle
           cx={cx}
@@ -88,7 +89,11 @@ export default function ProgressRing({
           stroke={color}
           strokeWidth={strokeWidth}
           strokeLinecap="round"
-          style={ringStyle}
+          style={{
+            transform: "rotate(-90deg)",
+            transformOrigin: `${cx}px ${cy}px`,
+            ...ringStyle,
+          }}
         />
         {showPercent && (
           <text

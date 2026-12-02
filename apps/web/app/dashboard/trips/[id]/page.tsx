@@ -215,18 +215,23 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               <Printer size={13} /> {t("trips.detail.printManifest")}
             </button>
           )}
-          {canModify && (
-            <button className={styles.profitBtn} onClick={() => router.push(`/dashboard/accounting/trip-profitability?search=${trip.tripNumber}`)}>
+          {trip.tripType === "round" && (
+            <button className={styles.manifestBtn} onClick={() => setShowManifest(true)}>
+              <Printer size={13} /> {t("trips.detail.printManifest")}
+            </button>
+          )}
+          {canModify || isCompleted && (
+            <button className={styles.profitBtn} onClick={() => router.push(`/dashboard/accounting/trip-profitability?search=${trip.tripNumber}`)} disabled={isCompleted && !canModify}>
               <FileText size={13} /> {t("trips.detail.headerProfitability")}
             </button>
           )}
-          {canModify && (
-            <button className={styles.expenseBtn} onClick={() => setShowAddExpense(true)}>
+          {canModify || isCompleted && (
+            <button className={styles.expenseBtn} onClick={() => setShowAddExpense(true)} disabled={isCompleted && !canModify}>
               <Plus size={13} /> {t("trips.detail.headerAddExpense")}
             </button>
           )}
-          {canModify && (
-            <button className={styles.invoiceBtn} onClick={() => router.push(`/dashboard/accounting/invoices?trip_id=${trip.id}`)}>
+          {canModify || isCompleted && (
+            <button className={styles.invoiceBtn} onClick={() => router.push(`/dashboard/accounting/invoices?trip_id=${trip.id}`)} disabled={isCompleted && !canModify}>
               <FileText size={13} /> {t("trips.detail.headerInvoice")}
             </button>
           )}

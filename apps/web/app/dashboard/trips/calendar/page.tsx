@@ -125,6 +125,7 @@ export default function TripCalendarPage(){
                       <div style={{fontSize:10,fontWeight:700,opacity:0.9}}>{t.legNo||1}</div>
                       <div style={{fontSize:11,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
                         {t.departureTime?.slice(0,5)||""} {t.routeName||"—"}
+                        {t.tripNumber ? ` · ${t.tripNumber}` : ""}
                       </div>
                       <div style={{fontSize:9,opacity:0.85,marginTop:2}}>
                         {t.origin} → {t.destination}
