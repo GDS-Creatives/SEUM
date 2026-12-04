@@ -76,8 +76,14 @@ describe('calculateTripPrice', () => {
 
 describe('setTripPrice', () => {
   it('sets trip price with finance role', async () => {
+    // 1. initial trip check
     mockQ1.mockResolvedValueOnce({ id: TRIP_ID, tenant_id: TID, selling_price: null, unpriced: true });
     mockQ.mockResolvedValue(undefined);
+    // 2. refreshDraftInvoiceForTrip: trip lookup
+    mockQ1.mockResolvedValueOnce({ id: TRIP_ID, tenant_id: TID, selling_price: 5000, vehicle_count: 1, no_of_pax: 45 });
+    // 3. refreshDraftInvoiceForTrip: find draft invoice (none)
+    mockQ1.mockResolvedValueOnce(null);
+    // 4. getTripById: updated trip
     mockQ1.mockResolvedValueOnce({ id: TRIP_ID, tenant_id: TID, selling_price: 5000, program_status: 'quoted', trip_number: 'TR-2026-0033', unpriced: false });
 
     const result = await setTripPrice(TID, TRIP_ID, {

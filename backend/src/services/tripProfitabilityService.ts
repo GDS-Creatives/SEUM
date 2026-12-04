@@ -53,7 +53,7 @@ function mapProfit(r: TripProfitRow) {
  */
 export async function listTripProfitability(
   tenantId: string, params: {
-    status?: string; startDate?: string; endDate?: string; routeId?: string; busId?: string;
+    status?: string; search?: string; startDate?: string; endDate?: string; routeId?: string; busId?: string;
     page: number; pageSize: number;
   },
 ) {
@@ -63,6 +63,11 @@ export async function listTripProfitability(
 
   conditions.push(`t.tenant_id = $${idx}`); values.push(tenantId); idx++;
   if (params.status) { conditions.push(`t.status = $${idx}`); values.push(params.status); idx++; }
+  if (params.search) {
+    conditions.push(`(t.trip_number ILIKE $${idx} OR t.trip_title ILIKE $${idx})`);
+    values.push(`%${params.search}%`);
+    idx++;
+  }
   if (params.startDate) { conditions.push(`t.scheduled_date >= $${idx}`); values.push(params.startDate); idx++; }
   if (params.endDate) { conditions.push(`t.scheduled_date <= $${idx}`); values.push(params.endDate); idx++; }
   if (params.routeId) { conditions.push(`t.route_id = $${idx}`); values.push(params.routeId); idx++; }
@@ -78,7 +83,7 @@ export async function listTripProfitability(
 
   const rows = await query<any>(
     `SELECT t.id, t.tenant_id, t.route_id, t.bus_id, t.scheduled_date, t.status,
-            t.trip_number, t.trip_title, t.estimated_revenue,
+            t.trip_number, t.trip_title, COALESCE(t.selling_price, t.estimated_revenue, 0)::text AS estimated_revenue,
             r.name AS route_name,
             b.plate_number,
             u.name AS driver_name,

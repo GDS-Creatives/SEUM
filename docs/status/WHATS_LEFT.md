@@ -3,7 +3,9 @@
 **Status:** Phase 2.0 Foundation complete, starting Phase 2.1 Dispatch & Phase 2.2 Program/Pricing  
 **Last updated:** 2 December 2026
 
-## Completed in this session
+## Latest status — 4 December 2026
+
+All 19 issues from `SEUM-Trips-Bugs-03-Dec-2026.pdf` have been addressed in code and/or live Supabase data. See `SESSION-REPORT-2026-12-04.md` for the complete checklist and verification results. Deployment and browser verification on `test.seumerp.com` are still pending.
 
 ### From 30 Nov Retest Report
 | # | Issue | Status |

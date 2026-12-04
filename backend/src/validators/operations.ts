@@ -171,6 +171,7 @@ export const tripLegQuerySchema = z.object({
   startDate: z.string().regex(DATE_REGEX).optional(),
   endDate: z.string().regex(DATE_REGEX).optional(),
   status: z.enum(TRIP_LEG_STATUSES).optional(),
+  programStatus: z.string().optional(),
   tripId: z.string().uuid().optional(),
   search: z.string().optional(),
   agent: z.string().optional(),

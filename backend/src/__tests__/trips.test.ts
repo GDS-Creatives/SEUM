@@ -76,16 +76,17 @@ describe("createTrip", () => {
     const result = await createTrip(TID, UID, {
       routeId: RID, busId: BID, tripType: "single",
       scheduledDate: "2026-07-20", scheduledStartTime: "08:00",
-    });
+      sellingPrice: 5000,
+    } as any);
     expect(result.status).toBe("scheduled");
     expect(mockQueryOne).toHaveBeenCalledTimes(5);
-    // allow async auto-invoice to settle, then verify rough draft invoice
+    // allow async auto-invoice to settle, then verify draft invoice with price
     await new Promise((r) => setTimeout(r, 20));
     expect(mockCreateInvoice).toHaveBeenCalledTimes(1);
     const invInput = mockCreateInvoice.mock.calls[0][1];
     expect(invInput.reference_trip_ids).toHaveLength(1);
     expect(invInput.line_items[0].trip_id).toBe(invInput.reference_trip_ids[0]);
-    expect(invInput.line_items[0].unit_price).toBe(0);
+    expect(invInput.line_items[0].unit_price).toBe(5000);
   });
 
   it("still creates the trip when auto-invoice fails", async () => {
@@ -104,7 +105,8 @@ describe("createTrip", () => {
     const result = await createTrip(TID, UID, {
       routeId: RID, busId: BID, tripType: "single",
       scheduledDate: "2026-07-20", scheduledStartTime: "08:00",
-    });
+      sellingPrice: 5000,
+    } as any);
     expect(result.status).toBe("scheduled");
     await new Promise((r) => setTimeout(r, 20));
     expect(mockCreateInvoice).toHaveBeenCalled();

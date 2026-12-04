@@ -10,6 +10,8 @@ export const createExpenseSchema = z.object({
   bus_id: z.string().uuid().optional(),
   driver_id: z.string().uuid().optional(),
   trip_id: z.string().uuid().optional(),
+  leg_id: z.string().uuid().optional(),
+  receipt_url: z.string().max(500).optional(),
   paid_by: z.string().uuid().optional(),
 });
 

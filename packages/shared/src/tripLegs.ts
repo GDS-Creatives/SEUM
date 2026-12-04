@@ -97,10 +97,12 @@ function iataOf(city: string, cities: LegCity[]) {
   return c?.iata || city;
 }
 
-/** Exit buffer (minutes) before a departure flight, by airport: JED 90, MED 60, other 60. */
+/** Exit buffer (minutes) before a departure flight: 240 international / 120 domestic.
+ *  Saudi airports get domestic buffer; international airports get international buffer. */
+const SAUDI_AIRPORTS = new Set(['JED','MED','MAK','RUH','DMM','TIF','AHB','TUU','ELQ','HAS','GIZ','EAM']);
 export function departureBufferMinutes(iata: string | null | undefined): number {
   const code = String(iata || "").toUpperCase();
-  return code === "JED" ? 90 : 60;
+  return SAUDI_AIRPORTS.has(code) ? 120 : 240;
 }
 
 export interface LegGenerationOptions {

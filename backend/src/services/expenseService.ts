@@ -5,7 +5,7 @@ interface ExpenseRow {
   id: string; tenant_id: string; expense_category: string;
   amount: string; description: string | null; date: string;
   bus_id: string | null; driver_id: string | null; trip_id: string | null;
-  receipt_url: string | null; paid_by: string | null;
+  leg_id: string | null; receipt_url: string | null; paid_by: string | null;
   status: string; approved_by: string | null; approved_at: string | null;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
@@ -14,7 +14,7 @@ function mapExpense(r: ExpenseRow) {
   return {
     id: r.id, tenantId: r.tenant_id, expenseCategory: r.expense_category,
     amount: parseFloat(r.amount), description: r.description, date: r.date,
-    busId: r.bus_id, driverId: r.driver_id, tripId: r.trip_id,
+    busId: r.bus_id, driverId: r.driver_id, tripId: r.trip_id, legId: r.leg_id,
     receiptUrl: r.receipt_url, paidBy: r.paid_by,
     status: r.status, approvedBy: r.approved_by, approvedAt: r.approved_at,
     createdAt: r.created_at, updatedAt: r.updated_at,
@@ -23,14 +23,14 @@ function mapExpense(r: ExpenseRow) {
 
 export async function createExpense(tenantId: string, input: {
   expense_category: string; amount: number; description?: string; date: string;
-  bus_id?: string; driver_id?: string; trip_id?: string; paid_by?: string;
+  bus_id?: string; driver_id?: string; trip_id?: string; leg_id?: string; receipt_url?: string; paid_by?: string;
 }, createdBy?: string) {
   const expense = await queryOne<ExpenseRow>(
-    `INSERT INTO expenses (tenant_id, expense_category, amount, description, date, bus_id, driver_id, trip_id, paid_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+    `INSERT INTO expenses (tenant_id, expense_category, amount, description, date, bus_id, driver_id, trip_id, leg_id, receipt_url, paid_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
     [tenantId, input.expense_category, input.amount, input.description || null,
      input.date, input.bus_id || null, input.driver_id || null,
-     input.trip_id || null, input.paid_by || null],
+     input.trip_id || null, input.leg_id || null, input.receipt_url || null, input.paid_by || null],
   );
   return getExpenseDetail(tenantId, expense!.id);
 }

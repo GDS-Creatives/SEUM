@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 const listSchema = z.object({
   status: z.string().optional(),
+  search: z.string().optional(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   route_id: z.string().uuid().optional(),
@@ -23,7 +24,7 @@ export async function list(req: Request, res: Response, next: NextFunction) {
   try {
     const query = listSchema.parse(req.query);
     const result = await profitService.listTripProfitability(req.user!.tenantId, {
-      status: query.status, startDate: query.start_date, endDate: query.end_date,
+      status: query.status, search: query.search, startDate: query.start_date, endDate: query.end_date,
       routeId: query.route_id, busId: query.bus_id,
       page: query.page, pageSize: query.pageSize,
     });

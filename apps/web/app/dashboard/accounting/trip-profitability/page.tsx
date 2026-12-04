@@ -1,6 +1,7 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { BarChart3 } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
@@ -12,7 +13,9 @@ function getToken() {
   return localStorage.getItem("seum_access_token");
 }
 
-export default function TripProfitabilityPage() {
+function TripProfitabilityPageContent() {
+  const searchParams = useSearchParams();
+  const searchParam = searchParams.get("search") || "";
   const { lang, t } = useLanguage();
   const money = (v: number) => formatCurrency(v, lang);
   const STATUS_LABELS: Record<string, string> = {
@@ -25,13 +28,14 @@ export default function TripProfitabilityPage() {
   const [trips, setTrips] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [meta, setMeta] = useState({ total: 0, page: 1, pageSize: 20 });
-  const [filters, setFilters] = useState({ status: "completed", start_date: "", end_date: "" });
+  const [filters, setFilters] = useState({ status: searchParam ? "" : "completed", search: searchParam, start_date: "", end_date: "" });
 
   async function fetchData(page = 1) {
     setLoading(true);
     const token = getToken();
     const params = new URLSearchParams({ page: String(page), pageSize: "20" });
     if (filters.status) params.set("status", filters.status);
+    if (filters.search) params.set("search", filters.search);
     if (filters.start_date) params.set("start_date", filters.start_date);
     if (filters.end_date) params.set("end_date", filters.end_date);
     try {
@@ -58,6 +62,13 @@ export default function TripProfitabilityPage() {
       </div>
 
       <div className={styles.filters}>
+        <input
+          type="search"
+          placeholder="Trip serial or title"
+          value={filters.search}
+          onChange={e => setFilters({ ...filters, search: e.target.value })}
+          onKeyDown={e => { if (e.key === "Enter") fetchData(); }}
+        />
         <select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}>
           <option value="">{t("finance.tripProf.allStatuses")}</option>
           <option value="scheduled">{STATUS_LABELS.scheduled}</option>
@@ -120,5 +131,13 @@ export default function TripProfitabilityPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function TripProfitabilityPage() {
+  return (
+    <Suspense fallback={<div>Loading trip profitability...</div>}>
+      <TripProfitabilityPageContent />
+    </Suspense>
   );
 }

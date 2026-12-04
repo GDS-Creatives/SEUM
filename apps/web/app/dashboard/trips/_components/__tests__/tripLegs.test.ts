@@ -61,23 +61,23 @@ describe("trip leg helpers", () => {
     expect(shiftDateTime("2026-12-05", "", -180)).toEqual({ date: "2026-12-05", time: "" });
   });
 
-  it("puts a departure pickup before the flight using the JED exit buffer (90 min)", () => {
+  it("puts a departure pickup before the flight using the domestic exit buffer (120 min)", () => {
     const legs = computeLegs(
       [{ flightNo: "SV900", from: "Jeddah", date: "2026-12-05", time: "01:30", flightType: "departure" }],
       hotels
     );
     const pickup = legs.find((l) => l.routeType === "departure");
-    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "00:00" });
+    expect(pickup).toMatchObject({ legDate: "2026-12-04", departureTime: "23:30" });
   });
 
-  it("applies a 60 min exit buffer for non-JED airports (e.g. MED)", () => {
+  it("applies the 120 min domestic exit buffer for MED", () => {
     const legs = computeLegs(
       [{ flightNo: "SV901", from: "Madinah", date: "2026-12-05", time: "01:30", flightType: "departure" }],
       hotels
     );
     const pickup = legs.find((l) => l.routeType === "departure");
-    // Madinah IATA = MED → 60 min buffer → 01:30 - 60m = 00:30 on 2026-12-05
-    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "00:30" });
+    // Madinah IATA = MED → 120 min domestic buffer → 01:30 - 120m = 23:30 on 2026-12-04
+    expect(pickup).toMatchObject({ legDate: "2026-12-04", departureTime: "23:30" });
   });
 
   it("replaces an edited auto leg when its flight date changes, instead of duplicating it", () => {

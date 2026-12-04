@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { Plus, X, Trash2, Download, ArrowUpRight, Ban, RotateCcw, DollarSign } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
@@ -27,7 +27,9 @@ function emptyLine(): LineItem {
   return { id: crypto.randomUUID(), description: "", quantity: 1, unit_price: 0, account_id: "" };
 }
 
-export default function InvoicesPage() {
+function InvoicesPageContent() {
+  const searchParams = useSearchParams();
+  const tripIdParam = searchParams.get("trip_id") || "";
   const { lang, t } = useLanguage();
   const money = (v: number) => formatCurrency(v, lang);
   const STATUS_LABELS: Record<string, string> = {
@@ -65,7 +67,7 @@ export default function InvoicesPage() {
   const [payForm, setPayForm] = useState({ amount: 0, method: "bank_transfer", date: "", reference: "" });
   const [accounts, setAccounts] = useState<any[]>([]);
 
-  const [filters, setFilters] = useState({ status: "", customer_name: "", start_date: "", end_date: "", trip_id: "" });
+  const [filters, setFilters] = useState({ status: "", customer_name: "", start_date: "", end_date: "", trip_id: tripIdParam });
 
   const [form, setForm] = useState({
     customer_name: "", customer_contact: "",
@@ -109,11 +111,6 @@ export default function InvoicesPage() {
   }
 
   useEffect(() => {
-    const searchParams = new URLSearchParams(window.location.search);
-    const tripId = searchParams.get("trip_id");
-    if (tripId) {
-      setFilters(prev => ({ ...prev, trip_id: tripId }));
-    }
     fetchInvoices();
   }, []);
 
@@ -579,5 +576,13 @@ export default function InvoicesPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function InvoicesPage() {
+  return (
+    <Suspense fallback={<div>Loading invoices...</div>}>
+      <InvoicesPageContent />
+    </Suspense>
   );
 }

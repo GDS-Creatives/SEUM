@@ -275,9 +275,15 @@ const LEG_SELECT = `
 `;
 
 export async function listDispatchLegs(tenantId: string, params: TripLegQuery) {
-  const conditions: string[] = ['tl.tenant_id = $1', 't.deleted_at IS NULL', "t.program_status = 'confirmed'"];
+  const conditions: string[] = ['tl.tenant_id = $1', 't.deleted_at IS NULL'];
   const values: any[] = [tenantId];
   let idx = 2;
+
+  // Optional program status filter — only applied when explicitly requested
+  if (params.programStatus) {
+    conditions.push(`t.program_status = $${idx++}`);
+    values.push(params.programStatus);
+  }
 
   if (params.status) {
     conditions.push(`tl.status = $${idx++}`);
@@ -2124,7 +2130,7 @@ export async function getBusAvailability(
   excludeLegId?: string,
 ) {
   const buses = await query<any>(
-    `SELECT id, plate_number, make, model, vehicle_type, capacity_seated
+    `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
        FROM buses
       WHERE tenant_id = $1 AND is_active = true
       ORDER BY plate_number`,

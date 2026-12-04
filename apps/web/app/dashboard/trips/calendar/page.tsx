@@ -120,11 +120,11 @@ export default function TripCalendarPage(){
                     <div key={t.legId || t.id} className={styles.tripBlock}
                       style={{background:STATUS_COLORS[t.legStatus || t.status]||"#3b82f6"}}
                       onClick={()=>router.push(`/dashboard/trips/${t.tripId}`)}
-                      title={`${t.origin} → ${t.destination} · ${t.departureTime||""} · ${t.tripNumber || ""} — ${t.routeName||"—"}`}
+                      title={`${t.origin} → ${t.destination} · ${t.departureTime||""}${t.arrivalTime ? `–${t.arrivalTime}` : ""} · ${t.tripNumber || ""} — ${t.routeName||"—"}`}
                     >
                       <div style={{fontSize:10,fontWeight:700,opacity:0.9}}>{t.legNo||1}</div>
                       <div style={{fontSize:11,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
-                        {t.departureTime?.slice(0,5)||""} {t.routeName||"—"}
+                        {t.departureTime?.slice(0,5)||""}{t.arrivalTime ? `–${t.arrivalTime.slice(0,5)}` : ""} {t.routeName||""}
                         {t.tripNumber ? ` · ${t.tripNumber}` : ""}
                       </div>
                       <div style={{fontSize:9,opacity:0.85,marginTop:2}}>

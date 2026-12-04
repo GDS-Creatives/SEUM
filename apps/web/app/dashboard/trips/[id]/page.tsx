@@ -49,8 +49,12 @@ export default function TripDetailPage() {
     amount: "",
     description: "",
     date: new Date().toISOString().slice(0, 10),
+    legId: "",
+    busId: "",
+    driverId: "",
   });
   const [expenseLoading, setExpenseLoading] = useState(false);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [financials, setFinancials] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
   const [error, setError] = useState("");
@@ -155,6 +159,34 @@ export default function TripDetailPage() {
     } catch {} finally { setActionLoading(""); }
   }
 
+  function openAddExpense() {
+    const firstLeg = trip?.legs?.[0];
+    const firstAssignment = firstLeg?.assignments?.[0];
+    setExpenseForm({
+      category: "fuel",
+      amount: "",
+      description: "",
+      date: String(trip?.scheduledDate || firstLeg?.legDate || new Date().toISOString()).slice(0, 10),
+      legId: firstLeg?.id || "",
+      busId: firstAssignment?.busId || "",
+      driverId: firstAssignment?.driverId || "",
+    });
+    setReceiptFile(null);
+    setShowAddExpense(true);
+  }
+
+  function onExpenseLegChange(legId: string) {
+    const leg = trip?.legs?.find((l: any) => l.id === legId);
+    const assignment = leg?.assignments?.[0];
+    setExpenseForm({
+      ...expenseForm,
+      legId,
+      busId: assignment?.busId || "",
+      driverId: assignment?.driverId || "",
+      date: leg?.legDate ? String(leg.legDate).slice(0, 10) : expenseForm.date,
+    });
+  }
+
   async function addExpense() {
     if (!expenseForm.amount || !expenseForm.description) return;
     setExpenseLoading(true);
@@ -169,11 +201,24 @@ export default function TripDetailPage() {
           description: expenseForm.description,
           date: expenseForm.date,
           trip_id: id,
+          leg_id: expenseForm.legId || undefined,
+          bus_id: expenseForm.busId || undefined,
+          driver_id: expenseForm.driverId || undefined,
         }),
       });
       const json = await res.json();
       if (json.success) {
-        setExpenseForm({ category: "fuel", amount: "", description: "", date: new Date().toISOString().slice(0, 10) });
+        if (receiptFile && json.data?.id) {
+          const uploadData = new FormData();
+          uploadData.append("receipt", receiptFile);
+          await fetch(`${API}/accounting/expenses/${json.data.id}/receipt`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: uploadData,
+          });
+        }
+        setExpenseForm({ category: "fuel", amount: "", description: "", date: new Date().toISOString().slice(0, 10), legId: "", busId: "", driverId: "" });
+        setReceiptFile(null);
         setShowAddExpense(false);
         await fetchFinancials();
       } else {
@@ -191,6 +236,9 @@ export default function TripDetailPage() {
   const isCancelled = trip.status === "cancelled";
   const isDelayed = trip.status === "delayed";
   const canModify = !isCompleted && !isCancelled;
+  const expenseAssignments = (trip.legs || []).flatMap((leg: any) => leg.assignments || []);
+  const expenseBuses = Array.from(new Map(expenseAssignments.filter((a: any) => a.busId).map((a: any) => [a.busId, { id: a.busId, label: a.plateNumber || a.busId }])).values());
+  const expenseDrivers = Array.from(new Map(expenseAssignments.filter((a: any) => a.driverId).map((a: any) => [a.driverId, { id: a.driverId, label: a.driverName || a.driverId }])).values());
 
   return (
     <div className={styles.page}>
@@ -215,22 +263,17 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               <Printer size={13} /> {t("trips.detail.printManifest")}
             </button>
           )}
-          {trip.tripType === "round" && (
-            <button className={styles.manifestBtn} onClick={() => setShowManifest(true)}>
-              <Printer size={13} /> {t("trips.detail.printManifest")}
-            </button>
-          )}
-          {canModify || isCompleted && (
+          {(canModify || isCompleted) && (
             <button className={styles.profitBtn} onClick={() => router.push(`/dashboard/accounting/trip-profitability?search=${trip.tripNumber}`)} disabled={isCompleted && !canModify}>
               <FileText size={13} /> {t("trips.detail.headerProfitability")}
             </button>
           )}
-          {canModify || isCompleted && (
-            <button className={styles.expenseBtn} onClick={() => setShowAddExpense(true)} disabled={isCompleted && !canModify}>
+          {(canModify || isCompleted) && (
+            <button className={styles.expenseBtn} onClick={openAddExpense} disabled={isCompleted && !canModify}>
               <Plus size={13} /> {t("trips.detail.headerAddExpense")}
             </button>
           )}
-          {canModify || isCompleted && (
+          {(canModify || isCompleted) && (
             <button className={styles.invoiceBtn} onClick={() => router.push(`/dashboard/accounting/invoices?trip_id=${trip.id}`)} disabled={isCompleted && !canModify}>
               <FileText size={13} /> {t("trips.detail.headerInvoice")}
             </button>
@@ -573,7 +616,7 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                 <div className={styles.financeSection}>
                   <h4 className={styles.financeSectionTitle}>{t("trips.detail.driverAllowances")}</h4>
                   {financials.allowances.length === 0 ? (
-                    <p className={styles.emptyText}>{t("trips.detail.noExpenses")}</p>
+                    <p className={styles.emptyText}>{t("trips.detail.noAllowances")}</p>
                   ) : (
                     <table className={styles.finTable}>
                       <thead>
@@ -832,6 +875,35 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                     <label className={styles.detailLabel}>{t("trips.detail.expenseDate")}</label>
                     <input type="date" value={expenseForm.date} onChange={(e) => setExpenseForm({ ...expenseForm, date: e.target.value })} className={styles.inlineFormInput} />
                   </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 12 }}>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.detail.legsTitle")}</label>
+                    <select value={expenseForm.legId} onChange={(e) => onExpenseLegChange(e.target.value)} className={styles.inlineFormInput} style={{ width: "100%" }}>
+                      <option value="">—</option>
+                      {(trip.legs || []).map((leg: any) => (
+                        <option key={leg.id} value={leg.id}>{leg.legCode || `S${leg.legNo}`} · {leg.origin} → {leg.destination}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.detail.bus")}</label>
+                    <select value={expenseForm.busId} onChange={(e) => setExpenseForm({ ...expenseForm, busId: e.target.value })} className={styles.inlineFormInput} style={{ width: "100%" }}>
+                      <option value="">—</option>
+                      {expenseBuses.map((bus: any) => <option key={bus.id} value={bus.id}>{bus.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={styles.detailLabel}>{t("trips.dispatch.selectDriver")}</label>
+                    <select value={expenseForm.driverId} onChange={(e) => setExpenseForm({ ...expenseForm, driverId: e.target.value })} className={styles.inlineFormInput} style={{ width: "100%" }}>
+                      <option value="">—</option>
+                      {expenseDrivers.map((driver: any) => <option key={driver.id} value={driver.id}>{driver.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div style={{ marginBottom: 12 }}>
+                  <label className={styles.detailLabel}>{t("trips.detail.expenseReceipt")}</label>
+                  <input type="file" accept="image/*,.pdf" onChange={(e) => setReceiptFile(e.target.files?.[0] || null)} className={styles.inlineFormInput} style={{ width: "100%" }} />
                 </div>
                 <div style={{ marginBottom: 12 }}>
                   <label className={styles.detailLabel}>{t("trips.detail.expenseDescription")}</label>

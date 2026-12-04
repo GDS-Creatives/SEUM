@@ -300,6 +300,12 @@ async function autoDraftInvoiceForTrip(
     sellingPrice: number | null;
   },
 ): Promise<void> {
+  // If selling price is empty or zero, warn instead of creating a SAR 0 invoice
+  if (!info.sellingPrice || info.sellingPrice <= 0) {
+    logger.warn({ tripId }, 'Cannot create draft invoice: selling_price is empty or zero. Set price first.');
+    return;
+  }
+
   const { createInvoice } = await import('./invoiceService');
   const today = new Date().toISOString().slice(0, 10);
   const due = new Date(Date.now() + 15 * 864e5).toISOString().slice(0, 10);
@@ -348,6 +354,54 @@ async function autoDraftInvoiceForTrip(
       resource: 'invoice', resourceId: invoice?.id || null,
     });
   }
+}
+
+/**
+ * Refresh the draft invoice for a trip when selling_price changes.
+ * Updates the existing draft invoice line items and totals.
+ * If selling_price is empty/null, logs a warning and does NOT create/update.
+ */
+async function refreshDraftInvoiceForTrip(
+  tenantId: string,
+  tripId: string,
+): Promise<void> {
+  const trip = await queryOne<{ id: string; selling_price: number | null; vehicle_count: number | null; no_of_pax: number | null }>(
+    'SELECT id, selling_price, vehicle_count, no_of_pax FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId]
+  );
+  if (!trip) return;
+
+  const sellingPrice = trip.selling_price ? Number(trip.selling_price) : null;
+  if (sellingPrice === null || sellingPrice <= 0) {
+    logger.warn({ tripId }, 'Cannot refresh draft invoice: selling_price is empty or zero');
+    return;
+  }
+
+  const quantity = trip.vehicle_count || 1;
+  const unitPrice = sellingPrice / quantity;
+  const subtotal = sellingPrice;
+  const taxAmount = subtotal * 0.15; // 15% VAT
+  const total = subtotal + taxAmount;
+
+  // Find draft invoice for this trip
+  const inv = await queryOne<{ id: string }>(
+    `SELECT id FROM invoices WHERE tenant_id = $1 AND status = 'draft' AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
+      SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
+    )) LIMIT 1`,
+    [tenantId, tripId]
+  );
+  if (!inv) return;
+
+  await query(
+    `UPDATE invoices SET subtotal = $1, tax_amount = $2, total = $3, notes = $4, updated_at = NOW() WHERE id = $5`,
+    [subtotal, taxAmount, total, 'Auto-generated invoice updated with trip selling price.', inv.id]
+  );
+
+  // Update line items
+  await query(
+    `UPDATE invoice_line_items SET unit_price = $1, total = $2 WHERE invoice_id = $3`,
+    [unitPrice, sellingPrice, inv.id]
+  );
 }
 
 export async function listTrips(tenantId: string, queryParams: TripQuery) {
@@ -1130,6 +1184,13 @@ export async function setTripPrice(
     `UPDATE trips SET selling_price = $1, unpriced = false, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
     [sellingPrice, tripId, tenantId]
   );
+
+  // Refresh the draft invoice with the new selling price (best-effort)
+  try {
+    await refreshDraftInvoiceForTrip(tenantId, tripId);
+  } catch (err) {
+    logger.warn({ err, tripId }, 'Failed to refresh draft invoice');
+  }
 
   if (actor) {
     await createAuditLog({
