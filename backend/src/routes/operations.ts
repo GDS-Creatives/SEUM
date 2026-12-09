@@ -67,6 +67,7 @@ router.get('/trips/import/template', authenticate, requireRole(...OPS_READ), tri
 router.post('/trips/import', authenticate, requireRole(...OPS_WRITE), tripImportUpload.single('file'), tripController.importTrips);
 
 // ─── Trips ───
+router.get('/trips/suggest-vehicles', authenticate, requireRole(...OPS_READ), tripLegController.suggestVehicles);
 router.post('/trips', authenticate, requireRole(...OPS_WRITE), tripController.createTrip);
 router.get('/trips', authenticate, requireRole(...OPS_READ), tripController.listTrips);
 router.get('/trips/:id', authenticate, requireRole(...OPS_READ), tripController.getTrip);

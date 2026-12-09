@@ -487,17 +487,17 @@ describe('isFullyAssigned', () => {
 });
 
 describe('trip ops status recalculation', () => {
-  const recalcCases: Array<[string, Record<string, number>, string]> = [
-    ['no legs', { total: 0, completed: 0, cancelled: 0, active: 0 }, 'confirmed'],
-    ['all cancelled', { total: 2, completed: 0, cancelled: 2, active: 0 }, 'cancelled'],
-    ['all done', { total: 2, completed: 2, cancelled: 0, active: 0 }, 'completed_waiting_closing'],
-    ['done plus cancelled', { total: 3, completed: 1, cancelled: 2, active: 0 }, 'completed_waiting_closing'],
-    ['one leg done', { total: 3, completed: 1, cancelled: 0, active: 0 }, 'in_progress'],
-    ['a leg moving', { total: 3, completed: 0, cancelled: 0, active: 1 }, 'in_progress'],
-    ['nothing started', { total: 3, completed: 0, cancelled: 0, active: 0 }, 'confirmed'],
+  const recalcCases: Array<[string, Record<string, number>, string, string]> = [
+    ['no legs', { total: 0, completed: 0, cancelled: 0, active: 0 }, 'confirmed', 'scheduled'],
+    ['all cancelled', { total: 2, completed: 0, cancelled: 2, active: 0 }, 'cancelled', 'cancelled'],
+    ['all done', { total: 2, completed: 2, cancelled: 0, active: 0 }, 'completed_waiting_closing', 'completed'],
+    ['done plus cancelled', { total: 3, completed: 1, cancelled: 2, active: 0 }, 'completed_waiting_closing', 'completed'],
+    ['one leg done', { total: 3, completed: 1, cancelled: 0, active: 0 }, 'in_progress', 'in_progress'],
+    ['a leg moving', { total: 3, completed: 0, cancelled: 0, active: 1 }, 'in_progress', 'in_progress'],
+    ['nothing started', { total: 3, completed: 0, cancelled: 0, active: 0 }, 'confirmed', 'scheduled'],
   ];
 
-  it.each(recalcCases)('maps %s to %s', async (_label, counts, expected) => {
+  it.each(recalcCases)('maps %s to %s and the matching display status', async (_label, counts, expected, legacyStatus) => {
     mockQueryOne.mockResolvedValue(counts);
     mockQuery.mockResolvedValue([]);
     await expect(workflow.recalcTripOpsStatus(TID, 'trip-1')).resolves.toBe(expected);
@@ -505,6 +505,7 @@ describe('trip ops status recalculation', () => {
       expected,
       'trip-1',
       TID,
+      legacyStatus,
     ]);
   });
 });

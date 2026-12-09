@@ -45,6 +45,7 @@ import bookingRoutes from './routes/bookings';
 import agentRoutes from './routes/agents';
 import communicationRoutes from './routes/communications';
 import gpsRoutes from './routes/gps';
+import uploadRoutes from './routes/uploads';
 import { runReminderJob } from './services/customerCommunicationService';
 import { listTenants } from './services/authService';
 import { createDriverDocumentExpiryNotifications } from './services/notificationService';
@@ -56,7 +57,7 @@ app.use(helmet());
 app.use(cors({ origin: config.cors.origin, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
-app.use('/uploads', express.static('uploads'));
+app.use('/uploads', uploadRoutes);
 
 app.use((req, _res, next) => {
   logger.debug({ method: req.method, url: req.url }, 'incoming request');

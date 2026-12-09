@@ -17,6 +17,20 @@ export interface TripSettings {
   breakWarningHours: number;
   licenseWarningDays: number;
   unassignedAlertHours: number;
+  /** Default VAT percentage for new invoice lines. */
+  vatRate: number;
+  /** Whether selling prices include VAT (per company). */
+  priceIncludesVat: boolean;
+  /** Seller details used on tax invoices and ZATCA payloads. */
+  sellerLegalName: string | null;
+  sellerVatNumber: string | null;
+  sellerAddress: string | null;
+  sellerLogoUrl: string | null;
+  /** Optional Fatoora integration settings (per company). */
+  fatooraApiUrl: string | null;
+  fatooraClientId: string | null;
+  fatooraClientSecret: string | null;
+  fatooraEnvironment: 'sandbox' | 'production';
   timezone: string;
 }
 
@@ -31,6 +45,16 @@ export const DEFAULT_TRIP_SETTINGS: TripSettings = {
   breakWarningHours: 4.5,
   licenseWarningDays: 30,
   unassignedAlertHours: 12,
+  vatRate: 15,
+  priceIncludesVat: false,
+  sellerLegalName: null,
+  sellerVatNumber: null,
+  sellerAddress: null,
+  sellerLogoUrl: null,
+  fatooraApiUrl: null,
+  fatooraClientId: null,
+  fatooraClientSecret: null,
+  fatooraEnvironment: 'sandbox',
   timezone: 'Asia/Riyadh',
 };
 
@@ -79,6 +103,18 @@ export function mergeTripSettings(
       typeof patch.unassignedAlertHours === 'number'
         ? patch.unassignedAlertHours
         : base.unassignedAlertHours,
+    vatRate: typeof patch.vatRate === 'number' ? patch.vatRate : base.vatRate,
+    priceIncludesVat: typeof patch.priceIncludesVat === 'boolean' ? patch.priceIncludesVat : base.priceIncludesVat,
+    sellerLegalName: typeof patch.sellerLegalName === 'string' ? patch.sellerLegalName : base.sellerLegalName,
+    sellerVatNumber: typeof patch.sellerVatNumber === 'string' ? patch.sellerVatNumber : base.sellerVatNumber,
+    sellerAddress: typeof patch.sellerAddress === 'string' ? patch.sellerAddress : base.sellerAddress,
+    sellerLogoUrl: typeof patch.sellerLogoUrl === 'string' ? patch.sellerLogoUrl : base.sellerLogoUrl,
+    fatooraApiUrl: typeof patch.fatooraApiUrl === 'string' ? patch.fatooraApiUrl : base.fatooraApiUrl,
+    fatooraClientId: typeof patch.fatooraClientId === 'string' ? patch.fatooraClientId : base.fatooraClientId,
+    fatooraClientSecret: typeof patch.fatooraClientSecret === 'string' ? patch.fatooraClientSecret : base.fatooraClientSecret,
+    fatooraEnvironment: patch.fatooraEnvironment === 'production' || patch.fatooraEnvironment === 'sandbox'
+      ? patch.fatooraEnvironment
+      : base.fatooraEnvironment,
     timezone: typeof patch.timezone === 'string' ? patch.timezone : base.timezone,
   };
 }

@@ -16,6 +16,9 @@ router.post('/:id/pay', requireRole(...CAP.financeWrite), invoiceController.pay)
 router.post('/:id/cancel', requireRole(...CAP.financeWrite), invoiceController.cancel);
 router.post('/:id/refund', requireRole(...CAP.financeWrite), invoiceController.refund);
 router.get('/:id/pdf', requireRole(...CAP.financeRead), invoiceController.downloadPdf);
+router.get('/:id/qr', requireRole(...CAP.financeRead), invoiceController.qrCode);
+router.get('/:id/xml', requireRole(...CAP.financeRead), invoiceController.invoiceXml);
+router.post('/:id/clearance', requireRole(...CAP.financeWrite), invoiceController.submitClearance);
 router.post('/:id/send', requireRole(...CAP.financeWrite), invoiceController.send);
 
 export default router;

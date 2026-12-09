@@ -65,6 +65,35 @@ describe('listTripProfitability', () => {
     expect(result.data[0].profit).toBe(-175);
     expect(result.data[0].marginPercent).toBe(0);
   });
+
+  it('uses selling/estimated revenue when there are no posted invoices', async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 1 });
+    mockQuery.mockResolvedValueOnce([
+      makeTripRow({
+        estimated_revenue: '4500', posted_revenue: '0', posted_expenses: '0',
+        total_expenses: '0', invoice_count: 0, agent_name: 'SEUM DEMO',
+      }),
+    ]);
+
+    const result = await listTripProfitability(TID, { page: 1, pageSize: 20 });
+    expect(result.data[0].postedRevenue).toBe(4500);
+    expect(result.data[0].profit).toBe(4500);
+    expect(result.data[0].marginPercent).toBe(100);
+    expect(result.data[0].agentName).toBe('SEUM DEMO');
+    expect(mockQuery.mock.calls[0][0]).toContain('driver_allowances');
+    expect(mockQuery.mock.calls[0][0]).toContain('c.name AS agent_name');
+  });
+
+  it('prefers posted invoice revenue when an invoice exists', async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 1 });
+    mockQuery.mockResolvedValueOnce([
+      makeTripRow({ estimated_revenue: '4500', posted_revenue: '4000', invoice_count: 1 }),
+    ]);
+
+    const result = await listTripProfitability(TID, { page: 1, pageSize: 20 });
+    expect(result.data[0].postedRevenue).toBe(4000);
+    expect(result.data[0].profit).toBe(3825);
+  });
 });
 
 describe('getProfitAnalytics', () => {

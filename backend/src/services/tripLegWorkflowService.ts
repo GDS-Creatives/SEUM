@@ -324,17 +324,31 @@ export async function recalcTripOpsStatus(tenantId: string, tripId: string): Pro
   const active = Number(row?.active || 0);
 
   let status: string;
-  if (total === 0) status = 'confirmed';
-  else if (cancelled === total) status = 'cancelled';
-  else if (completed + cancelled === total && completed > 0) status = 'completed_waiting_closing';
-  else if (completed > 0 || active > 0) status = 'in_progress';
-  else status = 'confirmed';
+  let legacyStatus: string;
+  if (total === 0) {
+    status = 'confirmed';
+    legacyStatus = 'scheduled';
+  } else if (cancelled === total) {
+    status = 'cancelled';
+    legacyStatus = 'cancelled';
+  } else if (completed + cancelled === total && completed > 0) {
+    status = 'completed_waiting_closing';
+    legacyStatus = 'completed';
+  } else if (completed > 0 || active > 0) {
+    status = 'in_progress';
+    legacyStatus = 'in_progress';
+  } else {
+    status = 'confirmed';
+    legacyStatus = 'scheduled';
+  }
 
   await query(
     `UPDATE trips
-        SET ops_status = $1, updated_at = NOW()
-      WHERE id = $2 AND tenant_id = $3 AND ops_status IS DISTINCT FROM $1`,
-    [status, tripId, tenantId]
+        SET ops_status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE $1 END,
+            status = CASE WHEN status = 'cancelled' THEN status ELSE $4 END,
+            updated_at = NOW()
+      WHERE id = $2 AND tenant_id = $3`,
+    [status, tripId, tenantId, legacyStatus]
   );
   return status;
 }

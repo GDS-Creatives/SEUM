@@ -5,6 +5,11 @@ jest.mock('../db', () => ({
   queryOne: jest.fn(),
 }));
 
+const mockCreateInvoice = jest.fn().mockResolvedValue({ id: 'inv-1', invoice_number: 'INV-1' });
+jest.mock('../services/invoiceService', () => ({
+  createInvoice: (...args: any[]) => mockCreateInvoice(...args),
+}));
+
 const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
 const TID = 'tenant-1';
@@ -25,6 +30,7 @@ const tripRow = (over: Record<string, any> = {}) => ({
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockCreateInvoice.mockResolvedValue({ id: 'inv-1', invoice_number: 'INV-1' });
   mockQ.mockResolvedValue([]);
   mockQ1.mockResolvedValue(null);
 });
@@ -93,6 +99,11 @@ describe('setTripPrice', () => {
 
     expect(result.sellingPrice).toBe(5000);
     expect(result.unpriced).toBe(false);
+    expect(mockCreateInvoice).toHaveBeenCalledWith(TID, expect.objectContaining({
+      tax_amount: 750,
+      reference_trip_ids: [TRIP_ID],
+      line_items: [expect.objectContaining({ unit_price: 5000, trip_id: TRIP_ID })],
+    }));
   });
 
   it('rejects non-finance role', async () => {

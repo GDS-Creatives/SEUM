@@ -183,19 +183,21 @@ describe("createTrip", () => {
       .rejects.toThrow(NotFoundError);
   });
 
-  it("regenerates leg codes from the parent trip number on legs replace", async () => {
+  it("keeps existing leg IDs and regenerates codes on legs replace", async () => {
     mockQueryOne
-      .mockResolvedValueOnce({ id: TRIP_ID })                    // existing trip
-      .mockResolvedValueOnce({ trip_number: "TR-2026-0099" })    // parent number
-      .mockResolvedValueOnce(makeTripRow({ trip_number: "TR-2026-0099" })); // getTripById row
+      .mockResolvedValueOnce({ id: TRIP_ID })
+      .mockResolvedValueOnce({ trip_number: "TR-2026-0099" })
+      .mockResolvedValueOnce(makeTripRow({ trip_number: "TR-2026-0099" }));
     const legInserts: any[][] = [];
+    const legUpdates: any[][] = [];
     mockQuery.mockImplementation((sql: string, params: any[]) => {
       const s = String(sql);
       if (s.includes("INSERT INTO trip_legs")) { legInserts.push(params); return Promise.resolve({}); }
+      if (s.includes("UPDATE trip_legs")) { legUpdates.push(params); return Promise.resolve({}); }
       if (s.includes("FROM trip_legs")) {
         return Promise.resolve([
-          { id: "leg-1", trip_id: TRIP_ID, leg_no: 1, leg_code: "TR-2026-0099-S1", origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", departure_time: "08:00", arrival_time: null, overnight_flag: false, notes: null },
-          { id: "leg-2", trip_id: TRIP_ID, leg_no: 2, leg_code: "TR-2026-0099-S2", origin: "Madinah", destination: "Makkah", leg_date: "2026-08-03", departure_time: "09:00", arrival_time: null, overnight_flag: true, notes: null },
+          { id: "leg-1", trip_id: TRIP_ID, leg_no: 1, leg_code: "TR-2026-0099-S1", origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", departure_time: "08:00", arrival_time: null, overnight_flag: false, notes: null, status: "scheduled", assignment_count: 0 },
+          { id: "leg-2", trip_id: TRIP_ID, leg_no: 2, leg_code: "TR-2026-0099-S2", origin: "Madinah", destination: "Makkah", leg_date: "2026-08-03", departure_time: "09:00", arrival_time: null, overnight_flag: true, notes: null, status: "scheduled", assignment_count: 0 },
         ]);
       }
       return Promise.resolve([]);
@@ -206,10 +208,60 @@ describe("createTrip", () => {
         { origin: "Madinah", destination: "Makkah", legDate: "2026-08-03" },
       ],
     } as any);
-    expect(legInserts).toHaveLength(2);
-    expect(legInserts[0][4]).toBe("TR-2026-0099-S1");
-    expect(legInserts[1][4]).toBe("TR-2026-0099-S2");
+    expect(legInserts).toHaveLength(0);
+    expect(legUpdates).toHaveLength(2);
+    expect(legUpdates[0][1]).toBe("TR-2026-0099-S1");
+    expect(legUpdates[0][18]).toBe("leg-1");
+    expect(legUpdates[1][1]).toBe("TR-2026-0099-S2");
+    expect(legUpdates[1][18]).toBe("leg-2");
     expect((result as any).legs[0].legCode).toBe("TR-2026-0099-S1");
+  });
+
+  it("preserves matched IDs when a new leg is added", async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: TRIP_ID })
+      .mockResolvedValueOnce({ trip_number: "TR-2026-0099" })
+      .mockResolvedValueOnce(makeTripRow({ trip_number: "TR-2026-0099" }));
+    const legInserts: any[][] = [];
+    const legUpdates: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      const s = String(sql);
+      if (s.includes("INSERT INTO trip_legs")) { legInserts.push(params); return Promise.resolve({}); }
+      if (s.includes("UPDATE trip_legs")) { legUpdates.push(params); return Promise.resolve({}); }
+      if (s.includes("FROM trip_legs")) {
+        return Promise.resolve([
+          { id: "leg-1", leg_no: 1, src_id: "flight:arrival", auto_sig: "a", origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", route_type: "arrival", status: "scheduled", assignment_count: 0 },
+          { id: "leg-2", leg_no: 2, src_id: "flight:departure", auto_sig: "d", origin: "Madinah", destination: "Jeddah", leg_date: "2026-08-03", route_type: "departure", status: "scheduled", assignment_count: 0 },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+    await updateTrip(TID, TRIP_ID, {
+      legs: [
+        { origin: "Jeddah", destination: "Madinah", legDate: "2026-08-01", routeType: "arrival", srcId: "flight:arrival", autoSig: "a" },
+        { origin: "Madinah", destination: "Makkah", legDate: "2026-08-02", routeType: "transfer", srcId: "hotel:checkout" },
+        { origin: "Madinah", destination: "Jeddah", legDate: "2026-08-03", routeType: "departure", srcId: "flight:departure", autoSig: "d" },
+      ],
+    } as any);
+    expect(legUpdates.map((u) => u[18])).toEqual(["leg-1", "leg-2"]);
+    expect(legInserts).toHaveLength(1);
+    expect(legInserts[0][4]).toBe("TR-2026-0099-S2");
+  });
+
+  it("refuses to delete a leg with assignments or execution history", async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: TRIP_ID })
+      .mockResolvedValueOnce({ trip_number: "TR-2026-0099" });
+    mockQuery.mockImplementation((sql: string) => {
+      if (String(sql).includes("FROM trip_legs")) {
+        return Promise.resolve([
+          { id: "leg-1", leg_no: 1, origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", status: "en_route", assignment_count: 1 },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+
+    await expect(updateTrip(TID, TRIP_ID, { legs: [] } as any)).rejects.toThrow(ConflictError);
   });
 });
 

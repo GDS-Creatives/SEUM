@@ -55,6 +55,7 @@ export default function TripDetailPage() {
   });
   const [expenseLoading, setExpenseLoading] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [receiptUploadError, setReceiptUploadError] = useState<string | null>(null);
   const [financials, setFinancials] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
   const [error, setError] = useState("");
@@ -211,14 +212,21 @@ export default function TripDetailPage() {
         if (receiptFile && json.data?.id) {
           const uploadData = new FormData();
           uploadData.append("receipt", receiptFile);
-          await fetch(`${API}/accounting/expenses/${json.data.id}/receipt`, {
+          const receiptRes = await fetch(`${API}/accounting/expenses/${json.data.id}/receipt`, {
             method: "POST",
             headers: { Authorization: `Bearer ${token}` },
             body: uploadData,
           });
+          const receiptJson = await receiptRes.json();
+          if (!receiptJson.success) {
+            setReceiptUploadError(receiptJson.error?.message || "Receipt upload failed");
+            setShowAddExpense(true);
+            return;
+          }
         }
         setExpenseForm({ category: "fuel", amount: "", description: "", date: new Date().toISOString().slice(0, 10), legId: "", busId: "", driverId: "" });
         setReceiptFile(null);
+        setReceiptUploadError(null);
         setShowAddExpense(false);
         await fetchFinancials();
       } else {
@@ -904,6 +912,11 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                 <div style={{ marginBottom: 12 }}>
                   <label className={styles.detailLabel}>{t("trips.detail.expenseReceipt")}</label>
                   <input type="file" accept="image/*,.pdf" onChange={(e) => setReceiptFile(e.target.files?.[0] || null)} className={styles.inlineFormInput} style={{ width: "100%" }} />
+                  {receiptUploadError && (
+                    <div style={{ marginTop: 4, color: "#ef4444", fontSize: 12 }}>
+                      {receiptUploadError}
+                    </div>
+                  )}
                 </div>
                 <div style={{ marginBottom: 12 }}>
                   <label className={styles.detailLabel}>{t("trips.detail.expenseDescription")}</label>

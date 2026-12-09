@@ -21,15 +21,21 @@ export {
 
 export type { LegSource, TripLegDraft } from "@seum/shared";
 
-export function computeLegs(flights: any[], hotels: any[], arrivalBufferMin?: Record<string, number>): SharedTripLegDraft[] {
-  return computeLegsShared(flights || [], hotels || [], CITIES, { arrivalBufferMin });
+export function computeLegs(
+  flights: any[],
+  hotels: any[],
+  arrivalBufferMin?: Record<string, number>,
+  options?: { departureTravelMin?: number }
+): SharedTripLegDraft[] {
+  return computeLegsShared(flights || [], hotels || [], CITIES, { arrivalBufferMin, ...options });
 }
 
 export function mergeAutoLegs(
   currentLegs: SharedTripLegDraft[],
   flights: any[],
   hotels: any[],
-  arrivalBufferMin?: Record<string, number>
+  arrivalBufferMin?: Record<string, number>,
+  options?: { departureTravelMin?: number }
 ): SharedTripLegDraft[] {
-  return mergeAutoLegsShared(currentLegs || [], flights || [], hotels || [], CITIES, { arrivalBufferMin });
+  return mergeAutoLegsShared(currentLegs || [], flights || [], hotels || [], CITIES, { arrivalBufferMin, ...options });
 }

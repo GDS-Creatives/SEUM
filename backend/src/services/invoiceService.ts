@@ -1,6 +1,9 @@
 import { query, queryOne } from '../db';
 import { NotFoundError, ConflictError, CodedError } from '../utils/errors';
 import PDFDocument from 'pdfkit';
+import { getTripSettings } from './companySettingsService';
+import { buildZatcaTlvBase64, generateZatcaQrDataUrl, buildInvoiceXml } from './zatcaService';
+import { createHash } from 'crypto';
 
 interface InvoiceRow {
   id: string; tenant_id: string; invoice_number: string;
@@ -108,15 +111,29 @@ export async function createInvoice(
   createdBy?: string,
 ) {
   const invoiceNumber = await nextInvoiceNumber(tenantId);
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
+
   const subtotal = computeTotals(input.line_items);
-  const taxAmount = input.tax_amount || 0;
-  const total = subtotal + taxAmount;
+  let taxAmount: number;
+  let storedSubtotal: number;
+
+  if (priceIncludesVat) {
+    // Input subtotal includes VAT: back-calculate VAT portion.
+    taxAmount = parseFloat((subtotal * vatRate / (100 + vatRate)).toFixed(2));
+    storedSubtotal = parseFloat((subtotal - taxAmount).toFixed(2));
+  } else {
+    taxAmount = parseFloat((subtotal * vatRate / 100).toFixed(2));
+    storedSubtotal = subtotal;
+  }
+  const total = priceIncludesVat ? subtotal : parseFloat((storedSubtotal + taxAmount).toFixed(2));
 
   const invoice = await queryOne<InvoiceRow>(
     `INSERT INTO invoices (tenant_id, invoice_number, customer_name, customer_contact, invoice_date, due_date, subtotal, tax_amount, total, reference_trip_ids, notes, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [tenantId, invoiceNumber, input.customer_name, input.customer_contact || null,
-     input.invoice_date, input.due_date, subtotal, taxAmount, total,
+     input.invoice_date, input.due_date, storedSubtotal, taxAmount, total,
      input.reference_trip_ids ? `{${input.reference_trip_ids.join(',')}}` : null,
      input.notes || null, createdBy || null],
   );
@@ -223,7 +240,6 @@ export async function updateInvoice(tenantId: string, id: string, input: {
   if (input.invoice_date !== undefined) { fields.push(`invoice_date = $${idx}`); values.push(input.invoice_date); idx++; }
   if (input.due_date !== undefined) { fields.push(`due_date = $${idx}`); values.push(input.due_date); idx++; }
   if (input.notes !== undefined) { fields.push(`notes = $${idx}`); values.push(input.notes); idx++; }
-  if (input.tax_amount !== undefined) { fields.push(`tax_amount = $${idx}`); values.push(input.tax_amount); idx++; }
   if (input.reference_trip_ids !== undefined) {
     fields.push(`reference_trip_ids = $${idx}`);
     values.push(`{${input.reference_trip_ids.join(',')}}`);
@@ -241,9 +257,26 @@ export async function updateInvoice(tenantId: string, id: string, input: {
     }
     const lines = input.line_items;
     const subtotal = computeTotals(lines);
-    const taxAmount = input.tax_amount !== undefined ? input.tax_amount : parseFloat(existing.tax_amount);
-    const total = subtotal + taxAmount;
-    fields.push(`subtotal = $${idx}`); values.push(subtotal); idx++;
+
+    // Calculate VAT automatically from company settings
+    const settings = await getTripSettings(tenantId);
+    const vatRate = settings.vatRate ?? 15;
+    const priceIncludesVat = settings.priceIncludesVat ?? false;
+
+    let taxAmount: number;
+    let storedSubtotal: number;
+
+    if (priceIncludesVat) {
+      taxAmount = parseFloat((subtotal * vatRate / (100 + vatRate)).toFixed(2));
+      storedSubtotal = parseFloat((subtotal - taxAmount).toFixed(2));
+    } else {
+      taxAmount = parseFloat((subtotal * vatRate / 100).toFixed(2));
+      storedSubtotal = subtotal;
+    }
+    const total = priceIncludesVat ? subtotal : parseFloat((storedSubtotal + taxAmount).toFixed(2));
+
+    fields.push(`subtotal = $${idx}`); values.push(storedSubtotal); idx++;
+    fields.push(`tax_amount = $${idx}`); values.push(taxAmount); idx++;
     fields.push(`total = $${idx}`); values.push(total); idx++;
   }
 
@@ -397,6 +430,9 @@ export async function refundInvoice(tenantId: string, id: string) {
 
 export async function generateInvoicePdf(tenantId: string, id: string, companyName?: string): Promise<Buffer> {
   const invoice = await getInvoiceDetail(tenantId, id);
+  const settings = await getTripSettings(tenantId);
+  const sellerConfigured = Boolean(settings.sellerLegalName && settings.sellerVatNumber);
+  const qrDataUrl = sellerConfigured ? await generateQRCode(tenantId, id) : null;
 
   return new Promise((resolve, reject) => {
     try {
@@ -430,9 +466,16 @@ export async function generateInvoicePdf(tenantId: string, id: string, companyNa
       }
       topY += 20;
 
-      if (companyName) {
+      const sellerName = settings.sellerLegalName || companyName;
+      if (sellerName) {
         doc.fontSize(8).fillColor('#666').font('Helvetica');
-        doc.text(companyName, doc.page.width - 200, 50, { width: 150, align: 'right' });
+        doc.text(`Seller: ${sellerName}`, doc.page.width - 200, 50, { width: 150, align: 'right' });
+        if (settings.sellerVatNumber) {
+          doc.text(`VAT: ${settings.sellerVatNumber}`, doc.page.width - 200, 62, { width: 150, align: 'right' });
+        }
+        if (settings.sellerAddress) {
+          doc.text(settings.sellerAddress, doc.page.width - 200, 74, { width: 150, align: 'right' });
+        }
       }
 
       doc.fillColor('#000');
@@ -477,6 +520,10 @@ export async function generateInvoicePdf(tenantId: string, id: string, companyNa
         yPos += 30;
         doc.font('Helvetica').fontSize(9).fillColor('#666');
         doc.text(`Notes: ${invoice.notes}`, leftX, yPos);
+      }
+
+      if (qrDataUrl) {
+        doc.image(qrDataUrl, leftX, Math.min(yPos + 20, doc.page.height - 140), { width: 90, height: 90 });
       }
 
       // ZATCA-compatible footer
@@ -736,30 +783,124 @@ export async function generateQuotationPdf(
   });
 }
 
-  /**
-   * Generate ZATCA-compliant QR code for e-invoicing.
-   * Placeholder — QR code generation depends on ZATCA phase requirements
-   * which depend on client decisions.
-   */
+  /** Generate and persist a ZATCA TLV QR code for an invoice. */
   export async function generateQRCode(tenantId: string, invoiceId: string): Promise<string> {
-    throw new CodedError(
-      'QR_CODE_NOT_IMPLEMENTED',
-      501,
-      'QR code generation not yet implemented. ZATCA phase requirements pending client decision.',
+    const invoice = await queryOne<any>(
+      'SELECT id, invoice_number, invoice_date, total, tax_amount, customer_name FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+      [invoiceId, tenantId]
     );
+    if (!invoice) throw new NotFoundError('Invoice not found');
+
+    const settings = await getTripSettings(tenantId);
+    if (!settings.sellerLegalName || !settings.sellerVatNumber) {
+      throw new CodedError(
+        'ZATCA_SELLER_CONFIG_REQUIRED',
+        422,
+        'Seller legal name and VAT number must be configured in Trip Settings before generating a ZATCA QR code.',
+      );
+    }
+
+    const qrInput = {
+      sellerName: settings.sellerLegalName,
+      sellerVatNumber: settings.sellerVatNumber,
+      timestamp: new Date().toISOString(),
+      invoiceTotal: Number(invoice.total),
+      vatTotal: Number(invoice.tax_amount),
+    };
+    const [dataUrl, payload] = await Promise.all([
+      generateZatcaQrDataUrl(qrInput),
+      Promise.resolve(buildZatcaTlvBase64(qrInput)),
+    ]);
+
+    await query(
+      `UPDATE invoices SET qr_code = $1, zatca_status = 'qr_generated', updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+      [payload, invoiceId, tenantId]
+    );
+    return dataUrl;
   }
 
-  /**
-   * Generate ZATCA-compliant XML for e-invoicing.
-   * Placeholder — XML generation depends on ZATCA phase requirements
-   * which depend on client decisions.
-   */
+  /** Generate and persist UBL-style XML for the next Fatoora integration step. */
   export async function generateInvoiceXML(tenantId: string, invoiceId: string): Promise<string> {
-    throw new CodedError(
-      'XML_NOT_IMPLEMENTED',
-      501,
-      'XML generation not yet implemented. ZATCA phase requirements pending client decision.',
+    const invoice = await queryOne<any>(
+      'SELECT id, invoice_number, invoice_date, total, tax_amount, customer_name FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+      [invoiceId, tenantId]
     );
+    if (!invoice) throw new NotFoundError('Invoice not found');
+
+    const settings = await getTripSettings(tenantId);
+    if (!settings.sellerLegalName || !settings.sellerVatNumber) {
+      throw new CodedError(
+        'ZATCA_SELLER_CONFIG_REQUIRED',
+        422,
+        'Seller legal name and VAT number must be configured in Trip Settings before generating ZATCA XML.',
+      );
+    }
+
+    const xml = buildInvoiceXml({
+      invoiceNumber: invoice.invoice_number,
+      issueDate: invoice.invoice_date,
+      sellerName: settings.sellerLegalName,
+      sellerVatNumber: settings.sellerVatNumber,
+      sellerAddress: settings.sellerAddress,
+      customerName: invoice.customer_name,
+      timestamp: new Date().toISOString(),
+      invoiceTotal: Number(invoice.total),
+      vatTotal: Number(invoice.tax_amount),
+      currency: 'SAR',
+    });
+
+    await query(
+      `UPDATE invoices SET xml_payload = $1, zatca_status = 'xml_generated', updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+      [xml, invoiceId, tenantId]
+    );
+    return xml;
+  }
+
+  /** Submit the generated invoice XML to the configured Fatoora clearance endpoint. */
+  export async function submitInvoiceForClearance(tenantId: string, invoiceId: string): Promise<any> {
+    const settings = await getTripSettings(tenantId);
+    if (!settings.fatooraApiUrl || !settings.fatooraClientId || !settings.fatooraClientSecret) {
+      throw new CodedError(
+        'FATOORA_CONFIG_REQUIRED',
+        422,
+        'Fatoora API URL, client ID, and client secret must be configured in Trip Settings before clearance submission.',
+      );
+    }
+
+    const xml = await generateInvoiceXML(tenantId, invoiceId);
+    const invoiceBase64 = Buffer.from(xml, 'utf8').toString('base64');
+    const invoiceHash = createHash('sha256').update(xml, 'utf8').digest('base64');
+    const basicAuth = Buffer.from(`${settings.fatooraClientId}:${settings.fatooraClientSecret}`, 'utf8').toString('base64');
+    const endpoint = `${settings.fatooraApiUrl.replace(/\/$/, '')}/invoices/clearance`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ invoiceHash, invoice: invoiceBase64 }),
+    });
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      await query(
+        `UPDATE invoices SET zatca_status = 'clearance_failed', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+        [invoiceId, tenantId]
+      );
+      throw new CodedError(
+        'FATOORA_CLEARANCE_FAILED',
+        response.status,
+        (data as any).message || `Fatoora clearance failed with HTTP ${response.status}`,
+      );
+    }
+
+    await query(
+      `UPDATE invoices SET zatca_status = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+      [(data as any).status || 'submitted', invoiceId, tenantId]
+    );
+    return data;
   }
 
   /**

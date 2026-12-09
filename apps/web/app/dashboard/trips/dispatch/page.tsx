@@ -21,7 +21,7 @@ interface BusAvailability {
   model: string | null;
   vehicleType: string | null;
   capacitySeated: number;
-  status: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired";
+  status: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired" | "retired";
   conflictingLeg: string | null;
 }
 
@@ -48,7 +48,7 @@ export default function DailyDispatchPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [dateFrom, setDateFrom] = useState(today);
-  const [dateTo, setDateTo] = useState(twoDaysLater);
+  const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 50;
@@ -219,6 +219,9 @@ export default function DailyDispatchPage() {
         <div className={styles.headerActions}>
           <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(today); setPage(1); fetchLegs(); }}>
             <Calendar size={12} /> {t("trips.dispatch.today")}
+          </button>
+          <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(twoDaysLater); setPage(1); fetchLegs(); }}>
+            <Calendar size={12} /> {t("trips.dispatch.today")} +2
           </button>
           <button className={styles.refreshBtn} onClick={fetchLegs} disabled={loading}>
             <RefreshCw size={12} />

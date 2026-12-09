@@ -9,7 +9,6 @@ const TID = 'tenant-1';
 const { listDispatchLegs } = require('../services/tripLegService');
 
 const today = new Date().toISOString().slice(0, 10);
-const twoDaysLater = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
 
 const legRow = (over: Record<string, any> = {}) => ({
   id: 'leg-1',
@@ -95,14 +94,22 @@ describe('listDispatchLegs', () => {
     expect(result.data[0].assignments).toHaveLength(1);
   });
 
-  it('defaults to today → today+2 days when no date range given', async () => {
+  it('defaults to all upcoming legs with no upper date bound', async () => {
     await listDispatchLegs(TID, {});
     const sql = String(mockQ.mock.calls[mockQ.mock.calls.length - 1][0]);
     expect(sql).toContain(`tl.leg_date >= $`);
-    expect(sql).toContain(`tl.leg_date <= $`);
+    expect(sql).not.toContain(`tl.leg_date <= $`);
     const values = mockQ.mock.calls[mockQ.mock.calls.length - 1][1];
     expect(values).toContain(today);
-    expect(values).toContain(twoDaysLater);
+  });
+
+  it('does not add an end date when only startDate is provided', async () => {
+    await listDispatchLegs(TID, { startDate: '2026-12-01' });
+    const sql = String(mockQ.mock.calls[mockQ.mock.calls.length - 1][0]);
+    expect(sql).toContain('tl.leg_date >= $');
+    expect(sql).not.toContain('tl.leg_date <= $');
+    const values = mockQ.mock.calls[mockQ.mock.calls.length - 1][1];
+    expect(values).toContain('2026-12-01');
   });
 
   it('uses explicit startDate/endDate when provided', async () => {

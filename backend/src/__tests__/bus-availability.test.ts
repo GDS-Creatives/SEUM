@@ -80,6 +80,15 @@ describe('getBusAvailability', () => {
     expect(result[0].status).toBe('document_expired');
   });
 
+  it('marks a retired bus as retired instead of in_maintenance', async () => {
+    mockQ.mockResolvedValueOnce([
+      { id: 'bus-1', plate_number: 'MNO 1234', make: 'Toyota', model: 'Hiace', vehicle_type: 'Hiace', capacity_seated: 14, status: 'retired' },
+    ]);
+
+    const result = await getBusAvailability(TID, '2026-12-01', '10:00', '12:00');
+    expect(result[0].status).toBe('retired');
+  });
+
   it('excludes the leg being edited from conflict check', async () => {
     mockQ
       .mockResolvedValueOnce([{ id: 'bus-1', plate_number: 'ABC 123', make: 'Toyota', model: 'Coaster', vehicle_type: 'Bus', capacity_seated: 45 }])

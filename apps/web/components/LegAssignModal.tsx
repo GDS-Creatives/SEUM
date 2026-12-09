@@ -13,7 +13,7 @@ interface BusOption {
   vehicleType?: string | null;
   capacitySeated: number;
   isActive: boolean;
-  availability?: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired";
+  availability?: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired" | "retired";
   conflictingLeg?: string | null;
 }
 
@@ -70,6 +70,8 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const [slots, setSlots] = useState<SlotState[]>([{ busId: null, driverId: null }]);
   const [overrideReason, setOverrideReason] = useState("");
   const [loading, setLoading] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestionText, setSuggestionText] = useState("");
   const [error, setError] = useState("");
 
   const requiredSlots = Math.max(1, Number(leg.requiredVehicleCount || 1));
@@ -218,6 +220,8 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         return t("trips.dispatch.outOfService");
       case "document_expired":
         return t("trips.dispatch.documentExpired");
+      case "retired":
+        return t("trips.dispatch.retired");
       default:
         return null;
     }
@@ -306,6 +310,49 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     const driver = drivers.find((d) => d.id === s.driverId);
     return busBlocked(bus) || driverBlocked(driver);
   });
+
+  async function handleSuggestVehicles() {
+    setSuggestLoading(true);
+    setSuggestionText("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const params = new URLSearchParams({
+        pax: String(leg.passengerCount || 0),
+        legDate: leg.legDate,
+        excludeLegId: leg.id,
+      });
+      if (leg.vehicleType) params.set("vehicleType", leg.vehicleType);
+      if (leg.departureTime) params.set("departureTime", leg.departureTime);
+      if (leg.arrivalTime) params.set("arrivalTime", leg.arrivalTime);
+
+      const res = await fetch(`${API}/operations/trips/suggest-vehicles?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setSuggestionText(json.error?.message || t("trips.dispatch.noVehicleSuggestion"));
+        return;
+      }
+
+      const best = json.data?.best;
+      if (!best) {
+        setSuggestionText(json.data?.message || t("trips.dispatch.noVehicleSuggestion"));
+        return;
+      }
+
+      const next = slots.length > 0 ? [...slots] : [{ busId: null, driverId: null }];
+      const targetIndex = next.findIndex((s) => !s.busId);
+      if (targetIndex >= 0) {
+        next[targetIndex] = { ...next[targetIndex], busId: best.id };
+        setSlots(next);
+      }
+      setSuggestionText(`${best.plateNumber} · ${best.vehicleType} · ${best.seats} seats`);
+    } catch {
+      setSuggestionText(t("trips.dispatch.networkError"));
+    } finally {
+      setSuggestLoading(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -408,9 +455,18 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             <div className={styles.sectionHeader}>
               <span className={styles.sectionTitle}>{t("trips.dispatch.slots")}</span>
               <span className={styles.sectionMeta}>
+                <button
+                  type="button"
+                  onClick={handleSuggestVehicles}
+                  disabled={suggestLoading || loading}
+                  className={styles.addSlotBtn}
+                >
+                  {suggestLoading ? t("trips.dispatch.loading") : t("trips.dispatch.suggestVehicles")}
+                </button>
                 {interpolate(t("trips.dispatch.slotsRequired"), { n: requiredSlots })}
               </span>
             </div>
+            {suggestionText && <div className={styles.fieldHint}>{suggestionText}</div>}
 
             <div className={styles.slotList}>
               {slots.map((slot, i) => (

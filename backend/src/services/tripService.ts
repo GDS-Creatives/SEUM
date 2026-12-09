@@ -16,6 +16,18 @@ import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput,
 // Default usable seat capacities per vehicle type (minus 1 guide seat on Bus/Coaster for assignment)
 const DEFAULT_SEAT_CAPACITY: Record<string, number> = { Bus: 45, Coaster: 22, Hiace: 11, Staria: 8, GMC: 6, Sedan: 4 };
 
+/** Required vehicles from pax and the trip vehicle type's usable seats. */
+export function requiredVehiclesForPax(pax: number | null | undefined, vehicleType: string | null | undefined): number | null {
+  const count = Number(pax || 0);
+  if (!vehicleType || count <= 0) return null;
+  const wanted = vehicleType.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const entry = Object.entries(DEFAULT_SEAT_CAPACITY).find(
+    ([name]) => name.toLowerCase().replace(/[^a-z0-9]/g, '') === wanted
+  );
+  if (!entry) return null;
+  return Math.max(1, Math.ceil(count / entry[1]));
+}
+
 function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -213,9 +225,7 @@ export async function createTrip(tenantId: string, userId: string, input: Create
   const effNusukInfo = (input as any).nusukInfo || firstGroup?.nusukInfo || null;
 
   // Calculate vehicles_required from pax ÷ usable seats of vehicle type
-  const vehiclesRequired = input.vehicleType && effNoOfPax
-    ? Math.ceil(effNoOfPax / (DEFAULT_SEAT_CAPACITY[input.vehicleType] || 1))
-    : null;
+  const vehiclesRequired = requiredVehiclesForPax(effNoOfPax, input.vehicleType);
 
   await transaction(async (client) => {
     const res = await client.query(
@@ -243,21 +253,20 @@ export async function createTrip(tenantId: string, userId: string, input: Create
       for (let i = 0; i < input.legs.length; i++) {
         const leg = input.legs[i] as any;
         const legVehicleType = leg.vehicleType ?? (input.vehicleType || null);
-        const legVehiclesRequired = legVehicleType && leg.passengerCount
-          ? Math.ceil(leg.passengerCount / (DEFAULT_SEAT_CAPACITY[legVehicleType] || 1))
-          : null;
+        const legPax = leg.paxPlanned ?? leg.passengerCount ?? effNoOfPax;
+        const legVehiclesRequired = leg.requiredVehicleCount ?? requiredVehiclesForPax(legPax, legVehicleType);
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
             leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
-            status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig)
+            status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig, pax_planned)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                   $14, $15, $16, $17, $18, $19, $20)`,
+                   $14, $15, $16, $17, $18, $19, $20, $21)`,
           [uuid(), tenantId, tripId, i + 1, `${tripNumber}-S${i + 1}`, leg.origin, leg.destination,
            leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
            leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
            leg.status || 'scheduled', legVehiclesRequired,
            legVehicleType, leg.source || 'manual',
-           leg.srcId || null, leg.autoKey || null, leg.autoSig || null]
+           leg.srcId || null, leg.autoKey || null, leg.autoSig || null, legPax]
         );
       }
     }
@@ -361,12 +370,19 @@ async function autoDraftInvoiceForTrip(
  * Updates the existing draft invoice line items and totals.
  * If selling_price is empty/null, logs a warning and does NOT create/update.
  */
-async function refreshDraftInvoiceForTrip(
+export async function refreshDraftInvoiceForTrip(
   tenantId: string,
   tripId: string,
 ): Promise<void> {
-  const trip = await queryOne<{ id: string; selling_price: number | null; vehicle_count: number | null; no_of_pax: number | null }>(
-    'SELECT id, selling_price, vehicle_count, no_of_pax FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+  const trip = await queryOne<{
+    id: string; selling_price: number | null; vehicle_count: number | null; no_of_pax: number | null;
+    trip_number: string | null; trip_title: string | null; trip_type: string | null;
+    scheduled_date: string | null; scheduled_start_time: string | null;
+    vehicle_type: string | null; agent: string | null; group_leader: string | null;
+  }>(
+    `SELECT id, selling_price, vehicle_count, no_of_pax, trip_number, trip_title, trip_type,
+            scheduled_date, scheduled_start_time, vehicle_type, agent, group_leader
+       FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
     [tripId, tenantId]
   );
   if (!trip) return;
@@ -383,25 +399,52 @@ async function refreshDraftInvoiceForTrip(
   const taxAmount = subtotal * 0.15; // 15% VAT
   const total = subtotal + taxAmount;
 
-  // Find draft invoice for this trip
-  const inv = await queryOne<{ id: string }>(
-    `SELECT id FROM invoices WHERE tenant_id = $1 AND status = 'draft' AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
-      SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
-    )) LIMIT 1`,
+  // Find the latest draft invoice for this trip. Never overwrite a manual draft.
+  const inv = await queryOne<{ id: string; notes: string | null }>(
+    `SELECT id, notes FROM invoices
+      WHERE tenant_id = $1 AND status = 'draft'
+        AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
+          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
+        ))
+      ORDER BY created_at DESC LIMIT 1`,
     [tenantId, tripId]
   );
-  if (!inv) return;
 
-  await query(
-    `UPDATE invoices SET subtotal = $1, tax_amount = $2, total = $3, notes = $4, updated_at = NOW() WHERE id = $5`,
-    [subtotal, taxAmount, total, 'Auto-generated invoice updated with trip selling price.', inv.id]
-  );
+  if (inv && !(inv.notes || '').startsWith('Auto-generated')) return;
 
-  // Update line items
-  await query(
-    `UPDATE invoice_line_items SET unit_price = $1, total = $2 WHERE invoice_id = $3`,
-    [unitPrice, sellingPrice, inv.id]
-  );
+  if (inv) {
+    await query(
+      `UPDATE invoices SET subtotal = $1, tax_amount = $2, total = $3, notes = $4, updated_at = NOW() WHERE id = $5`,
+      [subtotal, taxAmount, total, 'Auto-generated invoice updated with trip selling price.', inv.id]
+    );
+    await query(
+      `UPDATE invoice_line_items SET unit_price = $1, total = $2 WHERE invoice_id = $3`,
+      [unitPrice, sellingPrice, inv.id]
+    );
+    return;
+  }
+
+  // Price was added after trip creation and no draft exists: create it now.
+  const { createInvoice } = await import('./invoiceService');
+  const today = new Date().toISOString().slice(0, 10);
+  const due = new Date(Date.now() + 15 * 864e5).toISOString().slice(0, 10);
+  const customer = trip.agent || trip.group_leader || trip.trip_title || 'Trip customer';
+  const description = [
+    trip.trip_title || trip.trip_type || 'Trip service',
+    trip.scheduled_date ? `${trip.scheduled_date}${trip.scheduled_start_time ? ' ' + trip.scheduled_start_time : ''}` : null,
+    `${trip.no_of_pax ?? 0} pax`,
+    `${quantity}x ${trip.vehicle_type || 'vehicle'}`,
+  ].filter(Boolean).join(' — ');
+
+  await createInvoice(tenantId, {
+    customer_name: customer,
+    invoice_date: today,
+    due_date: due,
+    tax_amount: taxAmount,
+    notes: 'Auto-generated invoice created when trip selling price was set.',
+    reference_trip_ids: [tripId],
+    line_items: [{ description, quantity, unit_price: unitPrice, trip_id: tripId }],
+  });
 }
 
 export async function listTrips(tenantId: string, queryParams: TripQuery) {
@@ -637,65 +680,108 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
     params.push(input.hotels ? JSON.stringify(input.hotels) : null);
   }
 
-  // Replace legs if provided. When the leg count is unchanged we update rows
-  // in place so leg IDs (and therefore vehicle/driver assignments) survive
-  // date or route edits.
+  // Merge incoming legs by identity/source instead of deleting the whole set.
+  // Existing IDs survive whenever the same leg is still present, so assignments,
+  // expenses, status and history remain attached. Only unassigned scheduled legs
+  // that were genuinely removed are deleted.
   if (input.legs !== undefined) {
-    const parent = await queryOne<{ trip_number: string | null }>(
-      'SELECT trip_number FROM trips WHERE id = $1 AND tenant_id = $2', [tripId, tenantId]
+    const parent = await queryOne<{ trip_number: string | null; no_of_pax: number | null; vehicle_type: string | null }>(
+      'SELECT trip_number, no_of_pax, vehicle_type FROM trips WHERE id = $1 AND tenant_id = $2', [tripId, tenantId]
     );
     const parentNo = parent?.trip_number || `TRIP-${tripId.slice(0, 8)}`;
     await transaction(async (client) => {
       const existingRes = await client.query(
-        'SELECT id, leg_no FROM trip_legs WHERE trip_id = $1 ORDER BY leg_no', [tripId]
+        `SELECT tl.id, tl.leg_no, tl.src_id, tl.auto_sig, tl.origin, tl.destination,
+                tl.leg_date, tl.route_type, tl.status,
+                (SELECT COUNT(*)::int FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id) AS assignment_count
+           FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no`,
+        [tripId]
       );
-      const existingLegs: any[] = existingRes.rows || [];
+      const existingLegs: any[] = Array.isArray(existingRes) ? existingRes : (existingRes.rows || []);
       const incoming = input.legs || [];
+      const used = new Set<string>();
 
-      if (existingLegs.length === incoming.length) {
-        for (let i = 0; i < incoming.length; i++) {
-          const leg = incoming[i] as any;
-          await client.query(
-            `UPDATE trip_legs
-                SET origin = $1, destination = $2, leg_date = $3,
-                    departure_time = $4, arrival_time = $5, overnight_flag = $6,
-                    route_type = $7, notes = $8,
-                    status = COALESCE($9, status),
-                    required_vehicle_count = COALESCE($10, required_vehicle_count),
-                    vehicle_type = COALESCE($11, vehicle_type),
-                    source = COALESCE($12, source), src_id = COALESCE($13, src_id),
-                    auto_key = COALESCE($14, auto_key), auto_sig = COALESCE($15, auto_sig),
-                    updated_at = NOW()
-              WHERE id = $16`,
-            [leg.origin, leg.destination, leg.legDate,
-             leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
-             leg.routeType || null, leg.notes || null,
-             leg.status || null, leg.requiredVehicleCount ?? null,
-             leg.vehicleType ?? null, leg.source || null, leg.srcId || null,
-             leg.autoKey || null, leg.autoSig || null, existingLegs[i].id],
+      const sameDate = (a: any, b: any) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
+      const findMatch = (leg: any) => {
+        const incomingId = leg.id || leg.legId;
+        let match = incomingId
+          ? existingLegs.find((e) => e.id === incomingId && !used.has(e.id))
+          : null;
+        if (!match && leg.srcId) {
+          match = existingLegs.find((e) => e.src_id && e.src_id === leg.srcId && !used.has(e.id));
+        }
+        if (!match && leg.autoSig) {
+          match = existingLegs.find((e) => e.auto_sig && e.auto_sig === leg.autoSig && !used.has(e.id));
+        }
+        if (!match) {
+          match = existingLegs.find((e) =>
+            !used.has(e.id)
+            && (e.route_type || null) === (leg.routeType || null)
+            && e.origin === leg.origin
+            && e.destination === leg.destination
+            && sameDate(e.leg_date, leg.legDate)
           );
         }
-      } else {
-        await client.query('DELETE FROM trip_legs WHERE trip_id = $1', [tripId]);
-        for (let i = 0; i < incoming.length; i++) {
-          const leg = incoming[i] as any;
+        return match;
+      };
+
+      for (let i = 0; i < incoming.length; i++) {
+        const leg = incoming[i] as any;
+        const legVehicleType = leg.vehicleType ?? parent?.vehicle_type ?? null;
+        const legPax = leg.paxPlanned ?? leg.passengerCount ?? parent?.no_of_pax ?? null;
+        const legVehiclesRequired = leg.requiredVehicleCount ?? requiredVehiclesForPax(legPax, legVehicleType);
+        const match = findMatch(leg);
+        if (match) {
+          used.add(match.id);
+          await client.query(
+            `UPDATE trip_legs
+                SET leg_no = $1, leg_code = $2, origin = $3, destination = $4, leg_date = $5,
+                    departure_time = $6, arrival_time = $7, overnight_flag = $8,
+                    route_type = $9, notes = $10,
+                    status = COALESCE($11, status),
+                    required_vehicle_count = COALESCE($12, required_vehicle_count),
+                    vehicle_type = COALESCE($13, vehicle_type),
+                    source = COALESCE($14, source), src_id = COALESCE($15, src_id),
+                    auto_key = COALESCE($16, auto_key), auto_sig = COALESCE($17, auto_sig),
+                    pax_planned = COALESCE($18, pax_planned),
+                    updated_at = NOW()
+              WHERE id = $19`,
+            [i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination, leg.legDate,
+             leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
+             leg.routeType || null, leg.notes || null,
+             leg.status || null, legVehiclesRequired,
+             legVehicleType, leg.source || null, leg.srcId || null,
+             leg.autoKey || null, leg.autoSig || null, legPax, match.id]
+          );
+        } else {
           await client.query(
             `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
               leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
-              status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig)
+              status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig, pax_planned)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                     $14, $15, $16, $17, $18, $19, $20)`,
+                     $14, $15, $16, $17, $18, $19, $20, $21)`,
             [uuid(), tenantId, tripId, i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination,
              leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
              leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
-             leg.status || 'scheduled', leg.requiredVehicleCount ?? null,
-             leg.vehicleType ?? null, leg.source || 'manual',
-             leg.srcId || null, leg.autoKey || null, leg.autoSig || null]
+             leg.status || 'scheduled', legVehiclesRequired,
+             legVehicleType, leg.source || 'manual',
+             leg.srcId || null, leg.autoKey || null, leg.autoSig || null, legPax]
           );
         }
       }
+
+      // Delete only genuinely removed, unassigned open legs. Never silently
+      // destroy dispatch work or execution history.
+      for (const oldLeg of existingLegs) {
+        if (used.has(oldLeg.id)) continue;
+        if (Number(oldLeg.assignment_count || 0) > 0 || !['scheduled', 'cancelled'].includes(oldLeg.status)) {
+          throw new ConflictError(
+            `Cannot remove leg ${oldLeg.leg_no} because it has assignments or execution history`
+          );
+        }
+        await client.query('DELETE FROM trip_legs WHERE id = $1', [oldLeg.id]);
+      }
     });
-    // Legs may have been recreated (assignments cascade), so rebuild the rollup.
     await syncTripRollup(tenantId, tripId);
   }
 
@@ -707,6 +793,15 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
   fields.push('updated_at = NOW()');
   params.push(tripId, tenantId);
   await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
+
+  if ((input as any).sellingPrice !== undefined) {
+    try {
+      await refreshDraftInvoiceForTrip(tenantId, tripId);
+    } catch (err) {
+      logger.warn({ err, tripId }, 'Failed to refresh draft invoice after trip update');
+    }
+  }
+
   return getTripById(tenantId, tripId);
 }
 
@@ -963,7 +1058,7 @@ export async function suggestVehicles(
   // on the same date within the time window.
   const availableBuses: any[] = [];
   for (const bus of buses) {
-    const cap = DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 1;
+    const cap = Number(bus.capacity_seated || DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 0);
     const conflicts = await query<any>(
       `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
          FROM trip_leg_assignments a

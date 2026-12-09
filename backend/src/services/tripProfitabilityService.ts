@@ -8,7 +8,7 @@ interface TripProfitRow {
   id: string; tenant_id: string; route_id: string; bus_id: string;
   route_name: string; plate_number: string; driver_name: string;
   trip_type: string; scheduled_date: string; status: string;
-  trip_number?: string | null; trip_title?: string | null;
+  trip_number?: string | null; trip_title?: string | null; agent_name?: string | null;
   estimated_revenue: string;
   fuel_cost: string; maintenance_cost: string; toll_cost: string;
   total_expenses?: string; posted_revenue?: string; posted_expenses?: string;
@@ -22,13 +22,14 @@ function money(value: unknown): number {
 
 function mapProfit(r: TripProfitRow) {
   const estimatedRevenue = money(r.estimated_revenue);
-  const postedRevenue = money(r.posted_revenue ?? r.estimated_revenue);
+  const invoiceCount = Number(r.invoice_count || 0);
+  const postedRevenue = invoiceCount > 0 ? money(r.posted_revenue) : estimatedRevenue;
   const postedExpenses = money(r.posted_expenses ?? r.total_expenses);
   const profit = postedRevenue - postedExpenses;
   const margin = postedRevenue > 0 ? (profit / postedRevenue) * 100 : 0;
   return {
     id: r.id, tenantId: r.tenant_id, routeId: r.route_id, busId: r.bus_id,
-    tripNumber: r.trip_number || null, tripTitle: r.trip_title || null,
+    tripNumber: r.trip_number || null, tripTitle: r.trip_title || null, agentName: r.agent_name || null,
     routeName: r.route_name, plateNumber: r.plate_number, driverName: r.driver_name,
     tripType: r.trip_type, scheduledDate: r.scheduled_date, status: r.status,
     estimatedRevenue,
@@ -87,18 +88,20 @@ export async function listTripProfitability(
             r.name AS route_name,
             b.plate_number,
             u.name AS driver_name,
+            c.name AS agent_name,
             COALESCE(fuel.total, 0)::text AS fuel_cost,
             COALESCE(maintenance.total, 0)::text AS maintenance_cost,
             COALESCE(tolls.total, 0)::text AS toll_cost,
             COALESCE(rev.revenue, 0)::text AS posted_revenue,
             COALESCE(rev.invoice_count, 0)::int AS invoice_count,
-            COALESCE(exp.total, 0)::text AS posted_expenses,
+            (COALESCE(exp.total, 0) + COALESCE(allowances.total, 0))::text AS posted_expenses,
             COALESCE(exp.expense_count, 0)::int AS expense_count,
             COALESCE(pass.count, 0)::int AS passenger_count
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
      LEFT JOIN buses b ON b.id = t.bus_id
      LEFT JOIN users u ON u.id = t.driver_id
+     LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
      LEFT JOIN LATERAL (
        SELECT COALESCE(SUM(amount), 0) AS total FROM expenses
        WHERE trip_id = t.id AND expense_category = 'fuel'
@@ -138,6 +141,13 @@ export async function listTripProfitability(
        WHERE e.tenant_id = t.tenant_id AND e.deleted_at IS NULL
          AND e.status IN ('approved', 'reimbursed') AND e.trip_id = t.id
      ) exp ON true
+     LEFT JOIN LATERAL (
+       SELECT COALESCE(SUM(da.amount), 0) AS total
+       FROM driver_allowances da
+       JOIN trip_legs allowance_leg ON allowance_leg.id = da.leg_id
+       WHERE da.tenant_id = t.tenant_id AND allowance_leg.trip_id = t.id
+         AND da.status IN ('pending', 'approved', 'paid')
+     ) allowances ON true
      LEFT JOIN LATERAL (
        SELECT COUNT(*) FROM trip_passengers WHERE trip_id = t.id
      ) pass ON true

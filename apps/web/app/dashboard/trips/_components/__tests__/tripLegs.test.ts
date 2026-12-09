@@ -80,6 +80,35 @@ describe("trip leg helpers", () => {
     expect(pickup).toMatchObject({ legDate: "2026-12-04", departureTime: "23:30" });
   });
 
+  it("uses the 240 min international buffer for JED to Mumbai", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV902", from: "Jeddah", to: "Mumbai", date: "2026-12-05", time: "18:37", flightType: "departure" }],
+      hotels
+    );
+    const pickup = legs.find((l) => l.routeType === "departure");
+    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "14:37", destination: "JED" });
+  });
+
+  it("uses the 120 min domestic buffer for MED to JED", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV903", from: "Madinah", to: "Jeddah", date: "2026-12-05", time: "18:37", flightType: "departure" }],
+      hotels
+    );
+    const pickup = legs.find((l) => l.routeType === "departure");
+    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "16:37", destination: "MED" });
+  });
+
+  it("subtracts configured hotel-to-airport drive time from departure pickup", () => {
+    const legs = computeLegs(
+      [{ flightNo: "SV904", from: "Jeddah", to: "Mumbai", date: "2026-12-05", time: "18:37", flightType: "departure" }],
+      hotels,
+      undefined,
+      { departureTravelMin: 30 }
+    );
+    const pickup = legs.find((l) => l.routeType === "departure");
+    expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "14:07" });
+  });
+
   it("replaces an edited auto leg when its flight date changes, instead of duplicating it", () => {
     const auto = computeLegs(flights, hotels);
     const edited = { ...auto[0], departureTime: "10:15", source: "manual" as const };

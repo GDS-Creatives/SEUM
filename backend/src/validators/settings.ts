@@ -31,6 +31,16 @@ export const tripSettingsPatchSchema = z
     breakWarningHours: z.number().min(0).max(24).optional(),
     licenseWarningDays: z.number().int().min(0).max(365).optional(),
     unassignedAlertHours: z.number().int().min(0).max(168).optional(),
+    vatRate: z.number().min(0).max(100).optional(),
+    priceIncludesVat: z.boolean().optional(),
+    sellerLegalName: z.string().max(255).nullable().optional(),
+    sellerVatNumber: z.string().max(50).nullable().optional(),
+    sellerAddress: z.string().max(1000).nullable().optional(),
+    sellerLogoUrl: z.string().max(500).nullable().optional(),
+    fatooraApiUrl: z.string().max(500).nullable().optional(),
+    fatooraClientId: z.string().max(255).nullable().optional(),
+    fatooraClientSecret: z.string().max(500).nullable().optional(),
+    fatooraEnvironment: z.enum(['sandbox', 'production']).optional(),
     timezone: z.string().min(1).max(100).optional(),
   })
   .strict();

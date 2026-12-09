@@ -57,6 +57,12 @@ export async function pay(req: Request, res: Response, next: NextFunction) {
   try {
     const input = recordPaymentSchema.parse(req.body);
     const result = await invoiceService.recordPayment(req.user!.tenantId, req.params.id, input);
+    await accountingPosting.postPaymentReceived(req.user!.tenantId, req.params.id, {
+      amount: input.amount,
+      method: input.method,
+      reference: input.reference,
+      date: input.date,
+    }, req.user!.id);
     sendSuccess(res, result, 'Payment recorded');
   } catch (err) { next(err); }
 }
@@ -83,6 +89,27 @@ export async function downloadPdf(req: Request, res: Response, next: NextFunctio
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="invoice-${req.params.id.slice(0, 8)}.pdf"`);
     res.send(pdf);
+  } catch (err) { next(err); }
+}
+
+export async function qrCode(req: Request, res: Response, next: NextFunction) {
+  try {
+    const dataUrl = await invoiceService.generateQRCode(req.user!.tenantId, req.params.id);
+    sendSuccess(res, { dataUrl }, 'ZATCA QR code generated');
+  } catch (err) { next(err); }
+}
+
+export async function invoiceXml(req: Request, res: Response, next: NextFunction) {
+  try {
+    const xml = await invoiceService.generateInvoiceXML(req.user!.tenantId, req.params.id);
+    res.type('application/xml').send(xml);
+  } catch (err) { next(err); }
+}
+
+export async function submitClearance(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await invoiceService.submitInvoiceForClearance(req.user!.tenantId, req.params.id);
+    sendSuccess(res, result, 'Invoice submitted for Fatoora clearance');
   } catch (err) { next(err); }
 }
 

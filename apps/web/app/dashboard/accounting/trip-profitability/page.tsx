@@ -91,6 +91,8 @@ function TripProfitabilityPageContent() {
           <table className={styles.table}>
             <thead>
               <tr>
+                <th>{t("trips.dispatch.colTripSerial")}</th>
+                <th>{t("trips.dispatch.colAgent")}</th>
                 <th>{t("finance.tripProf.colDate")}</th>
                 <th>{t("finance.tripProf.colRoute")}</th>
                 <th>{t("finance.tripProf.colBus")}</th>
@@ -106,6 +108,8 @@ function TripProfitabilityPageContent() {
             <tbody>
               {trips.map(t => (
                 <tr key={t.id}>
+                  <td>{t.tripNumber || "—"}</td>
+                  <td>{t.agentName || "—"}</td>
                   <td>{formatDate(t.scheduledDate, lang)}</td>
                   <td>{t.routeName || "—"}</td>
                   <td>{t.plateNumber || "—"}</td>

@@ -292,12 +292,10 @@ export async function listDispatchLegs(tenantId: string, params: TripLegQuery) {
     conditions.push(`tl.status <> 'cancelled'`);
   }
   if (params.tripId) { conditions.push(`tl.trip_id = $${idx++}`); values.push(params.tripId); }
-  // Default range: today → today + 2 days when no date range is given.
+  // Default to every upcoming leg when no date range is given.
   if (!params.date && !params.startDate && !params.endDate) {
     const today = new Date().toISOString().slice(0, 10);
-    const end = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
     conditions.push(`tl.leg_date >= $${idx++}`); values.push(today);
-    conditions.push(`tl.leg_date <= $${idx++}`); values.push(end);
   } else {
     if (params.date) {
       conditions.push(`tl.leg_date = $${idx++}`);
@@ -2190,10 +2188,12 @@ export async function getBusAvailability(
   }
 
   return buses.map((b: any) => {
-    let status: 'available' | 'busy' | 'in_maintenance' | 'out_of_service' | 'document_expired' = 'available';
+    let status: 'available' | 'busy' | 'in_maintenance' | 'out_of_service' | 'document_expired' | 'retired' = 'available';
 
     // Bus's own status takes precedence
-    if (b.status === 'maintenance' || b.status === 'retired') {
+    if (b.status === 'retired') {
+      status = 'retired';
+    } else if (b.status === 'maintenance') {
       status = 'in_maintenance';
     } else if (b.status === 'out_of_service' || b.status === 'sold') {
       status = 'out_of_service';

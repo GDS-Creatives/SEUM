@@ -59,10 +59,33 @@ export async function reverse(req: Request, res: Response, next: NextFunction) {
   } catch (err) { next(err); }
 }
 
+const MAX_RECEIPT_SIZE = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_RECEIPT_TYPES = [
+  'image/jpeg', 'image/jpg', 'image/png', 'image/gif',
+  'application/pdf',
+];
+
 export async function uploadReceipt(req: Request, res: Response, next: NextFunction) {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: { message: 'No file uploaded' } });
-    const fileUrl = `/uploads/${req.file.filename}`;
+
+    const file = req.file as Express.Multer.File;
+
+    if (file.size > MAX_RECEIPT_SIZE) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'File too large. Maximum receipt size is 5 MB.' },
+      });
+    }
+
+    if (!ALLOWED_RECEIPT_TYPES.includes(file.mimetype)) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'Invalid file type. Only JPEG, PNG, GIF, and PDF receipts are accepted.' },
+      });
+    }
+
+    const fileUrl = `/uploads/${file.filename}`;
     const result = await expenseService.attachReceipt(req.user!.tenantId, req.params.id, fileUrl);
     sendSuccess(res, result, 'Receipt uploaded');
   } catch (err) { next(err); }

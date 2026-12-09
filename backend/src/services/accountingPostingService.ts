@@ -124,6 +124,136 @@ export async function postInvoiceIssued(tenantId: string, invoiceId: string, use
   }
 }
 
+export async function postPaymentById(tenantId: string, paymentId: string, userId?: string) {
+  try {
+    const alreadyPosted = await findPostedEntry(tenantId, 'invoice_payment', paymentId);
+    if (alreadyPosted) return alreadyPosted.id;
+
+    const payment = await queryOne<any>(
+      `SELECT p.id, p.invoice_id, p.amount, p.received_at, p.reference, i.invoice_number
+         FROM payments p JOIN invoices i ON i.id = p.invoice_id
+        WHERE p.id = $1 AND p.tenant_id = $2 AND i.deleted_at IS NULL`,
+      [paymentId, tenantId],
+    );
+    if (!payment) return null;
+
+    const amount = Number(payment.amount || 0);
+    if (amount <= 0) return null;
+
+    const cashId = await getAccountId(tenantId, '1100', 'Cash & Bank', 'asset');
+    const arId = await getAccountId(tenantId, '1200', 'Accounts Receivable', 'asset');
+    if (!cashId || !arId) return null;
+
+    return await postEntry(tenantId, {
+      date: payment.received_at
+        ? new Date(payment.received_at).toISOString().slice(0, 10)
+        : new Date().toISOString().slice(0, 10),
+      description: `Payment received — ${payment.invoice_number}${payment.reference ? ` (${payment.reference})` : ''}`,
+      referenceType: 'invoice_payment',
+      referenceId: paymentId,
+      lines: [
+        { accountId: cashId, debitAmount: amount, creditAmount: 0, description: `Payment received — ${payment.invoice_number}` },
+        { accountId: arId, debitAmount: 0, creditAmount: amount, description: `Receivable settled — ${payment.invoice_number}` },
+      ],
+    }, userId);
+  } catch (err) {
+    logger.warn({ err, paymentId, tenantId }, 'Failed to post payment by ID');
+    return null;
+  }
+}
+
+export async function postPaymentReceived(
+  tenantId: string,
+  invoiceId: string,
+  input: { amount: number; method?: string; reference?: string; date?: string; notes?: string },
+  userId?: string,
+) {
+  try {
+    const amount = Number(input.amount || 0);
+    if (amount <= 0) return null;
+
+    const invoice = await queryOne<{ id: string; invoice_number: string }>(
+      'SELECT id, invoice_number FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+      [invoiceId, tenantId],
+    );
+    if (!invoice) return null;
+
+    // Record the payment itself. A matching reference is reused so retries do not
+    // create duplicate payment rows or journals.
+    let payment = input.reference
+      ? await queryOne<{ id: string }>(
+          `SELECT id FROM payments
+            WHERE tenant_id = $1 AND invoice_id = $2 AND reference = $3 AND amount = $4
+            LIMIT 1`,
+          [tenantId, invoiceId, input.reference, amount],
+        )
+      : null;
+    if (!payment) {
+      payment = await queryOne<{ id: string }>(
+        `INSERT INTO payments (tenant_id, invoice_id, amount, method, reference, received_at, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, NOW()), $7, $8)
+         RETURNING id`,
+        [tenantId, invoiceId, amount, input.method || 'other', input.reference || null,
+         input.date || null, input.notes || null, userId || null],
+      );
+    }
+    if (!payment) return null;
+
+    return postPaymentById(tenantId, payment.id, userId);
+  } catch (err) {
+    logger.warn({ err, invoiceId, tenantId }, 'Failed to post invoice payment journal entry');
+    return null;
+  }
+}
+
+export async function backfillInvoiceAndPaymentJournals(tenantId: string, userId?: string) {
+  const invoices = await query<any>(
+    `SELECT id, invoice_number, paid_amount, payment_method, payment_reference, paid_at
+       FROM invoices
+      WHERE tenant_id = $1 AND deleted_at IS NULL
+        AND status IN ('issued', 'paid', 'overdue')
+      ORDER BY invoice_date, created_at`,
+    [tenantId],
+  );
+
+  let invoiceEntries = 0;
+  let paymentEntries = 0;
+  let skipped = 0;
+
+  for (const invoice of invoices) {
+    const issuedEntry = await postInvoiceIssued(tenantId, invoice.id, userId);
+    if (issuedEntry) invoiceEntries++;
+
+    const paidAmount = Number(invoice.paid_amount || 0);
+    if (paidAmount <= 0) {
+      skipped++;
+      continue;
+    }
+
+    const payments = await query<{ id: string }>(
+      'SELECT id FROM payments WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY received_at',
+      [tenantId, invoice.id],
+    );
+
+    if (payments.length === 0) {
+      const paymentEntry = await postPaymentReceived(tenantId, invoice.id, {
+        amount: paidAmount,
+        method: invoice.payment_method || 'other',
+        reference: invoice.payment_reference || undefined,
+        date: invoice.paid_at ? new Date(invoice.paid_at).toISOString().slice(0, 10) : undefined,
+      }, userId);
+      if (paymentEntry) paymentEntries++;
+    } else {
+      for (const payment of payments) {
+        const paymentEntry = await postPaymentById(tenantId, payment.id, userId);
+        if (paymentEntry) paymentEntries++;
+      }
+    }
+  }
+
+  return { invoiceEntries, paymentEntries, skipped };
+}
+
 export async function postExpenseApproved(tenantId: string, expenseId: string, userId?: string) {
   try {
     if (await findPostedEntry(tenantId, 'expense', expenseId)) return null;

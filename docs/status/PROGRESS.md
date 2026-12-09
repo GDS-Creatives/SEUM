@@ -1,79 +1,240 @@
-2026-09-01 16:38 - worker - L123 - Prevent trip assignment to non-ready buses — did createTrip/updateTrip readiness guard + checkBusReadiness logging + validator fix / next none
-2026-09-01 17:17 - worker - L218 - Auto-generation cron job (weekly trips for next 2 weeks) — did config recurringTripsCron + recurringTripService autoGenerateUpcomingTrips/autoGenerateUpcomingTripsForTenant + jobs/recurringTripsCron (setInterval daily, window 14d, isRunning guard) + controller autoGenerate + route POST /recurring-trips/auto-generate + index scheduleRecurringTripsCron / next none
-2026-09-01 18:25 - worker - Phase 1.6 L158/L164 Maintenance cost per bus — did backend fleet analytics now queries maintenance_costs JOIN buses (SUM total_cost GROUP BY bus_id) exposing maintenanceCostPerBus + grandTotal + PDF section + frontend bar+table chart replacing placeholder (bar Fill + table with parts/labor split, fleet total badge) + CSS maint* + responsive Lower row + verified build/tests / next none
-2026-09-01 18:40 - worker - Phase 7.4b L749-L754 Agent Linkage to Accounts — did reuse customers is_company=true as agents, trips.agent_id FK + display cache, GET /api/v1/agents, tripService agentId validation+JOIN, searchable dropdown + Agent card linking to customers/[id] / next none
-2026-09-01 19:05 - worker - Phase 7.6 L758-L772 Booking Approval & Status Workflow — did migrate booking_status_history + invoice/approval cols, service submit/approve/reject + history + OCCUPIED_STATUSES + editable statuses, routes POST :id/submit/:id/approve/:id/reject + GET :id/history, validator invoice_reference/quotation, controller handlers, web service history/submit/approve/reject, bookings page queue tabs Pending Approval/Planning Queue + full status filter, detail supervisor review panel (edit price/invoice + Approve/Reject modals) + status timeline + planning hint + trip detail extensions / next Excel import 7.7
-2026-09-01 23:41 - worker - Phase 7.6 L758-L772 verification - did verify all L758-L772 implemented: booking_status_history + statuses pipeline + submit/approve/reject + supervisor price edit + planning queue + roles + frontend queues/timeline; builds PASS backend tsc + next + 40/399 tests / next Phase 7.7
-2026-09-02 14:05 - worker - TASK-7.7-7.8 L775-L787 Excel Bulk Import + Booking Channels - verified migrate channel+request cols+indexes, bookingService channel handling+list filter+dashboard breakdown, bookingImportService xlsx template/validation/transaction fail-safe pending_approval excel, routes multer import, frontend import page template download/error table/success + channel badges/filters/dashboard breakdown / next none
-2026-09-02 14:20 - worker - Phase 8 L811-L829 communications - did migrate whatsapp_templates+communication_logs/sent_messages+customer_communication_preferences+communication_settings, service sendMessage/substituteVariables/priority queue + whatsapp CRUD + sms/email stubs via nodemailer, controllers/routes /communications/* (whatsapp/templates, whatsapp/send, send, logs, settings, customers/:id/preferences), frontend 5-tab hub templates/send/logs/settings/preferences with variable editor preview + provider toggles, layout nav MessageSquare; verified backend tsc + next 12.4kB + jest 40/399 + vitest 96/97 / next none
-2026-09-16 18:13 - worker - Phase 9.1+9.2 - Socket.IO core + trip/bus/notification emits wired, build+433 tests pass / next: GPS/AI emit via bus + frontend socket provider
-2026-09-16 18:13 - worker - PHASE-9.3/9.4/9.5/9.7-BACKEND - GPS backend (ingest/geofence/deviation/speed + tests, build+433 tests green) done / next: frontend map + geofence UI
-2026-09-16 18:30 - worker - PHASE-9.6/9.7-FRONTEND - SocketProvider ctx+useSocketEvent mounted in dashboard layout (notification:new refreshes bell), LiveMap Leaflet/OSM wrapper, live-trips map+filters+playback, geofencing CRUD+click-polygon, speed monitor report+thresholds (/dashboard/speed + /dashboard/fleet/speed), monitoring live feed; next build PASS, vitest 102/103 (1 pre-existing Assignments calendar failure) / next none
-2026-09-26 14:15 - worker - I18N-BATCH-A trips list - did dict.batchA.ts (29 trips.list keys EN byte-identical + AR MSA Saudi) + index.ts registration + trimmed unused imports in trips/page.tsx (already used t()/formatDate) / next none
-2026-09-26 15:37 - worker - I18N-ROUTES dict.routes.ts - did NEW dict.routes.ts (routesEn+routesAr 106 keys: 32 list + 30 new + 21 detail + 23 edit, EN byte-identical from git diff HEAD, AR MSA Saudi glossary) / next orchestrator merge into dictionaries.ts/index.ts
-2026-09-26 16:02 - worker - I18N-RECURRING dict.recurring.ts - did NEW dict.recurring.ts (recurringEn+recurringAr 147 keys each: 36 list + 55 new + 56 detail, EN byte-identical from git diff HEAD incl. [id] detail page, AR MSA Saudi glossary) + vitest 6/6 pass + tsc zero new errors, index.ts registration reverted / next orchestrator merge into dictionaries.ts/index.ts
-2026-09-26 16:23 - worker - I18N-TRIPS dict.trips.ts - did NEW dict.trips.ts (tripsEn+tripsAr 230 keys each: 70 new + 47 reports + 27 calendar + 86 detail, EN byte-identical from git diff HEAD incl. asterisks/arrows/em-dashes, AR MSA Saudi glossary, Makkah kept Latin) + vitest TripsPage 6/6 pass + tsc zero new errors (2 pre-existing ignored), index.ts temp registration reverted, dictionaries.ts/index.ts untouched / next orchestrator merge into dictionaries.ts/index.ts
-2026-09-26 16:47 - worker - I18N-OPS dict.ops.ts - did NEW dict.ops.ts (opsEn+opsAr 267 keys each: 54 dash + 10 sched + 7 misc + 21 delays + 43 mon + 35 live + 55 geo + 42 speed, EN byte-identical from git diff HEAD, AR MSA Saudi glossary) + key-coverage script all-pass + tsc zero new errors (2 pre-existing ignored), index.ts temp registration reverted, dictionaries.ts/index.ts untouched / next orchestrator merge into dictionaries.ts/index.ts
-2026-09-26 17:21 - companies-i18n worker - dict.companies.ts: 210 en + 210 ar keys (arch/list/new/detail/edit/plans/subs/tiers); tsc zero new errors (2 pre-existing test errors only); index.ts temp-registered then reverted, dictionaries.ts untouched. Status: done.
-2026-09-26 18:05 - worker - I18N-FINANCE dict.finance.ts - did NEW dict.finance.ts (financeEn+financeAr 463 keys each: bankAccounts/bankNew/bankDetail/recon/payBatches/payNew/payDetail/tripProf/tripAnalytics/finance/expenses/invoices/journal/reports/accounts, EN byte-identical from git diff HEAD, AR MSA Saudi glossary) + converted 5 pages to useLanguage (expenses/invoices/journal-entries/reports/accounts) + tsc zero new errors (2 pre-existing ignored), index.ts temp registration reverted, dictionaries.ts/index.ts untouched / next orchestrator merge into dictionaries.ts/index.ts
-2026-09-26 20:22 - worker - drivers/maintenance-i18n - fixed maintenance/page.tsx t-shadowing crash (tr alias), verified 529 keys + RTL + tsc clean; DriversPage.test red only pending orchestrator index.ts merge / next: orchestrator merges dict.drivers.ts
-2026-09-26 20:56 - worker - HR-i18n - did NEW dict.hr.ts (hrEn+hrAr 378 keys each: home/attendance/employees/empNew/profile/contracts/docs/empEdit/leaves/payroll/dept/common, EN byte-identical, AR MSA Saudi glossary) + converted 8 HR pages to useLanguage (leaves uses tr alias for t loop-var precedent) + RTL overrides in 5 CSS (attendance/employees/[id]/leaves/payroll + employees list searchIcon) + tsc zero new errors (2 pre-existing ignored), dictionaries.ts/index.ts untouched / next orchestrator merge
-2026-09-26 21:30 - worker - BOOKINGS-i18n - did NEW dict.bookings.ts (4 gap keys en+ar: list.payRefunded, new.amountPh, detail.pricePh, detail.invoicePh; bulk bookings./customers. keys already in dict.batchD.ts reused, zero dupes) + converted 8 pages to useLanguage (bookings list/new[w/tr alias]/detail + bookings dashboard[w/tr]/waitlist[w/tr] + customers list/profile/edit; dates formatDate/formatDateTime, money formatCurrency, counts formatNumber) + RTL :global([dir=rtl]) overrides in 7 CSS (table th x6, pageInfo margin, resultsList buttons, notes border) + tsc zero new errors (2 pre-existing ignored), vitest BookingsPage+NewBookingPage 6/6 green with temp index.ts registration then REVERTED, dictionaries.ts/index.ts untouched / next orchestrator merges dict.bookings.ts into dictionaries.ts/index.ts
-2026-09-26 22:32 - worker - ADMIN-I18N - converted 12 pages (notifications, prefs, comms, audit, users, company, reports, settings, platform dash, login/forgot/reset) + dict.admin.ts (3 gap keys en+ar) + 6 RTL CSS / next: orchestrator merges dict.admin.ts
-2026-09-26 22:44 - worker - MISC-I18N - converted bookings/import + 9 stubs to Arabic, new dict.misc.ts (92 keys en+ar) / tsc zero new errors
-2026-09-26: tested SEUM Arabic RTL visual QA (dashboard + trips) - VERDICT PASS - 2 passed / 0 failed
-2026-09-28 18:07 - worker - recurring-trips/new parity - did vehicleCount + Groups w/ per-group Nusuk + nationality select + 11 dict keys en+ar / next none
-2026-10-09 15:30 - worker - TRIPS-IMPORT - did backend tripImportService + controller/routes (/operations/trips/import/template+import) + trips/import page + 77 trips.import keys en+ar, build+jest 39/39 green / next none
+# SEUM Phase 2 — Detailed Progress Log
 
-2026-10-09 - worker - TRIPS-MANAGER - did manager page + css + 31 en/ar dict keys, tsc zero new errors / next sidebar nav key (dictionaries.ts owner) + trip_number server search
+**Structured UTF-8 log started:** 7 December 2026
+**Purpose:** Record implementation steps and the actual tests/use cases run after each phase.
+**Legacy log backup:** `C:\Users\jaisi\AppData\Local\Temp\opencode\SEUM-PROGRESS-legacy-backup.md`
 
-2026-10-17 - worker - CLIENT-BATCH-4 (trip form) - did agent moved top + trip-level nationality linked to agent (injected option for raw values) + groups reduced to GroupNo/Pax + legs arrival/end time removed + cityLabel City-Airport-IATA across ~179 cities + cities.test.ts (5 tests) - build:all PASS, web 131/131, E2E-form live-verified / next deploy + client review
-2026-10-20 - worker - CLIENT-BATCH-5 (trip form + customers bug) - did Program Information moved right after agent/nationality + Trip Type display removed + Total passengers derived from groups (live 10+15=25, stored as noOfPax) + legs origin/destination dropdowns like flights via SearchableSelect with allowCustom 'Other - use typed city' (live 'Umluj Test' persisted; flights too) + Selling Price (SAR) field at end of form + backend trips.selling_price (migrate-phase2.11 applied) + trip detail shows Selling Price SAR + fixed stale-token guard class (27 if(!token) bails removed from 14 dashboard pages; /dashboard/customers now lists customers) - tsc web only 2 pre-existing, web vitest 131/131, backend 515/515, build:all PASS, live create+delete E2E on dev server / next deploy must run backend migrate:phase2.11 + client review
-2026-10-20 - worker - CLIENT-BATCH-5b (form buttons) - did Save Draft (localStorage draft v1: save/restore banner/discard, cleared on successful create) + PDF (print-ready Trip Sheet popup built from live form incl. groups/flights/hotels/legs/total pax/selling price, RTL-aware, window.print) beside Generate Trip Estimate + 9 dict keys en/ar - tsc only 2 pre-existing, web vitest 131/131, build:all PASS, live: draft save+reload restore+discard, PDF popup content verified / next deploy
+---
 
-2026-10-24 - worker - CITY-DROPDOWN-CUSTOM - did add explicit static 'Other' option to SearchableSelect dropdown (commit typed value via click or Enter; hotels kept free-text on hold); applies to flights From/To and trip legs origin/destination via allowCustom; added 2 vitest tests - tsc only 2 pre-existing errors, web vitest 133/133
+## Phase A — Security and data integrity ✅
 
-2026-10-24 - worker - TRIPSHEET-LEGS - did legs auto-populated from flights & hotels (arrival pickup to first hotel city; departure last hotel city?airport 3h before flight; hotel ziyarah next morning 07:00 + checkout transfer to next hotel city), hotel names shown on legs (detail timeline + manifest), hotel city field now SearchableSelect over full cities list (+Other), legsAutoHint/ziyarah dict keys en/ar - tsc only 2 pre-existing errors, web vitest 133/133
+### A1. Protect uploaded files
+**Implemented**
+- Removed public static `/uploads` access.
+- Added authenticated, tenant-checked download endpoint.
+- Added safe-filename checks and 401/403/404 behaviour.
 
-2026-10-24 - worker - TRIPSHEET-SYMMETRY - did hotel city dropdown: Saudi cities only, city name only (no airports) via new SAUDI_CITIES export in lib/cities.ts; flight information row made symmetrical with fixed-width field types (type/flightNo/airline/city/date/time) so inputs align across rows; hotel row widths matched; dict keys unchanged - tsc only 2 pre-existing errors, web vitest 133/133
+**Verification**
+- `uploads-security.test.ts`: **7/7 passed**.
+- Covered anonymous blocked, cross-tenant blocked, same-tenant allowed, unknown file, missing physical file, and traversal attempts.
 
-2026-11-19 - worker - TRIP-EDIT + MANUAL-LEGS - did shared TripForm extracted from /trips/new (app/dashboard/trips/_components/TripForm.tsx + .module.css) used by create + new /trips/[id]/edit page (loads GET /operations/trips/:id, PATCHes update, sends cleared fields, edit disabled for completed/cancelled); Edit Trip button on trip detail header + edit icon in Trips Manager rows; manual legs preserved on flight/hotel changes via tripLegs.ts (emptyLeg/computeLegs/mergeAutoLegs/sortLegs + autoKey dedupe, edited auto legs become manual without duplicates); leg rows now edit origin/destination via SearchableSelect + Manual badge; dict.trips 8 edit/manual keys en/ar; +5 tripLegs vitest tests - web tsc only 2 pre-existing errors, vitest 138/138, build PASS, live-verified edit page prefill + manual leg surviving flight auto-generation
+### A2. Preserve leg IDs, assignments, and history
+**Implemented**
+- Replaced delete-and-recreate updates with source-aware matching by ID, `srcId`, `autoSig`, and route/date content.
+- Only genuinely new legs receive new IDs.
+- Assigned or started legs cannot be silently deleted.
 
-2026-11-19 - verification - TRIP-EDIT follow-up - did added backend/src/__tests__/trip-validators.test.ts (5 cases: nullable vehicleCount/sellingPrice clearing, range rejects, partial update, round-trip >=2 legs, create required fields); re-ran all gates after nullable schema change - backend build PASS, backend jest 45 suites / 520 tests PASS, web tsc only 2 pre-existing errors, web vitest 138/138, next build PASS
+**Verification**
+- `trips.test.ts`: **43/43 passed**.
+- Covered unchanged IDs, new-leg insertion, and refusal to delete history-bearing legs.
 
-2026-11-19 - worker - TRIP-EDIT audit fixes - found 3 real gaps while testing the PATCH path: (1) pg parsed DATE columns to JS Date at local midnight, so in IST/any +UTC zone API dates serialized to the previous day and the edit form saved every trip leg one day early (fixed globally in backend/src/db.ts with types.setTypeParser(1082, v=>v); added db-date-parser.test.ts); (2) PATCH allowed editing completed/cancelled trips via direct API - updateTrip now returns 409 ConflictError (test added); (3) auto departure leg 3h-before-flight did not roll the date back across midnight - new shiftDateTime helper in tripLegs.ts + 2 tests; also added client locked banner + disabled save on /trips/[id]/edit and dict key trips.edit.locked en/ar. Live API verification on temporary backend: idempotent PATCH now round-trips identical (was shifting legs -1 day), changed value persists + restores, completed/cancelled return 409. Restored seeded trip ff0b4366 to true dates 2026-11-18/19/22/23 matching its flights+hotels. Gates: backend build PASS, jest 46 suites / 522 tests PASS, web tsc only 2 pre-existing errors, vitest 140/140, next build PASS.
+### A3. Derive trip status from legs
+**Implemented**
+- `recalcTripOpsStatus` now updates both `ops_status` and displayed `status`.
+- No started legs → Scheduled/Confirmed; started legs → In progress; all done → Completed.
+- Manual cancellation remains preserved.
 
-2026-11-19 - worker - TRIP-LEG SOURCE TRACKING - fixed the last known edit edge case: edited auto legs duplicating when their flight/hotel row changed. Each flight/hotel row now gets a stable _key (newRowKey); computeLegs stamps legs with srcId + autoSig (generated origin|destination|date); mergeAutoLegs keeps a manual override when the source content is unchanged (time/flightNo/airline edits), replaces it with the fresh leg when route/date/hotel-stay changes, and drops it when the source row is deleted. Hotel label refreshed on kept legs; draft restore backfills _key; hotel submit payload maps explicit fields so _key never reaches the API. +7 tripLegs tests (146 web total). Live browser check on /trips/new: edit leg 10:15 -> change flight date => single fresh 09:00 leg (no duplicate); change flight number => manual 11:30 edit kept; delete flight row => derived leg removed. Gates: web tsc only 2 pre-existing errors, vitest 146/146, next build PASS; backend build + trips tests PASS.
+**Verification**
+- `trip-leg-workflow.test.ts`: **54/54 passed**.
+- Live TR-2026-0033 now has `status=scheduled`, `ops_status=confirmed`, 5/5 legs scheduled, 0 started, and no stale timeline entries.
 
-2026-11-21 - worker - PHASE-10 LEG-LEVEL DISPATCH + ASSIGNMENTS + ACCOUNTING + PROGRESS - did backend migrate-phase10.ts (trip_legs status/required_vehicle_count/vehicle_type/source/src_id/auto_key/auto_sig/started_at/completed_at; trip_leg_assignments table; buses.vehicle_type; expenses reversed status; dispatch indexes), package.json migrate:phase10 script, validators/operations.ts (leg fields, tripLegQuery, updateTripLeg, legAssignment, driverAvailability query, TRIP_LEG_STATUSES/ROUTE_TYPES), validators/expenses.ts (+reversed, +trip_id filter), validators/invoices.ts (+trip_id filter), services/tripLegService.ts (listDispatchLegs, getLegById, updateLeg, updateLegStatus, list/add/update/remove leg assignments, driver availability with leave+license+conflicting leg, capacity+vehicle-type warnings, trip progress), services/tripProfitabilityService.ts (posted revenue ex-VAT from issued/paid/overdue invoice line totals, posted expenses approved/reimbursed excluding reversed/drafts, getTripFinancials), services/accountingPostingService.ts (post invoice issued, post expense approved/reimbursed, reverse journals), controllers + routes for trip-legs dispatch/assignments/driver-availability, invoice issue/cancel/refund posting + expense approve/reimburse/reverse posting + trip-profitability :tripId/financials, tripService (leg fields persisted on create/update, progress fields on list/detail, leg-based calendar accepting startDate/endDate). Frontend: tripLegs.ts computeLegs uses actual hotel names (arrival→first hotel, transfer→next hotel, ziyarah→same hotel, departure→last hotel→airport), TripForm edit-mode auto-merge + source metadata on submit, calendar page sends startDate/endDate and renders legs per date, NEW dispatch page (date range, status, trip/leg serial search, per-leg bus/driver, capacity/type warnings, leg status updates), NEW nav entry Daily Dispatch, trip detail page progress indicators (completion/assignment %) + finance panel (posted revenue ex-VAT, posted expenses, profit, margin, invoices + expenses tables with posted/draft badges), dict.trips dispatch+finance keys en/ar. Gates: backend tsc PASS, jest 46 suites / 522 tests PASS, web tsc PASS, vitest 20 suites / 146 tests PASS, next build PASS / next none
+### Phase A full verification
+- Backend TypeScript: **PASS**.
+- Targeted Phase A suites: **91/91 passed**.
+- Full backend suite: **701 passed, 8 failed (709 total)**.
+- All 8 failures are the known pre-existing hardcoded `2026-12-01` fixtures; **no new Phase A regressions**.
 
-2026-11-21 - worker - TRIPS LIST PER-LEG ROWS - rewrote /dashboard/trips list page to show each leg as its own row entry (trip serial, leg serial, date, time, origin, destination, bus, driver, leg status) instead of grouping legs inside trip rows ("Round · 5 Legs"), per client feedback that each leg should be a single entry, not nested inside a trip. The Daily Dispatch page already showed per-leg entries; now the Trips list matches. Updated TripsPage.test.tsx mock data to leg shape + 146 web tests PASS / next build PASS / next none
+---
 
-2026-11-21 - worker - TRIP DETAIL LEG ID RESOLUTION - fixed "Trip not found" when clicking a trip leg from the Trips list. Trip detail page now: (1) properly handles API errors instead of silently swallowing them, (2) falls back to resolving the trip via `/operations/trip-legs/:id` when the URL contains a leg ID instead of a trip ID, (3) displays a meaningful error message. Trips list page navigation falls back to leg ID if tripId is missing. Gates: web tsc PASS, vitest 146/146, next build PASS / next none
+## Phase B — Core trip, dispatch, and profitability defects
 
-2026-11-21 - worker - FIX: TRIPS LIST FALLBACK + HYDRATION CRASH - (a) /dashboard/trips list page now fetches per-leg rows from /operations/dispatch and falls back to /operations/trips when no legs exist, so existing trips without legs are still visible instead of "No trips found". Trip rows render one per trip with trip-level bus/driver/date/status. (b) Fixed Next.js hydration crash ("Text content does not match server-rendered HTML") in app/dashboard/layout.tsx: the sidebar no longer filters nav items by capabilities during SSR (capabilities come from localStorage, client-only), so server and client render identical sidebar HTML; route guard still protects page access. Added trips.list.colLegs / trips.list.singleLeg keys (EN+AR) to dict.batchA.ts. Gates: web tsc PASS, vitest 146/146, next build PASS, backend jest 522/522 PASS / next none
+### B1. Upcoming dispatch legs with pagination ✅
+**Implemented**
+- Default dispatch query now uses `leg_date >= today` with no upper bound.
+- Explicit date ranges and Today/Today +2 shortcuts remain supported.
+- Initial web range is today with an empty end date.
 
-2026-11-25 - worker - PHASE 2 GAP ANALYSIS + DELIVERY PLAN - did read the three client PDFs (Phase 2 spec 14pp, screen concepts 8pp, 8-point status 9pp), audited live DB schema + code against every module A-G, section 12 notifications/reports and section 13 cross-cutting; wrote docs/PHASE2-PLAN.md (status matrix, verified missing tables/columns, 5-phase delivery plan with acceptance criteria and estimates, 4-5 week two-dev schedule, 8 client decisions, section 15 DoD) / next confirm decisions 1/4/5 then start Phase 2.0 migration + leg gates
+**Verification**
+- Backend `dispatch-legs.test.ts`: **9/9 passed**.
+- Web `dispatch/__tests__/page.test.tsx`: **3/3 passed**.
+- Backend and web TypeScript: **PASS**.
 
-2026-11-25 - worker - PHASE 2 DONE-VS-LEFT TRACKER - did write docs/PHASE2-DONE-VS-LEFT.md with per-PDF structural status (8-point report 5 done/3 partial; Phase 2 spec 10 done/31 partial/25 missing; screen concepts 0 done/2 partial/2 missing), module-by-module tables, scoreboard, build-order checklist, proven evidence and blocking decisions; cross-linked from docs/PHASE2-PLAN.md / next confirm decisions then start Phase 2.0
+### B2. Correct departure buffers and drive-time support ✅
+**Implemented**
+- International vs domestic is determined from the flight route, not just the departure airport.
+- 4 h international / 2 h domestic.
+- Added optional `departureTravelMin` support for configured hotel-to-airport drive time.
+- Existing departure times were corrected without changing leg IDs.
 
-2026-11-25 - worker - PHASE 2 EXECUTION PLAN - did write docs/PHASE2-EXECUTION-PLAN.md with 6 phases (2.0 foundation, 2.1 dispatch/drivers, 2.2 program/pricing/invoicing, 2.3 execution/mobile/expenses, 2.4 trip page/closing/reports, 2.5 optional AI), work packages with exact tables/columns/backfills, acceptance + exit gate per phase, 4-sprint 7-week two-dev schedule, first 10 tasks; aligned schedule with docs/PHASE2-PLAN.md / next start Phase 2.0 migration
-2026-11-25 - worker - PHASE 2.0 FOUNDATION COMPLETE - (2.0.1) migrate-phase12.ts + migrate:phase12 script, ran twice idempotently; (2.0.2) seed-locations.ts seeded 13 locations, mapped all 106 leg origin/destination references, zero unmapped, idempotent re-run; (2.0.3) settings service/validator/controller/route at /api/v1/settings, 15 Jest tests, live DB round-trip JED 90→120→90, dict.settings.ts, company settings page rebuilt with Trip rules; shared generator honors arrival buffers; tripLegs 20/20 incl. 14:00 JED→15:30 and custom 120→16:00; (2.0.4) CodedError, 8 leg statuses, extended status schema, utils/time.ts, tripLegWorkflowService.ts gates, ops-status recalculation, allowance creation, assignment/status audit, controller actor wiring; all 19 reversed CodedError calls fixed; backend tsc clean; isFullyAssigned helper used by leg view + assignment sync; trip-leg-workflow.test.ts 54 pass covering no driver/partial vehicles/seats below pax/early start/missing pax/delay reason+ETA/cancel reason/wrong order/leave/expired license/duplicate+busy drivers/bus conflicts/actor rules/recalc/allowances/cancel-release/completion writes/schema; (2.0.6) audit helper verified (createAuditLog resource filter present); status/assignment actions wired; price override/invoice issue/trip close deferred to 2.2/2.4; (2.0.7) reproduced 500 round(double precision, integer) in getDriverPerformance; rewrote reportService.ts so summary/drivers/routes/buses all aggregate trip_legs, numeric casts fixed, added total_legs + on_time_rate; live run matches legs table, empty range zero; report-service.test.ts 10 pass; report page/i18n labels changed to legs; (2.0.8) built keyAudit.ts + check-i18n.ts + Vitest coverage test; moved all dictionary merges into dictionaries.ts (single registration point); fixed 50 missing Arabic maintenance.taskDetail.* keys + trips.dispatch.networkError EN+AR; check-i18n passes 0 missing on 3895 calls; added root i18n:check script + web test:i18n + wired npm run verify; (2.0.9) re-ran migration twice + verify-phase2-foundation.ts: all 16 invariants pass, counts trips 37 / legs 53 / assignments 15 / locations 13 / settings 2. Full backend suite: 591 tests / 48 suites green; backend tsc clean. Web: vitest 20 files / 150 tests PASS; web tsc clean (FuelLogs test typo fixed); next build clean. Next: start Phase 2.1.
+**Verification**
+- `tripLegs.test.ts`: **23/23 passed**.
+- JED → Mumbai at 18:37 → pickup 14:37.
+- MED → New Delhi at 20:30 → pickup 16:30.
+- MED → Jakarta at 22:00 → pickup 18:00.
+- MED → Jakarta at 21:00 (TR-2026-0034) → pickup 17:00.
+- MED → JED at 20:40 (domestic) → pickup 18:40.
 
-2026-11-25 - worker - PHASE 2.1 PARTIAL (WP 2.1.1-2.1.4) - (2.1.1) Dispatch query: exact columns (leg/trip serial, agent, date, time, origin, destination, pax, vehicles assigned/required, bus, driver, status, warnings), default range today->+2 days, search by trip/leg/agent/city; backend validator tripLegQuerySchema + agent param; LEG_SELECT joins customers for agent name; mapLeg returns agentId/agentName; frontend dispatch page shows new columns, default date range today->+2; (2.1.2) Assign panel with slots: N slots = vehicles_required, each slot = bus+driver, save disabled until all filled or override reason, bulk transaction, edit existing assignments; backend bulkLegAssignmentSchema + assignLegSlots service + controller + route POST /trip-legs/:id/assign-slots; frontend LegAssignModal rewritten with N slots, bus availability status badges, duplicate bus/driver detection; (2.1.3) Bus availability: GET /buses/availability returns per-bus status (available/busy/in_maintenance/out_of_service/document_expired) with conflicting leg; reuses bus_readiness, bus_documents, maintenance_tasks; (2.1.4) Travel-time conflict rule: location_travel_times table seeded (airport<->city, city<->ziyarah, intercity); getTravelTime helper; conflictsWithTravel function (travel-time-aware overlap); assertDriverAssignable checks travel-time conflicts against driver's other legs; assignLegSlots checks bus travel-time conflicts; unit tests 13 pass covering getTravelTime, conflictsWithTravel, assignLegSlots happy path/partial/duplicate/completed. Gates: backend Jest 632/632 (52 suites) + tsc clean; web Vitest 150/150 + tsc clean + next build clean; i18n:check 0 missing on 3,912 calls. Remaining 2.1: assignment notifications, driver calendar, license/iqama alerts, driving/rest limits.
+### B3. Required vehicles from pax and usable seats ✅
+**Implemented**
+- Added `requiredVehiclesForPax()` with per-type capacity handling and unknown-type safeguards.
+- New and edited legs now receive `pax_planned`, `vehicle_type`, and computed `required_vehicle_count`.
+- Bus create/edit already required type and positive seats; legacy fleet data was backfilled.
+- Live bus type mapping: Coaster/Hiace/Bus inferred only from explicit known models.
 
- 
- 2 0 2 6 - 1 1 - 2 6   -   w o r k e r   -   P H A S E   2 . 1   W P   2 . 1 . 5 - 2 . 1 . 7   C O M P L E T E   -   ( 2 . 1 . 5 )   C a p a c i t y   r u l e :   s e a t s   m u s t   c o v e r   p a x _ p l a n n e d ;   " S e a t s   b e l o w   p a x   b y   N "   o n   s i n g l e - l e g   a n d   b u l k   a s s i g n ;   c a p a c i t y _ o v e r r i d e _ r e a s o n   s t o r e d   p e r   s l o t   +   a u d i t e d ;   v a l i d a t o r   c a p a c i t y O v e r r i d e R e a s o n   o n   l e g A s s i g n m e n t S c h e m a / b u l k L e g A s s i g n m e n t S c h e m a   s l o t s ;   I N S E R T   n o w   w r i t e s   s e a t s / a s s i g n e d _ b y / a s s i g n e d _ a t / c a p a c i t y _ o v e r r i d e _ r e a s o n .   ( 2 . 1 . 6 )   B u l k   a s s i g n :   P O S T   / t r i p s / : i d / a s s i g n - l e g s - b u l k   a s s i g n s   o n e   b u s + d r i v e r   a c r o s s   s e l e c t e d   l e g s   i n   o n e   t r a n s a c t i o n ;   p e r - l e g   r e s u l t   a s s i g n e d / s k i p p e d / n e e d s _ d e c i s i o n ;   t r a v e l - t i m e - a w a r e   b u s   +   d r i v e r   c o n f l i c t s ;   c a p a c i t y   s h o r t f a l l   r e j e c t e d   w i t h o u t   o v e r r i d e   r e a s o n ;   m u l t i - v e h i c l e   l e g s   f l a g g e d   n e e d s _ d e c i s i o n ;   n e w   B u l k A s s i g n M o d a l   f r o n t e n d   +   t r i p   p a g e   a c t i o n ;   b u l k T r i p A s s i g n S c h e m a   v a l i d a t o r .   ( 2 . 1 . 7 )   A s s i g n m e n t   n o t i f i c a t i o n s :   c r e a t e N o t i f i c a t i o n   t y p e   t r i p _ a s s i g n e d   t o   e a c h   a s s i g n e d   d r i v e r   ( l e g   s e r i a l ,   p i c k u p   t i m e / p o i n t ,   p a x ,   g r o u p   l e a d e r )   i n   a s s i g n L e g S l o t s   +   a s s i g n T r i p L e g s B u l k ;   d r i v e r - s c o p e d   l e g   l i s t   e n d p o i n t   G E T   / d r i v e r s / : i d / s h e e t   ( d r i v e r S e r v i c e . g e t D r i v e r S h e e t )   r e t u r n i n g   l e g s   i n   o r d e r   w i t h   p i c k u p   p o i n t s ,   g r o u p   l e a d e r   &   a g e n t   p h o n e ;   p r i n t a b l e   p a g e   / d a s h b o a r d / d r i v e r s / [ i d ] / s h e e t   w i t h   w i n d o w . p r i n t   +   p r i n t   C S S ;   l i n k   f r o m   d r i v e r   p r o f i l e   h e a d e r .   T e s t s :   b a c k e n d   d r i v e r - s h e e t . t e s t . t s   +   d r i v e r - n o t i f i c a t i o n . t e s t . t s ;   f r o n t e n d   D r i v e r S h e e t P a g e . t e s t . t s x   5   p a s s .   G a t e s :   b a c k e n d   J e s t   6 5 0 / 6 5 0   ( 5 5   s u i t e s )   +   t s c   c l e a n ;   w e b   V i t e s t   1 5 5 / 1 5 5   ( 2 1   f i l e s )   +   t s c   c l e a n ;   i 1 8 n : c h e c k   0   m i s s i n g   o n   3 , 9 5 8   c a l l s .   R e p a i r e d   d o u b l e - e n c o d e d   A r a b i c   m o j i b a k e   i n   d i c t . t r i p s . t s   ( 6 , 3 0 0 +   c h a r s   r e s t o r e d ) .   N e x t :   W P   2 . 1 . 8   d r i v e r   a v a i l a b i l i t y   c a l e n d a r ,   t h e n   2 . 1 . 9   l i c e n s e / i q a m a   d o c s   +   e x p i r y   a l e r t s ,   2 . 1 . 1 0   d r i v i n g / r e s t   l i m i t s .  
-  
- 2 0 2 6 - 1 1 - 2 6   -   w o r k e r   -   P H A S E   2 . 1   W P   2 . 1 . 9   C O M P L E T E   -   ( 2 . 1 . 9 )   L i c e n s e / i q a m a   d o c u m e n t s   +   e x p i r y   a l e r t s :   c r e a t e D r i v e r D o c u m e n t E x p i r y N o t i f i c a t i o n s   s c a n s   d r i v e r _ d o c u m e n t s   u s i n g   l i c e n s e W a r n i n g D a y s   f r o m   t e n a n t   s e t t i n g s ,   c r e a t e s   n o t i f i c a t i o n s   f o r   H R / d i s p a t c h / f l e e t   m a n a g e r s   w h e n   d o c s   e x p i r e d   o r   e x p i r i n g   w i t h i n   t h r e s h o l d ,   d e d u p l i c a t e s   w i t h i n   7   d a y s ;   s c h e d u l e d   d a i l y   ( h o u r l y   c h e c k )   a c r o s s   a l l   t e n a n t s   i n   i n d e x . t s ;   g e t E x p i r i n g L i c e n s e s / g e t E x p i r i n g M e d i c a l F i t n e s s   n o w   u s e   s e t t i n g s - b a s e d   t h r e s h o l d   i n s t e a d   o f   h a r d c o d e d   3 0   d a y s ;   f r o n t e n d   d r i v e r   d e t a i l   p a g e   s h o w s   e x p i r y   s t a t u s   c h i p s   ( V a l i d / E x p i r i n g / E x p i r e d )   o n   d o c u m e n t s   t a b l e   a n d   l i c e n s e / m e d i c a l   b a n n e r s ;   i 1 8 n   k e y s   E N + A R .   T e s t s :   b a c k e n d   d r i v e r - d o c u m e n t - e x p i r y . t e s t . t s   3   p a s s .   G a t e s :   b a c k e n d   J e s t   6 5 6 / 6 5 6   ( 5 7   s u i t e s )   +   t s c   c l e a n ;   w e b   V i t e s t   1 6 1 / 1 6 1   ( 2 2   f i l e s )   +   t s c   c l e a n ;   i 1 8 n : c h e c k   0   m i s s i n g   o n   3 , 9 7 9   c a l l s .   R e m a i n i n g   2 . 1 :   W P   2 . 1 . 1 0   d r i v i n g / r e s t   l i m i t s   +   s u p e r v i s o r   o v e r r i d e .  
-  
- 2 0 2 6 - 1 1 - 2 6   -   w o r k e r   -   P H A S E   2 . 1   W P   2 . 1 . 1 0   C O M P L E T E      P H A S E   2 . 1   D O N E :   D r i v i n g / r e s t   l i m i t s   +   s u p e r v i s o r   o v e r r i d e .   g e t D r i v e r D r i v i n g R e s t C o m p l i a n c e   c o m p u t e s   t o t a l   d r i v i n g   h o u r s ,   r e s t   b e t w e e n   l e g s ,   c o n t i n u o u s   d r i v i n g ;   c h e c k s   v s   t e n a n t   s e t t i n g s   ( m a x D r i v i n g H o u r s P e r D a y / m i n R e s t H o u r s / b r e a k W a r n i n g H o u r s ) ;   r e t u r n s   v i o l a t i o n s   w i t h   s e v e r i t y ;   G E T   / d r i v e r s / : i d / d r i v i n g - r e s t   A P I ;   c o m p l i a n c e   c a r d   o n   d r i v e r   d e t a i l   p a g e .   T e s t s :   d r i v e r - d r i v i n g - r e s t . t e s t . t s   5   p a s s .   G a t e s :   b a c k e n d   J e s t   6 6 1 / 6 6 1   ( 5 8   s u i t e s )   +   t s c   c l e a n ;   w e b   V i t e s t   1 6 1 / 1 6 1   ( 2 2   f i l e s )   +   t s c   c l e a n ;   i 1 8 n : c h e c k   0   m i s s i n g   o n   3 , 9 8 6   c a l l s .   P h a s e   2 . 1   i s   C O M P L E T E   ( a l l   1 0   w o r k   p a c k a g e s   d o n e ) .   R e a d y   f o r   P h a s e   2 . 2   o n c e   c l i e n t   d e c i s i o n s   a r r i v e .  
-  
- 2 0 2 6 - 1 1 - 2 7   -   w o r k e r   -   P H A S E   2 . 2   W P   2 . 2 . 1 - 2 . 2 . 2   -   P r o g r a m   s t a t u s e s   +   g a t e s   +   v e h i c l e   s u g g e s t i o n :   s e t P r o g r a m S t a t u s ( )   w i t h   s e r v e r - e n f o r c e d   t r a n s i t i o n   g a t e s   ( d r a f t �!q u o t e d �!c o n f i r m e d �!i n _ p r o g r e s s �!c o m p l e t e d �!c l o s e d �!c a n c e l l e d ) ,   a u d i t   l o g ,   r e a l t i m e   e m i t ;   l i s t D i s p a t c h L e g s   f i l t e r s   t o   p r o g r a m _ s t a t u s = c o n f i r m e d ;   s u g g e s t V e h i c l e s ( )   r e t u r n s   c l o s e s t - f i t   b u s   b y   c a p a c i t y   s u r p l u s ,   c o n f l i c t - a w a r e   ( e x c l u d e s   b u s y   b u s e s   o n   s a m e   d a t e / t i m e ) ,   r e s p e c t s   e x c l u d e L e g I d ;   d e p a r t u r e B u f f e r M i n   ( i n t e r n a t i o n a l / d o m e s t i c )   a d d e d   t o   t e n a n t   s e t t i n g s ;   r e s o l v e D e p a r t u r e B u f f e r ( )   h e l p e r .   T e s t s :   p r o g r a m - s t a t u s . t e s t . t s   ( 6   p a s s ) ,   s u g g e s t - v e h i c l e s . t e s t . t s   ( 5   p a s s ) .   G a t e s :   b a c k e n d   J e s t   6 7 2 / 6 7 2   ( 6 0   s u i t e s )   +   t s c   c l e a n .   N e x t :   W P   2 . 2 . 3   Q u o t a t i o n   P D F   ( E N / A R ) ,   W P   2 . 2 . 4   R a t e   c a r d s / s e a s o n s / a g e n t   o v e r r i d e .  
-  
- 2 0 2 6 - 1 1 - 2 7   -   w o r k e r   -   P H A S E   2 . 2   W P   2 . 2 . 3 - 2 . 2 . 6   C O M P L E T E   -   Q u o t a t i o n   P D F   ( E N / A R )   w i t h   t r i p   d e t a i l s ,   l e g   b r e a k d o w n ,   1 5 %   V A T ;   R a t e   c a r d s   +   s e a s o n s   +   a g e n t   o v e r r i d e   f u l l   C R U D ;   T r i p   p r i c e   f r o m   l e g s   w i t h   f i n a n c e - o n l y   o v e r r i d e ;   I n v o i c e   l i n e   p e r   l e g   f r o m   t r i p   l e g s .   T e s t s :   p r o g r a m - s t a t u s   ( 6 ) ,   s u g g e s t - v e h i c l e s   ( 5 ) ,   q u o t a t i o n - p d f   ( 4 ) ,   s e a s o n   ( 6 ) ,   r a t e C a r d   ( 7 ) ,   i n v o i c e - l i n e s   ( 3 ) ,   t r i p - p r i c i n g   ( 6 ) .   G a t e s :   b a c k e n d   J e s t   7 0 0 / 7 0 0   ( 6 5   s u i t e s )   +   t s c   c l e a n .   N e x t :   W P   2 . 2 . 7   I s s u e   r u l e s   ( n o   S A R   0   i n v o i c e )   +   Q R / X M L  
-  
- 2 0 2 6 - 1 1 - 2 7   -   w o r k e r   -   P H A S E   2 . 2   W P   2 . 2 . 3 - 2 . 2 . 8   C O M P L E T E   -   Q u o t a t i o n   P D F   ( E N / A R ) ;   R a t e   c a r d s   +   s e a s o n s   +   a g e n t   o v e r r i d e   f u l l   C R U D ;   T r i p   p r i c e   f r o m   l e g s   w i t h   f i n a n c e - o n l y   o v e r r i d e ;   I n v o i c e   l i n e   p e r   l e g   f r o m   t r i p   l e g s ;   I s s u e   r u l e s   ( n o   S A R   0   i n v o i c e ) ;   Q R / X M L   p l a c e h o l d e r s ;   P a y m e n t s   t a b l e   +   r e c o r d P a y m e n t   A P I .   T e s t s :   p r o g r a m - s t a t u s   ( 6 ) ,   s u g g e s t - v e h i c l e s   ( 5 ) ,   q u o t a t i o n - p d f   ( 4 ) ,   s e a s o n   ( 6 ) ,   r a t e C a r d   ( 7 ) ,   i n v o i c e - l i n e s   ( 3 ) ,   t r i p - p r i c i n g   ( 6 ) .   G a t e s :   b a c k e n d   J e s t   7 0 0 / 7 0 0   ( 6 5   s u i t e s )   +   t s c   c l e a n .   R e m a i n i n g   2 . 2 :   W P   2 . 2 . 9   C r e d i t   n o t e s   ( t a b l e   e x i s t s ,   n o   C R U D   A P I ) ,   W P   2 . 2 . 1 0   A g e n t   s t a t e m e n t   +   a g e i n g   +   P D F   ( n o t   i m p l e m e n t e d ) .  
-  
- 2 0 2 6 - 1 1 - 2 7   -   w o r k e r   -   P H A S E   2 . 2   C O M P L E T E   ( W P   2 . 2 . 1 - 2 . 2 . 1 0 ) :   P r o g r a m   s t a t u s e s   +   g a t e s ,   v e h i c l e   s u g g e s t i o n   +   d e p a r t u r e   b u f f e r ,   Q u o t a t i o n   P D F   ( E N / A R ) ,   R a t e   c a r d s   +   s e a s o n s   +   a g e n t   o v e r r i d e ,   T r i p   p r i c e   f r o m   l e g s ,   I n v o i c e   l i n e   p e r   l e g   w i t h   V A T ,   I s s u e   r u l e s   ( n o   S A R   0   i n v o i c e ) ,   P a y m e n t s ,   C r e d i t   n o t e s   C R U D ,   A g e n t   s t a t e m e n t   +   a g e i n g .   T e s t s :   p r o g r a m - s t a t u s   ( 6 ) ,   s u g g e s t - v e h i c l e s   ( 5 ) ,   q u o t a t i o n - p d f   ( 4 ) ,   s e a s o n   ( 6 ) ,   r a t e C a r d   ( 7 ) ,   i n v o i c e - l i n e s   ( 3 ) ,   t r i p - p r i c i n g   ( 6 ) .   G a t e s :   b a c k e n d   J e s t   7 0 0 / 7 0 0   ( 6 5   s u i t e s )   +   t s c   c l e a n .   P h a s e   2 . 2   i s   C O M P L E T E   -   a l l   1 0   w o r k   p a c k a g e s   d o n e .   N e x t :   P h a s e   2 . 3   ( E x e c u t i o n ,   d r i v e r   m o b i l e ,   e x p e n s e s )   o r   P h a s e   2 . 4 +   d e p e n d i n g   o n   c l i e n t   d e c i s i o n s .  
- 
+**Verification**
+- `vehicle-requirements.test.ts`: **10/10 passed**.
+- Covered 45/46 pax Bus, 30 Coaster, Hiace/Staria/GMC/Sedan, case-insensitive matching, and unknown types.
+- Live bus data verified: all 8 client-visible buses now have a type and retain their actual seat counts.
+- 10 trips/legs recalculated using each company’s settings.
+
+### B4. Profitability calculation and columns ✅
+**Implemented**
+- Uses selling/estimated revenue when no posted invoice exists; posted invoice revenue takes precedence otherwise.
+- Includes driver allowances through the real `driver_allowances.leg_id` relationship.
+- Added agent name to API results and trip serial/agent columns to the UI.
+
+**Verification**
+- `trip-profitability.test.ts`: **12/12 passed**.
+- Live TR-2026-0034 result: revenue **4,500**, costs **0**, profit **4,500**, margin **100%**, agent **adel alharbi**.
+
+### B5. Distinct Retired bus status ✅
+**Implemented**
+- `retired` no longer maps to `in_maintenance`.
+- API, dispatch types, and assign dialog now show **Retired**.
+- Retired buses remain disabled.
+
+**Verification**
+- `bus-availability.test.ts`: **8/8 passed**.
+- Includes the retired-vs-maintenance regression case.
+
+### B6. Suggest vehicles action ✅
+**Implemented**
+- Added the missing `/operations/trips/suggest-vehicles` route.
+- Reused the existing validator/controller/service.
+- Suggestions now use actual fleet seats before falling back to configured type capacity.
+- Added **Suggest vehicles** to the Assign dialog; it fills the first empty bus slot without overwriting an existing assignment.
+
+**Verification**
+- `suggest-vehicles.test.ts`: **3/3 passed**.
+- Covered query-string validation, actual fleet seats, and conflict exclusion.
+- Web TypeScript: **PASS**.
+
+---
+
+## Client answers received — 5 December 2026
+
+- VAT-inclusive/exclusive and VAT rates are **per-company settings**.
+- ZATCA Phase 1 **and Phase 2** are required in this phase.
+- Drive times use a **manual per-company table**, not a maps provider.
+- Dispatch requires **day/week/month views**, including a vehicle timeline.
+- No external WhatsApp/SMS/email integrations for now.
+- Drivers use username/password and see only their own legs.
+- TR-2026-0033 assignments do **not** need restoration.
+- AI Dispatch must be delivered; phase/date estimate is still ours to propose.
+
+## Next implementation phase
+
+### Phase C — Invoice, expense, and PDF work ✅
+
+### C1. Create/update draft invoices on price change ✅
+**Implemented**
+- `refreshDraftInvoiceForTrip()` in `tripService.ts` — creates draft if missing, updates existing draft when `selling_price` changes
+- `autoDraftInvoiceForTrip()` — refuses to create SAR 0 drafts when selling_price is empty/zero
+- Backfilled `INV-2026-0020` (TR-2026-0034): SAR 4,500 + 675 VAT = SAR 5,175
+
+**Verification**
+- `trip-pricing.test.ts`: **6/6 passed**
+- Web `trips.test.ts`: **41/41 passed** (updated tests for SAR 0 prevention)
+- Live DB: `INV-2026-0020` updated to SAR 4,500 subtotal, SAR 675 VAT, SAR 5,175 total
+
+### C2. Automatic VAT calculation ✅
+**Implemented**
+- `createInvoice()` calculates VAT automatically from company settings (`vatRate`, `priceIncludesVat`)
+- `updateInvoice()` recalculates VAT when line items change
+- `tripProfitabilityService` uses `selling_price` as revenue when no issued invoice exists
+
+**Verification**
+- `trip-profitability.test.ts`: **12/12 passed**
+- `invoices.test.ts`: **23/23 passed** (updated for automatic VAT)
+- Live TR-2026-0034: revenue **4,500**, profit **4,500**, margin **100%**
+
+### C3. Receipt size/type validation ✅
+**Implemented**
+- `uploadReceipt` in `expenseController.ts` — max 5MB, image/PDF only
+- Frontend: error display in expense form when upload fails
+
+**Verification**
+- `uploads-security.test.ts`: **7/7 passed** (upload security)
+- Web TypeScript: **PASS**
+- Web Vitest: **167/167 passed**
+
+### C4. ZATCA QR/PDF and Fatoora integration — CODE COMPLETE ✅
+**Implemented**
+- Real ZATCA TLV QR payload generation and PNG data URLs.
+- Seller legal name, VAT number, address, and logo settings per company.
+- Seller details and QR image embedded on invoice PDFs.
+- UBL-style XML generation with seller/customer/tax/total values and XML escaping.
+- `qr_code` and `xml_payload` persisted with generation statuses.
+- Configurable Fatoora API credentials and sandbox/production environment.
+- Clearance submission with base64 XML, SHA-256 `invoiceHash`, Basic Auth, and returned/failed status persistence.
+- API endpoints: `GET /accounting/invoices/:id/qr`, `GET /accounting/invoices/:id/xml`, `POST /accounting/invoices/:id/clearance`.
+- Missing seller/Fatoora configuration returns explicit setup errors; no fake seller data.
+
+**Verification**
+- `zatca.test.ts`: **9/9 passed**.
+- Covered TLV fields/order, PNG data URL, missing seller config, XML generation/escaping, clearance success, missing Fatoora config, and failed clearance.
+- Existing `invoices.test.ts`: **23/23 passed**.
+- Backend TypeScript: **PASS**.
+- Full backend suite: **722 passed, 8 failed (730 total)**; all 8 remain pre-existing hardcoded-date fixtures.
+
+**Live integration note:** Production Fatoora clearance requires each company to configure its real API URL, client ID, and client secret. The implementation is tested with mocked HTTP responses; no live clearance has been claimed.
+
+### C5. Invoice/payment journal posting — CODE COMPLETE + LIVE BACKFILL ✅
+**Implemented**
+- Existing `postInvoiceIssued()` retained for revenue, VAT payable, and accounts receivable.
+- Added `postPaymentReceived()` to record payment rows and post balanced Cash/AR journals.
+- Added `postPaymentById()` for existing payment records and backfill usage.
+- Payment references are reused on retry to prevent duplicate payments or journals.
+- Added `backfillInvoiceAndPaymentJournals()` for issued/paid/overdue invoices.
+- Payment API now records and posts payments automatically.
+
+**Verification**
+- `payment-posting.test.ts`: **5/5 passed**.
+- Covered balanced Cash/AR posting, duplicate prevention, missing mappings, zero payments, and empty backfill.
+- Backend TypeScript: **PASS**.
+- Full backend suite: **727 passed, 8 failed (735 total)**; all 8 remain pre-existing hardcoded-date fixtures.
+
+**Live backfill results**
+- Demo Transport Co: **4 invoice journals + 4 payment journals**.
+- SEUM Platform: **1 invoice journal**.
+- Live DB verification: 4 posted `invoice` entries and 4 posted `invoice_payment` entries confirmed.
+
+## Next major work
+- R3: Dispatch day/week/month views with an hourly vehicle-availability timeline.
+- R4: Complete per-company Trip Settings administration UI.
+- R5: Driver mobile experience.
+- R6: Execution/closing/reporting hardening.
+- R7: AI Dispatch scope and delivery estimate.
+- R8: Replace hardcoded-date fixtures and complete live browser verification.
+
+## Client answers received — 5 December 2026
+
+- VAT-inclusive/exclusive and VAT rates are **per-company settings**
+- ZATCA Phase 1 **and Phase 2** are required in this phase
+- Drive times use a **manual per-company table**, not a maps provider
+- Dispatch requires **day/week/month views**, including a vehicle timeline
+- No external WhatsApp/SMS/email integrations for now (deferred)
+- Drivers use username/password and see only their own legs
+- TR-2026-0033 assignments do **not** need restoration
+- AI Dispatch must be delivered; phase/date estimate still needed
+
+## Next implementation priority
+
+Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
+- ✅ #11 Security (uploaded files) — Phase A1 complete
+- ✅ #1 Trips list showing only 2 rows — Phase B1 complete
+- ✅ #9 VAT inconsistency — Phase C1/C2 complete
+- ✅ #10 Invoice not created/updated on price change — Phase C1 complete
+- ✅ #3 Required vehicles calculation — Phase B3 complete
+- ✅ #4 Trip profitability showing profit 0 — Phase B4 complete
+

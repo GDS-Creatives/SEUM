@@ -98,11 +98,14 @@ function iataOf(city: string, cities: LegCity[]) {
 }
 
 /** Exit buffer (minutes) before a departure flight: 240 international / 120 domestic.
- *  Saudi airports get domestic buffer; international airports get international buffer. */
+ *  Domestic means both airports are in Saudi Arabia. An international destination
+ *  makes the flight international even when it departs from JED/MED. */
 const SAUDI_AIRPORTS = new Set(['JED','MED','MAK','RUH','DMM','TIF','AHB','TUU','ELQ','HAS','GIZ','EAM']);
-export function departureBufferMinutes(iata: string | null | undefined): number {
-  const code = String(iata || "").toUpperCase();
-  return SAUDI_AIRPORTS.has(code) ? 120 : 240;
+export function departureBufferMinutes(fromIata: string | null | undefined, toIata?: string | null): number {
+  const from = String(fromIata || "").toUpperCase();
+  const to = String(toIata || "").toUpperCase();
+  if (to && !(SAUDI_AIRPORTS.has(from) && SAUDI_AIRPORTS.has(to))) return 240;
+  return SAUDI_AIRPORTS.has(from) ? 120 : 240;
 }
 
 export interface LegGenerationOptions {
@@ -110,6 +113,8 @@ export interface LegGenerationOptions {
   arrivalBufferMin?: Record<string, number>;
   /** Fallback when the airport code is not in the map. */
   defaultArrivalBufferMin?: number;
+  /** Optional hotel-to-airport drive time, subtracted with the departure buffer. */
+  departureTravelMin?: number;
 }
 
 /** Arrival buffer: tenant settings when provided, otherwise JED 90 / other 60. */
@@ -172,8 +177,10 @@ export function computeLegs(
       const arrived = shiftDateTime(f.date, f.time, buffer);
       legs.push(stamp({ origin: f.to, destination: firstHotelName || firstCity, legDate: arrived.date, departureTime: arrived.time, routeType: "arrival", source: "auto", hotel: firstHotel?.hotel || "", autoKey }, srcId));
     } else if (f.flightType === "departure") {
-      // Departure: last hotel → departure airport (exit buffer before flight: JED 90 / MED 60 / other 60)
-      const buffer = departureBufferMinutes(iataOf(f.from, cities));
+      // Departure: last hotel → departure airport (4 h international / 2 h domestic, plus drive time when configured)
+      const fromIata = iataOf(f.from, cities);
+      const toIata = iataOf(f.to, cities);
+      const buffer = departureBufferMinutes(fromIata, toIata) + Math.max(0, options.departureTravelMin || 0);
       const departure = shiftDateTime(f.date, f.time, -buffer);
       legs.push(stamp({ origin: lastHotelName || lastCity, destination: iataOf(f.from, cities), legDate: departure.date, departureTime: departure.time, routeType: "departure", source: "auto", hotel: lastHotel?.hotel || "", autoKey }, srcId));
     } else {
