@@ -117,3 +117,39 @@
 .pagination button:not(:disabled):hover { background: var(--color-hover); }
 
 .calendarCard { margin-top: 20px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+
+.viewControls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.viewButton { padding: 6px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; }
+.viewButton:hover { background: var(--color-hover); color: var(--color-text); }
+.viewButtonActive { background: var(--color-primary); border-color: var(--color-primary); color: #fff; }
+.viewButtonActive:hover { background: var(--color-primary-hover); color: #fff; }
+.viewDateInput { padding: 7px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-text); font-size: 12px; }
+
+.timeline { display: flex; flex-direction: column; gap: 12px; }
+.timelineBus { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 12px; overflow-x: auto; }
+.timelineBusHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 700; }
+.timelineBusMeta { color: var(--color-text-secondary); font-size: 10px; font-weight: 500; }
+.timelineHours, .timelineGrid { display: grid; grid-template-columns: repeat(19, minmax(52px, 1fr)); min-width: 988px; }
+.timelineHour { padding: 4px; border-left: 1px solid var(--color-border); color: var(--color-text-tertiary); font-size: 9px; text-align: center; }
+.timelineGrid { position: relative; min-height: 34px; }
+.timelineCell { min-height: 34px; border-left: 1px solid var(--color-border); }
+.timelineLeg { z-index: 1; display: flex; flex-direction: column; gap: 2px; margin: 2px 4px; padding: 5px 7px; border-radius: var(--radius-md); background: #e0e7ff; color: #3730a3; font-size: 9px; cursor: pointer; overflow: hidden; }
+.timelineLeg:hover { background: #c7d2fe; }
+.timelineLegTitle { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timelineLegMeta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
+
+.monthGrid { display: grid; grid-template-columns: repeat(7, minmax(100px, 1fr)); gap: 6px; }
+.monthDay { min-height: 104px; padding: 7px; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.monthDayMuted { opacity: 0.45; }
+.monthDayNumber { margin-bottom: 6px; color: var(--color-text-secondary); font-size: 11px; font-weight: 700; }
+.monthLeg { display: block; margin-bottom: 4px; padding: 4px 5px; border-radius: var(--radius-sm); background: #e0e7ff; color: #3730a3; font-size: 9px; cursor: pointer; overflow: hidden; }
+.monthLeg:hover { background: #c7d2fe; }
+.monthLegTime { display: block; font-weight: 700; white-space: nowrap; }
+.monthLegRoute { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 900px) {
+  .monthGrid { grid-template-columns: repeat(4, minmax(90px, 1fr)); }
+}
+@media (max-width: 560px) {
+  .monthGrid { grid-template-columns: repeat(2, minmax(90px, 1fr)); }
+}

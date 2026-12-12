@@ -13,6 +13,10 @@ jest.mock("../services/customerCommunicationService", () => ({
   sendTripDelayAlerts: () => Promise.resolve(undefined),
 }));
 
+jest.mock("../services/companySettingsService", () => ({
+  getTripSettings: jest.fn(() => Promise.resolve({ vatRate: 15, priceIncludesVat: false })),
+}));
+
 const mockCreateInvoice = jest.fn();
 jest.mock("../services/invoiceService", () => ({
   createInvoice: (...args: any[]) => mockCreateInvoice(...args),
@@ -284,6 +288,35 @@ describe("listTrips", () => {
     expect(result.data).toHaveLength(1);
     expect(result.data[0].routeName).toBe("Makkah-Madinah");
   });
+
+  it("returns trip-level rows with leg progress and vehicle count", async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 1 });
+    mockQuery.mockResolvedValueOnce([{
+      id: TRIP_ID, route_id: RID, bus_id: BID, driver_id: null,
+      trip_type: "regular", scheduled_date: "2026-07-20",
+      scheduled_start_time: "08:00:00", scheduled_end_time: null,
+      actual_start_time: null, actual_end_time: null,
+      status: "scheduled", delay_minutes: null, delay_reason: null,
+      notes: null, rejection_reason: null,
+      created_at: "", updated_at: "",
+      route_name: "Makkah-Madinah", origin: "Makkah", destination: "Madinah",
+      plate_number: "ABC 123", driver_name: null,
+      leg_count: 3, leg_total: 3, leg_completed: 1, leg_cancelled: 0, leg_assigned: 3,
+      vehicle_count: 2,
+    }]);
+
+    const result = await listTrips(TID, { page: 1, pageSize: 20 });
+    expect(result.data).toHaveLength(1);
+    const row = result.data[0];
+    expect(row.legCount).toBe(3);
+    expect(row.vehicleCount).toBe(2);
+    expect(row.progress).toBeDefined();
+    expect(row.progress.totalLegs).toBe(3);
+    expect(row.progress.completedLegs).toBe(1);
+    expect(row.progress.assignedLegs).toBe(3);
+    expect(row.progress.completionPercent).toBe(33);
+    expect(row.progress.assignmentPercent).toBe(100);
+  });
 });
 
 describe("getTripById", () => {
@@ -360,6 +393,23 @@ describe("updateTrip", () => {
 
     mockQueryOne.mockResolvedValueOnce({ id: TRIP_ID, status: "cancelled" });
     await expect(updateTrip(TID, TRIP_ID, { notes: "X" })).rejects.toThrow(ConflictError);
+  });
+
+  it("propagates a pax/type change to the trip vehicle count and its auto legs", async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: TRIP_ID, status: "scheduled" }) // existing
+      .mockResolvedValueOnce({ no_of_pax: 46, vehicle_type: "Bus" }) // sync lookup
+      .mockResolvedValueOnce({ id: TRIP_ID, status: "scheduled" }); // getTripById
+    mockQuery.mockResolvedValue([]);
+
+    await updateTrip(TID, TRIP_ID, { noOfPax: 46, vehicleType: "Bus" } as any);
+
+    const legUpdate = mockQuery.mock.calls.find(([sql]) =>
+      String(sql).includes("UPDATE trip_legs") && String(sql).includes("required_vehicle_count = $5")
+    );
+    expect(legUpdate).toBeTruthy();
+    // 46 pax / 45 usable seats on a Bus = 2 vehicles, on both the trip and legs.
+    expect(legUpdate![1]).toEqual([TRIP_ID, TID, 46, "Bus", 2]);
   });
 });
 

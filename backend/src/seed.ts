@@ -102,8 +102,8 @@ async function seed() {
     }
 
     const drivers = [
-      { userId: driverUserIds['driver1@demotransport.com'], code: 'DRV-001', license: 'SA-1234567', licenseExp: '2026-06-15', category: 'D', passport: 'SA123456', nationality: 'Saudi', dob: '1987-03-22', hireDate: '2022-01-15', blood: 'O+', medicalExp: '2025-12-31', emergencyName: 'Fatima Ali', emergencyPhone: '+966 55 123 4567' },
-      { userId: driverUserIds['driver2@demotransport.com'], code: 'DRV-002', license: 'SA-7654321', licenseExp: '2026-09-20', category: 'C', passport: 'SA654321', nationality: 'Egyptian', dob: '1990-07-14', hireDate: '2023-04-01', blood: 'A+', medicalExp: '2026-03-15', emergencyName: 'Mona Farouk', emergencyPhone: '+966 55 987 6543' },
+      { userId: driverUserIds['driver1@demotransport.com'], code: 'DRV-001', license: 'SA-1234567', licenseExp: '2027-06-15', category: 'D', passport: 'SA123456', nationality: 'Saudi', dob: '1987-03-22', hireDate: '2022-01-15', blood: 'O+', medicalExp: '2027-01-31', emergencyName: 'Fatima Ali', emergencyPhone: '+966 55 123 4567' },
+      { userId: driverUserIds['driver2@demotransport.com'], code: 'DRV-002', license: 'SA-7654321', licenseExp: '2027-09-20', category: 'C', passport: 'SA654321', nationality: 'Egyptian', dob: '1990-07-14', hireDate: '2023-04-01', blood: 'A+', medicalExp: '2027-03-15', emergencyName: 'Mona Farouk', emergencyPhone: '+966 55 987 6543' },
     ];
 
     for (const d of drivers) {

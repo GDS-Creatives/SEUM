@@ -106,10 +106,12 @@ router.delete('/seasons/:id', authenticate, requireRole(...OPS_WRITE), seasonCon
 // ─── Rate Cards ───
 router.get('/rate-cards', authenticate, requireRole(...OPS_READ), rateCardController.listRateCards);
 router.post('/rate-cards', authenticate, requireRole(...OPS_WRITE), rateCardController.createRateCard);
+// Fixed paths must precede /:id; otherwise "find" is treated as a UUID and
+// PostgreSQL returns a 500 invalid-uuid error instead of performing the lookup.
+router.get('/rate-cards/find', authenticate, requireRole(...OPS_READ), rateCardController.findRateCard);
 router.get('/rate-cards/:id', authenticate, requireRole(...OPS_READ), rateCardController.getRateCard);
 router.patch('/rate-cards/:id', authenticate, requireRole(...OPS_WRITE), rateCardController.updateRateCard);
 router.delete('/rate-cards/:id', authenticate, requireRole(...OPS_WRITE), rateCardController.deleteRateCard);
-router.get('/rate-cards/find', authenticate, requireRole(...OPS_READ), rateCardController.findRateCard);
 
 // ─── Credit Notes ───
 router.get('/credit-notes', authenticate, requireRole(...OPS_READ), creditNoteController.listCreditNotes);

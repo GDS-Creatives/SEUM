@@ -109,6 +109,24 @@ describe("trip leg helpers", () => {
     expect(pickup).toMatchObject({ legDate: "2026-12-05", departureTime: "14:07" });
   });
 
+  it("applies company-configured departure buffers instead of the defaults", () => {
+    const international = computeLegs(
+      [{ flightNo: "SV905", from: "Jeddah", to: "Mumbai", date: "2026-12-05", time: "18:37", flightType: "departure" }],
+      hotels,
+      undefined,
+      { departureBufferMin: { international: 300, domestic: 90 } }
+    ).find((l) => l.routeType === "departure");
+    expect(international).toMatchObject({ departureTime: "13:37" });
+
+    const domestic = computeLegs(
+      [{ flightNo: "SV906", from: "Jeddah", to: "Riyadh", date: "2026-12-05", time: "18:37", flightType: "departure" }],
+      hotels,
+      undefined,
+      { departureBufferMin: { international: 300, domestic: 90 } }
+    ).find((l) => l.routeType === "departure");
+    expect(domestic).toMatchObject({ departureTime: "17:07" });
+  });
+
   it("replaces an edited auto leg when its flight date changes, instead of duplicating it", () => {
     const auto = computeLegs(flights, hotels);
     const edited = { ...auto[0], departureTime: "10:15", source: "manual" as const };

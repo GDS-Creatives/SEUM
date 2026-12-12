@@ -48,7 +48,7 @@ describe("DailyDispatchPage date filters", () => {
     const { container } = render(<DailyDispatchPage />);
     await waitFor(() => expect(dispatchParams()).toHaveLength(1));
 
-    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]');
+    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]:not([aria-label])');
     expect(dateInputs).toHaveLength(2);
     fireEvent.change(dateInputs[0], { target: { value: "2026-12-01" } });
     fireEvent.change(dateInputs[1], { target: { value: "2026-12-15" } });
@@ -76,6 +76,47 @@ describe("DailyDispatchPage date filters", () => {
       expect(dispatchParams().some((params) =>
         params.get("startDate") === today && params.get("endDate") === today
       )).toBe(true);
+    });
+  });
+
+  it("ignores an older dispatch response that arrives after a newer one", async () => {
+    let resolveFirst!: (value: any) => void;
+    const firstResponse = new Promise((resolve) => { resolveFirst = resolve; });
+    let dispatchCalls = 0;
+
+    const leg = (code: string) => ({
+      id: `leg-${code}`, legNo: 1, legCode: code, tripId: "trip-1", tripNumber: "TR-2026-0001",
+      agentName: null, legDate: today, departureTime: null, arrivalTime: null,
+      origin: "Jeddah", destination: "Makkah", passengerCount: 10,
+      assignedBusCount: 0, requiredVehicleCount: 1, assignedDriverCount: 0,
+      assignments: [], status: "scheduled", warnings: [],
+    });
+    const response = (data: any[]) => ({
+      json: () => Promise.resolve({ success: true, data, meta: { total: data.length, page: 1, pageSize: 50 } }),
+    });
+
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      if (String(url).includes("/operations/dispatch")) {
+        dispatchCalls += 1;
+        return dispatchCalls === 1 ? firstResponse : Promise.resolve(response([leg("NEW-LEG")]));
+      }
+      return Promise.resolve(response([]));
+    });
+
+    const { container } = render(<DailyDispatchPage />);
+    await waitFor(() => expect(dispatchCalls).toBe(1));
+
+    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]:not([aria-label])');
+    fireEvent.change(dateInputs[0], { target: { value: "2026-12-20" } });
+    await waitFor(() => expect(dispatchCalls).toBeGreaterThan(1));
+    await waitFor(() => expect(screen.getByText("NEW-LEG")).toBeTruthy());
+
+    resolveFirst(response([leg("OLD-LEG")]));
+
+    await waitFor(() => {
+      expect(screen.queryByText("OLD-LEG")).toBeNull();
+      expect(screen.getByText("NEW-LEG")).toBeTruthy();
     });
   });
 });

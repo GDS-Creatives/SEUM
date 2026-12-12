@@ -5,6 +5,7 @@ import { config } from '../config';
 import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
 import { checkBusReadiness } from './fleetService';
+import { getTripSettings } from './companySettingsService';
 import { progressFromCounts, syncTripRollup } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
@@ -26,6 +27,47 @@ export function requiredVehiclesForPax(pax: number | null | undefined, vehicleTy
   );
   if (!entry) return null;
   return Math.max(1, Math.ceil(count / entry[1]));
+}
+
+/**
+ * Keep the trip, its auto legs and every downstream screen on one required
+ * vehicle count. `overrideCount` is the value a planner typed on the trip;
+ * when absent the count is derived from pax ÷ usable seats.
+ */
+async function syncVehicleRequirementsForTrip(
+  tenantId: string,
+  tripId: string,
+  overrideCount?: number | null
+): Promise<void> {
+  const trip = await queryOne<{ no_of_pax: number | null; vehicle_type: string | null }>(
+    'SELECT no_of_pax, vehicle_type FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [tripId, tenantId]
+  );
+  if (!trip) return;
+
+  const computed = requiredVehiclesForPax(trip.no_of_pax, trip.vehicle_type);
+  const count = overrideCount != null ? overrideCount : computed;
+  if (count == null) return;
+
+  await query(
+    `UPDATE trips SET vehicle_count = $1, updated_at = NOW()
+      WHERE id = $2 AND tenant_id = $3 AND vehicle_count IS DISTINCT FROM $1`,
+    [count, tripId, tenantId]
+  );
+
+  // Auto-generated legs follow the trip manifest. Manual legs may deliberately
+  // differ (e.g. a locally hired minibus) and are left alone.
+  await query(
+    `UPDATE trip_legs
+        SET pax_planned = $3,
+            vehicle_type = $4,
+            required_vehicle_count = $5,
+            updated_at = NOW()
+      WHERE trip_id = $1 AND tenant_id = $2
+        AND source = 'auto'
+        AND status IN ('scheduled', 'assigned')`,
+    [tripId, tenantId, trip.no_of_pax, trip.vehicle_type, count]
+  );
 }
 
 function escapeHtml(value: string): string {
@@ -224,8 +266,10 @@ export async function createTrip(tenantId: string, userId: string, input: Create
   const effNoOfPax = input.noOfPax ?? firstGroup?.noOfPax ?? null;
   const effNusukInfo = (input as any).nusukInfo || firstGroup?.nusukInfo || null;
 
-  // Calculate vehicles_required from pax ÷ usable seats of vehicle type
-  const vehiclesRequired = requiredVehiclesForPax(effNoOfPax, input.vehicleType);
+  // Calculate vehicles_required from pax ÷ usable seats of vehicle type.
+  // An explicit planner override wins, but it is still propagated to legs so
+  // the trip, leg, dispatch and assign dialog all show the same number.
+  const vehiclesRequired = input.vehicleCount ?? requiredVehiclesForPax(effNoOfPax, input.vehicleType);
 
   await transaction(async (client) => {
     const res = await client.query(
@@ -254,7 +298,7 @@ export async function createTrip(tenantId: string, userId: string, input: Create
         const leg = input.legs[i] as any;
         const legVehicleType = leg.vehicleType ?? (input.vehicleType || null);
         const legPax = leg.paxPlanned ?? leg.passengerCount ?? effNoOfPax;
-        const legVehiclesRequired = leg.requiredVehicleCount ?? requiredVehiclesForPax(legPax, legVehicleType);
+        const legVehiclesRequired = leg.requiredVehicleCount ?? vehiclesRequired ?? requiredVehiclesForPax(legPax, legVehicleType);
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
             leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
@@ -394,10 +438,18 @@ export async function refreshDraftInvoiceForTrip(
   }
 
   const quantity = trip.vehicle_count || 1;
-  const unitPrice = sellingPrice / quantity;
-  const subtotal = sellingPrice;
-  const taxAmount = subtotal * 0.15; // 15% VAT
-  const total = subtotal + taxAmount;
+  const grossAmount = sellingPrice;
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
+  const subtotal = priceIncludesVat
+    ? Math.round((grossAmount / (1 + vatRate / 100)) * 100) / 100
+    : grossAmount;
+  const taxAmount = priceIncludesVat
+    ? Math.round((grossAmount - subtotal) * 100) / 100
+    : Math.round((subtotal * vatRate / 100) * 100) / 100;
+  const total = Math.round((subtotal + taxAmount) * 100) / 100;
+  const grossUnitPrice = grossAmount / quantity;
 
   // Find the latest draft invoice for this trip. Never overwrite a manual draft.
   const inv = await queryOne<{ id: string; notes: string | null }>(
@@ -418,8 +470,10 @@ export async function refreshDraftInvoiceForTrip(
       [subtotal, taxAmount, total, 'Auto-generated invoice updated with trip selling price.', inv.id]
     );
     await query(
-      `UPDATE invoice_line_items SET unit_price = $1, total = $2 WHERE invoice_id = $3`,
-      [unitPrice, sellingPrice, inv.id]
+      `UPDATE invoice_line_items
+          SET unit_price = $1, total = $2, vat_rate = $3, vat_amount = $4
+        WHERE invoice_id = $5`,
+      [grossUnitPrice, subtotal, vatRate, taxAmount, inv.id]
     );
     return;
   }
@@ -440,10 +494,9 @@ export async function refreshDraftInvoiceForTrip(
     customer_name: customer,
     invoice_date: today,
     due_date: due,
-    tax_amount: taxAmount,
     notes: 'Auto-generated invoice created when trip selling price was set.',
     reference_trip_ids: [tripId],
-    line_items: [{ description, quantity, unit_price: unitPrice, trip_id: tripId }],
+    line_items: [{ description, quantity, unit_price: grossUnitPrice, vat_rate: vatRate, trip_id: tripId }],
   });
 }
 
@@ -793,6 +846,11 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
   fields.push('updated_at = NOW()');
   params.push(tripId, tenantId);
   await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
+
+  // Keep pax/type/count changes in step across the trip and its auto legs.
+  if (input.noOfPax !== undefined || input.vehicleType !== undefined || input.vehicleCount !== undefined) {
+    await syncVehicleRequirementsForTrip(tenantId, tripId, input.vehicleCount ?? null);
+  }
 
   if ((input as any).sellingPrice !== undefined) {
     try {

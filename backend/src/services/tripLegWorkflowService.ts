@@ -38,6 +38,7 @@ export interface StatusLeg {
   trip_vehicles_required: number | null;
   origin_location_id: string | null;
   destination_location_id: string | null;
+  overnight_flag?: boolean | null;
   assignment_json: Array<{
     id: string;
     busId: string;
@@ -400,11 +401,19 @@ export async function createAllowancesForLeg(tenantId: string, leg: StatusLeg): 
       WHERE tenant_id = $1 AND is_active = TRUE AND leg_type = $2
         AND (from_city IS NULL OR from_city = $3)
         AND (to_city IS NULL OR to_city = $4)
+        AND (overnight IS NULL OR overnight = $5)
       ORDER BY (from_city IS NOT NULL AND to_city IS NOT NULL) DESC,
                (from_city IS NOT NULL) DESC,
+               (overnight IS NOT NULL) DESC,
                amount DESC
       LIMIT 1`,
-    [tenantId, allowanceLegType(leg), cities?.from_city ?? null, cities?.to_city ?? null]
+    [
+      tenantId,
+      allowanceLegType(leg),
+      cities?.from_city ?? null,
+      cities?.to_city ?? null,
+      leg.overnight_flag ?? false,
+    ]
   );
   if (!rule) return 0;
 

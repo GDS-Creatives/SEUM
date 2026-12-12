@@ -16,7 +16,7 @@ const { assignLegSlots, getTravelTime, conflictsWithTravel } = require('../servi
 
 const legRow = (over: Record<string, any> = {}) => ({
   id: 'leg-1', tenant_id: TID, trip_id: 'trip-1', leg_no: 1, leg_code: 'TR-1-L1',
-  origin: 'Jeddah', destination: 'Makkah', leg_date: '2026-12-01', departure_time: '10:00',
+  origin: 'Jeddah', destination: 'Makkah', leg_date: '2027-01-15', departure_time: '10:00',
   arrival_time: '12:00', overnight_flag: false, route_type: 'arrival', leg_type: 'arrival',
   notes: null, status: 'scheduled', required_vehicle_count: 1, vehicle_type: 'Bus',
   source: 'auto', src_id: null, auto_key: null, auto_sig: null, started_at: null,

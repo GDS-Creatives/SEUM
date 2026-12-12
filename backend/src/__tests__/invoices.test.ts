@@ -86,6 +86,60 @@ describe('createInvoice', () => {
     expect(result.status).toBe('draft');
   });
 
+  it('computes VAT per line and stores the rate and amount', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce(null) // invoice number
+      .mockResolvedValueOnce(makeInvoiceRow()); // INSERT invoice
+    const inserted: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('INSERT INTO invoice_line_items')) inserted.push(params);
+      return Promise.resolve([]);
+    });
+    mockQueryOne.mockResolvedValueOnce(makeInvoiceRow());
+
+    await createInvoice(TID, {
+      customer_name: 'Acme', invoice_date: '2026-07-01', due_date: '2026-07-15',
+      line_items: [
+        { description: 'Transport', quantity: 1, unit_price: 1000, vat_rate: 15 },
+        { description: 'Exempt service', quantity: 1, unit_price: 500, vat_rate: 0, vat_reason: 'Exempt supply' },
+      ],
+    }, 'user-1');
+
+    expect(inserted).toHaveLength(2);
+    // INSERT params: invoice, description, qty, unit, net total, account,
+    // trip, vat_rate, vat_amount, vat_reason.
+    expect(inserted[0][7]).toBe(15);
+    expect(inserted[0][8]).toBe(150);
+    expect(inserted[0][4]).toBe(1000);
+    expect(inserted[1][7]).toBe(0);
+    expect(inserted[1][8]).toBe(0);
+    expect(inserted[1][9]).toBe('Exempt supply');
+  });
+
+  it('backs VAT out of a VAT-inclusive price instead of adding it on top', async () => {
+    jest.mocked(getTripSettings).mockResolvedValueOnce({ vatRate: 15, priceIncludesVat: true } as any);
+    mockQueryOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeInvoiceRow({ subtotal: '4000.00', tax_amount: '600.00', total: '4600.00' }));
+    const inserted: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('INSERT INTO invoice_line_items')) inserted.push(params);
+      return Promise.resolve([]);
+    });
+    mockQueryOne.mockResolvedValueOnce(makeInvoiceRow({ subtotal: '4000.00', tax_amount: '600.00', total: '4600.00' }));
+
+    const result = await createInvoice(TID, {
+      customer_name: 'Acme', invoice_date: '2026-07-01', due_date: '2026-07-15',
+      line_items: [{ description: 'Transport', quantity: 1, unit_price: 4600 }],
+    }, 'user-1');
+
+    expect(inserted[0][4]).toBe(4000); // net line total
+    expect(inserted[0][8]).toBe(600); // VAT portion
+    expect(result.subtotal).toBe(4000);
+    expect(result.taxAmount).toBe(600);
+    expect(result.total).toBe(4600);
+  });
+
   it('increments invoice number when previous exists', async () => {
     mockQueryOne
       .mockResolvedValueOnce({ invoice_number: 'INV-2026-0003' }) // last

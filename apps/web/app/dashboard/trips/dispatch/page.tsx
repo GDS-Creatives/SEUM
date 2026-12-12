@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
@@ -8,6 +8,7 @@ import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
 import LegAssignModal from "@/components/LegAssignModal";
 import DriverCalendarView from "@/components/DriverCalendarView";
 import { useSocketEvent } from "@/components/SocketProvider";
+import { rangeForView, groupLegsByBus, groupLegsByDay, timelinePosition, type DispatchViewMode } from "./viewUtils";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -51,13 +52,19 @@ export default function DailyDispatchPage() {
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const pageSize = 50;
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignLeg, setAssignLeg] = useState<Leg | null>(null);
   const [showCalendar, setShowCalendar] = useState(false);
   const [showScrollHint, setShowScrollHint] = useState(true);
   const [busAvailability, setBusAvailability] = useState<BusAvailability[]>([]);
   const [busLoading, setBusLoading] = useState(false);
+  const [viewMode, setViewMode] = useState<DispatchViewMode>("week");
+  const [selectedDate, setSelectedDate] = useState(today);
+  const legRequestSeq = useRef(0);
+  const busRequestSeq = useRef(0);
+  // Day and month views must load the whole visible range; only the week
+  // table paginates. The API caps pageSize at 200.
+  const pageSize = viewMode === "week" ? 50 : 200;
 
   const handleTableScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const { scrollLeft, scrollWidth, clientWidth } = e.currentTarget;
@@ -72,6 +79,10 @@ export default function DailyDispatchPage() {
   }, []);
 
   const fetchLegs = useCallback(async () => {
+    // Date range changes can produce overlapping requests. Only the newest
+    // response may update the table, otherwise an older request can overwrite
+    // the result the user just asked for (10 Dec report, item 8).
+    const seq = ++legRequestSeq.current;
     setLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
@@ -84,14 +95,18 @@ export default function DailyDispatchPage() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
+      if (seq !== legRequestSeq.current) return;
       if (json.success) {
         setLegs(json.data);
         setTotal(json.meta.total);
       }
-    } catch {} finally { setLoading(false); }
-  }, [page, search, statusFilter, dateFrom, dateTo]);
+    } catch {} finally {
+      if (seq === legRequestSeq.current) setLoading(false);
+    }
+  }, [page, pageSize, search, statusFilter, dateFrom, dateTo]);
 
   const fetchBusAvailability = useCallback(async () => {
+    const seq = ++busRequestSeq.current;
     setBusLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
@@ -102,10 +117,13 @@ export default function DailyDispatchPage() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
+      if (seq !== busRequestSeq.current) return;
       if (json.success) {
         setBusAvailability(json.data);
       }
-    } catch {} finally { setBusLoading(false); }
+    } catch {} finally {
+      if (seq === busRequestSeq.current) setBusLoading(false);
+    }
   }, [dateFrom, dateTo]);
 
   useEffect(() => { fetchLegs(); }, [fetchLegs]);
@@ -120,6 +138,19 @@ export default function DailyDispatchPage() {
       return leg;
     }));
   });
+
+  function applyView(mode: DispatchViewMode, date = selectedDate) {
+    const range = rangeForView(mode, date);
+    setViewMode(mode);
+    setDateFrom(range.startDate);
+    setDateTo(range.endDate);
+    setPage(1);
+  }
+
+  function changeSelectedDate(value: string) {
+    setSelectedDate(value);
+    applyView(viewMode, value);
+  }
 
   const handleSearch = () => { setPage(1); fetchLegs(); };
 
@@ -162,25 +193,31 @@ export default function DailyDispatchPage() {
     setAssignOpen(true);
   }
 
+  function busStatusKey(status: string): string {
+    const key = status === "in_maintenance" ? "inMaintenance"
+      : status === "out_of_service" ? "outOfService"
+        : status === "document_expired" ? "documentExpired"
+          : status;
+    return `trips.dispatch.${key}`;
+  }
+
+  function busStatusColor(status: string): string {
+    return status === "available" ? "#10b981"
+      : status === "busy" ? "#f59e0b"
+        : status === "in_maintenance" ? "#ef4444"
+          : status === "out_of_service" ? "#6b7280"
+            : status === "document_expired" ? "#f97316"
+              : "#6b7280";
+  }
+
   function legBusList(leg: Leg) {
     if (leg.assignedBusCount === 0) return <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>;
     return (
       <div style={{ fontSize: 11, lineHeight: 1.4 }}>
         {leg.assignments.map((a: any) => {
           const busAvail = busAvailability.find((b) => b.id === a.busId || b.plateNumber === a.plateNumber);
-          const statusKey = busAvail?.status
-            ? `trips.dispatch.${busAvail.status === "in_maintenance" ? "inMaintenance"
-                : busAvail.status === "out_of_service" ? "outOfService"
-                : busAvail.status === "document_expired" ? "documentExpired"
-                : busAvail.status}`
-            : "";
-          const statusLabel = statusKey ? t(statusKey) : "";
-          const statusColor = busAvail?.status === "available" ? "#10b981"
-            : busAvail?.status === "busy" ? "#f59e0b"
-            : busAvail?.status === "in_maintenance" ? "#ef4444"
-            : busAvail?.status === "out_of_service" ? "#6b7280"
-            : busAvail?.status === "document_expired" ? "#f97316"
-            : "#6b7280";
+          const statusLabel = busAvail ? t(busStatusKey(busAvail.status)) : "";
+          const statusColor = busAvail ? busStatusColor(busAvail.status) : "#6b7280";
           return (
             <div key={a.id} className={styles.busChip}>
               {a.plateNumber || a.busId}
@@ -205,6 +242,97 @@ export default function DailyDispatchPage() {
                 : t("trips.dispatch.warnVehicleCount")}
           </span>
         ))}
+      </div>
+    );
+  }
+
+  const busGroups = groupLegsByBus(viewMode === "day" ? legs.filter((leg) => leg.legDate === dateFrom) : legs);
+  const dayGroups = groupLegsByDay(legs);
+  const monthStart = new Date(`${dateFrom.slice(0, 7)}-01T00:00:00Z`);
+  const monthDayCount = new Date(
+    Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  const monthCells: (string | null)[] = [
+    ...Array.from({ length: monthStart.getUTCDay() }, () => null),
+    ...Array.from({ length: monthDayCount }, (_, index) => {
+      const day = new Date(monthStart);
+      day.setUTCDate(index + 1);
+      return day.toISOString().slice(0, 10);
+    }),
+  ];
+
+  function renderDayTimeline() {
+    if (loading) return <div className={styles.tableEmpty}>{t("trips.dispatch.loading")}</div>;
+    if (busGroups.size === 0) return <div className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</div>;
+    return (
+      <div className={styles.timeline}>
+        {Array.from(busGroups.entries()).map(([busId, busLegs]) => {
+          const assignment = busLegs[0]?.assignments?.find((a: any) => a.busId === busId);
+          const availability = busAvailability.find((bus) => bus.id === busId);
+          const plate = assignment?.plateNumber || availability?.plateNumber || (busId === "unassigned" ? t("trips.dispatch.unassigned") : busId);
+          return (
+            <div key={busId} className={styles.timelineBus}>
+              <div className={styles.timelineBusHeader}>
+                <span>{plate}</span>
+                <span className={styles.timelineBusMeta}>
+                  {availability?.vehicleType || ""} {availability ? `· ${t(busStatusKey(availability.status))}` : ""} · {busLegs.length} {t("trips.dispatch.legsSummary")}
+                </span>
+              </div>
+              <div className={styles.timelineHours}>
+                {Array.from({ length: 19 }, (_, index) => (
+                  <div key={index} className={styles.timelineHour}>{String(index + 5).padStart(2, "0")}:00</div>
+                ))}
+              </div>
+              <div className={styles.timelineGrid}>
+                {Array.from({ length: 19 }, (_, index) => <div key={index} className={styles.timelineCell} style={{ gridRow: 1 }} />)}
+                {busLegs.map((leg) => {
+                  const position = timelinePosition(leg);
+                  return (
+                    <div
+                      key={leg.id}
+                      className={styles.timelineLeg}
+                      style={{ gridColumn: `${position.column} / span ${position.span}`, gridRow: 1 }}
+                      onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}
+                      title={`${leg.origin} → ${leg.destination}`}
+                    >
+                      <span className={styles.timelineLegTitle}>
+                        {leg.departureTime?.slice(0, 5) || "—"}{leg.arrivalTime ? `–${leg.arrivalTime.slice(0, 5)}` : ""} · {leg.legCode || `S${leg.legNo}`}
+                      </span>
+                      <span className={styles.timelineLegMeta}>{leg.tripNumber} · {leg.origin} → {leg.destination}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function renderMonthView() {
+    if (loading) return <div className={styles.tableEmpty}>{t("trips.dispatch.loading")}</div>;
+    return (
+      <div className={styles.monthGrid}>
+        {monthCells.map((date, index) => date ? (
+          <div key={date} className={styles.monthDay}>
+            <div className={styles.monthDayNumber}>{Number(date.slice(8, 10))}</div>
+            {(dayGroups.get(date) || []).map((leg) => (
+              <div
+                key={leg.id}
+                className={styles.monthLeg}
+                style={{ borderLeft: `3px solid ${statusColor(leg.status)}` }}
+                onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}
+                title={`${leg.origin} → ${leg.destination}`}
+              >
+                <span className={styles.monthLegTime}>
+                  {leg.departureTime?.slice(0, 5) || "—"}{leg.arrivalTime ? `–${leg.arrivalTime.slice(0, 5)}` : ""} · {leg.legCode || `S${leg.legNo}`}
+                </span>
+                <span className={styles.monthLegRoute}>{leg.tripNumber} · {leg.origin} → {leg.destination}</span>
+              </div>
+            ))}
+          </div>
+        ) : <div key={`empty-${index}`} className={`${styles.monthDay} ${styles.monthDayMuted}`} />)}
       </div>
     );
   }
@@ -235,6 +363,26 @@ export default function DailyDispatchPage() {
         </div>
       </div>
 
+      <div className={styles.viewControls}>
+        {(["day", "week", "month"] as DispatchViewMode[]).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            className={`${styles.viewButton} ${viewMode === mode ? styles.viewButtonActive : ""}`}
+            onClick={() => applyView(mode)}
+          >
+            {t(`trips.dispatch.view${mode.charAt(0).toUpperCase() + mode.slice(1)}`)}
+          </button>
+        ))}
+        <input
+          type="date"
+          className={styles.viewDateInput}
+          value={selectedDate}
+          onChange={(event) => changeSelectedDate(event.target.value)}
+          aria-label={t("trips.dispatch.selectDate")}
+        />
+      </div>
+
       <div className={styles.controls}>
         <div className={styles.dateWrap}>
           <label className={styles.controlLabel}>{t("trips.dispatch.dateRange")}</label>
@@ -261,6 +409,7 @@ export default function DailyDispatchPage() {
         </div>
       </div>
 
+      {viewMode === "day" ? renderDayTimeline() : viewMode === "month" ? renderMonthView() : (
       <div className={styles.tableWrapContainer} onScroll={handleTableScroll}>
         <div className={styles.tableWrap}>
           <div className={`${styles.scrollHint} ${showScrollHint ? styles.scrollHintVisible : ''}`}>
@@ -360,8 +509,9 @@ export default function DailyDispatchPage() {
         </table>
         </div>
       </div>
+      )}
 
-      {totalPages > 1 && (
+      {viewMode === "week" && totalPages > 1 && (
         <div className={styles.pagination}>
           <button disabled={page <= 1} onClick={() => setPage(page - 1)}>{t("trips.list.prev")}</button>
           <span>{t("trips.list.page")} {page} {t("trips.list.of")} {totalPages}</span>

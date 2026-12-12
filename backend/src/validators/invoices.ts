@@ -6,7 +6,14 @@ const lineItemSchema = z.object({
   unit_price: z.number().min(0).default(0),
   account_id: z.string().uuid().optional(),
   trip_id: z.string().uuid().optional(),
-});
+  /** VAT rate for this line. Defaults to the company rate when omitted. */
+  vat_rate: z.number().min(0).max(100).optional(),
+  /** Required when vat_rate is 0 (zero-rated or exempt supply). */
+  vat_reason: z.string().max(500).optional(),
+}).refine(
+  (line) => line.vat_rate !== 0 || !!line.vat_reason?.trim(),
+  { message: 'A reason is required when VAT is 0%', path: ['vat_reason'] },
+);
 
 export const createInvoiceSchema = z.object({
   customer_name: z.string().min(1).max(255),

@@ -4,10 +4,11 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { useLanguage } from "@/lib/i18n";
+import { useLanguage, localeOf } from "@/lib/i18n";
 import { COUNTRIES, countryLabel } from "@/lib/countries";
 import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
+import { api } from "@/services/api";
 import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource } from "./tripLegs";
 import styles from "./TripForm.module.css";
 
@@ -68,7 +69,7 @@ function formFromTrip(trip: any) {
     vehicleCount: trip.vehicleCount != null ? String(trip.vehicleCount) : "",
     groupLeader: trip.groupLeader || "",
     groupLeaderNo: trip.groupLeaderNo || "",
-    nationality: trip.nationality || "",
+    nationality: COUNTRIES.some(c => c.en === (trip.nationality || "")) ? trip.nationality : "",
     agent: trip.agent || trip.agentCompanyName || trip.agentName || "",
     agentId: trip.agentId || null,
     sellingPrice: trip.sellingPrice != null ? String(trip.sellingPrice) : "",
@@ -117,6 +118,8 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [error, setError] = useState("");
   const [draftNote, setDraftNote] = useState<"" | "saved" | "restored" | "regenerated">("");
   const [arrivalBuffers, setArrivalBuffers] = useState<Record<string, number> | undefined>(undefined);
+  const [departureBuffers, setDepartureBuffers] = useState<{ international?: number; domestic?: number } | undefined>(undefined);
+  const [departureTravelMin, setDepartureTravelMin] = useState<number | undefined>(undefined);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [form, setForm] = useState<any>({
     notes: "",
@@ -182,6 +185,9 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         const [agentsRes, tripRes, settingsRes] = await Promise.all([agentsPromise, tripPromise, settingsPromise]);
         if (settingsRes?.success && settingsRes.data?.trip?.exitBufferMin) {
           setArrivalBuffers(settingsRes.data.trip.exitBufferMin);
+        }
+        if (settingsRes?.success && settingsRes.data?.trip?.departureBufferMin) {
+          setDepartureBuffers(settingsRes.data.trip.departureBufferMin);
         }
         if (agentsRes.success) {
           const list = Array.isArray(agentsRes.data) ? agentsRes.data : [];
@@ -277,6 +283,31 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     setForm((f: any) => ({ ...f, hotels: f.hotels.map((x: any, i: number) => i === idx ? { ...x, [key]: value } : x) }));
   }
 
+  // Resolve hotel-to-airport drive time from the company-managed travel-time table.
+  useEffect(() => {
+    const departure = (form.flights || []).find((flight: any) => flight.flightType === "departure");
+    const lastHotel = (form.hotels || []).filter((hotel: any) => hotel.city || hotel.hotel).slice(-1)[0];
+    if (!departure?.from || !lastHotel?.city) {
+      setDepartureTravelMin(undefined);
+      return;
+    }
+
+    let cancelled = false;
+    const params = new URLSearchParams({ from: lastHotel.city, to: departure.from });
+    api
+      .get<{ from: string; to: string; minutes: number | null }>(`/settings/travel-times/lookup?${params}`)
+      .then((result) => {
+        if (!cancelled) {
+          setDepartureTravelMin(result.minutes != null ? Number(result.minutes) : undefined);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDepartureTravelMin(undefined);
+      });
+
+    return () => { cancelled = true; };
+  }, [form.flights, form.hotels]);
+
   // Track if this is the initial mount to avoid re-running mergeAutoLegs on load.
   // mergeAutoLegs only runs when flights/hotels change after mount.
   const isInitialMount = useRef(true);
@@ -293,13 +324,13 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       isInitialMount.current = false;
       return;
     }
-    setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers) }));
-  }, [form.flights, form.hotels, settingsLoaded, arrivalBuffers]);
+    setForm((f: any) => ({ ...f, legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers, { departureTravelMin, departureBufferMin: departureBuffers }) }));
+  }, [form.flights, form.hotels, settingsLoaded, arrivalBuffers, departureTravelMin, departureBuffers]);
 
   function regenerateLegs() {
     setForm((f: any) => ({
       ...f,
-      legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers),
+      legs: mergeAutoLegs(f.legs || [], f.flights || [], f.hotels || [], arrivalBuffers, { departureTravelMin, departureBufferMin: departureBuffers }),
     }));
     setDraftNote("regenerated");
   }
@@ -332,7 +363,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     if (!w) { setError(t("trips.new.pdfBlocked")); return; }
     const dir = lang === "ar" ? "rtl" : "ltr";
     const money = form.sellingPrice !== "" && form.sellingPrice != null
-      ? `${Number(form.sellingPrice).toLocaleString(lang === "ar" ? "ar-SA" : "en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`
+      ? `${Number(form.sellingPrice).toLocaleString(localeOf(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`
       : "";
     const rows = ([
       [t("trips.new.agent"), form.agent],
@@ -363,7 +394,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   .foot{margin-top:24px;font-size:9px;color:#888;border-top:1px solid #eee;padding-top:8px;text-align:center}
   @media print{body{margin:10mm}}
 </style></head><body>
-  <div class="head"><div><div class="brand">SEUM</div><div class="sub">${esc(t("trips.new.pdfTitle"))}</div></div><div class="meta">${esc(new Date().toLocaleString(lang === "ar" ? "ar-SA" : "en-GB"))}</div></div>
+  <div class="head"><div><div class="brand">SEUM</div><div class="sub">${esc(t("trips.new.pdfTitle"))}</div></div><div class="meta">${esc(new Date().toLocaleString(localeOf(lang)))}</div></div>
   <h1>${esc(form.tripTitle || t("trips.new.pdfUntitled"))}</h1>
   ${rows.length ? `<table>${rows.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("")}</table>` : ""}
   ${groups.length ? `<h2>${esc(t("trips.new.groupsTitle"))}</h2><table class="data">${tableHead(t("trips.new.group"), t("trips.new.groupNo"), t("trips.new.noOfPax"))}${groups.map((g: any, i: number) => `<tr><td>${i + 1}</td><td>${esc(g.groupNo)}</td><td>${esc(g.noOfPax)}</td></tr>`).join("")}</table>` : ""}
@@ -410,9 +441,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         notes: form.notes || undefined,
         legs,
       };
-      ["tripTitle", "vehicleType", "groupLeader", "groupLeaderNo", "nationality", "agent"].forEach(k => {
+      ["tripTitle", "vehicleType", "groupLeader", "groupLeaderNo"].forEach(k => {
         if (form[k]) body[k] = form[k];
       });
+      if (validNationality) body.nationality = validNationality;
+      if (form.agent) body.agent = form.agent;
       if (form.vehicleCount) body.vehicleCount = Number(form.vehicleCount);
       if (form.agentId) body.agentId = form.agentId;
       // Groups (group no + pax each) + flat fields from first group for legacy readers
@@ -439,9 +472,10 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
 
       if (isEdit) {
         // Edit sends every editable field, including empty ones, so clearing a field persists.
-        ["tripTitle", "vehicleType", "groupLeader", "groupLeaderNo", "nationality"].forEach(k => {
+        ["tripTitle", "vehicleType", "groupLeader", "groupLeaderNo"].forEach(k => {
           body[k] = form[k] || "";
         });
+        body.nationality = validNationality || "";
         body.notes = form.notes || "";
         // Always send the agent link so clearing it also clears the cached display name.
         body.agentId = form.agentId || null;
@@ -475,6 +509,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
 
   const linkedAgent = form.agentId ? agents.find((a: any) => a.id === form.agentId) : null;
   const nationalityIsListed = COUNTRIES.some(c => c.en === form.nationality);
+  const validNationality = nationalityIsListed ? form.nationality : "";
   const totalPax = (form.groups || []).reduce((sum: number, g: any) => sum + (parseInt(g.noOfPax, 10) || 0), 0);
 
   return (
@@ -536,7 +571,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
                               type="button"
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                setForm((f: any) => ({ ...f, agentId: a.id, agent: a.displayName, nationality: a.nationality || f.nationality }));
+                                setForm((f: any) => ({ ...f, agentId: a.id, agent: a.displayName }));
                                 setAgentSearch(a.displayName);
                                 setShowAgentDropdown(false);
                               }}
@@ -574,16 +609,10 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
           </div>
           <div className={styles.field}>
             <label className={styles.label}>{t("trips.new.nationality")}</label>
-            <select value={form.nationality} onChange={(e) => setForm((f: any) => ({ ...f, nationality: e.target.value }))}>
+            <select value={validNationality} onChange={(e) => setForm((f: any) => ({ ...f, nationality: e.target.value }))}>
               <option value="">{t("trips.new.selectNationality")}</option>
-              {form.nationality && !nationalityIsListed && (
-                <option value={form.nationality}>{form.nationality}</option>
-              )}
               {COUNTRIES.map(c => <option key={c.code} value={c.en}>{countryLabel(c, lang)}</option>)}
             </select>
-            {linkedAgent?.nationality && (
-              <span style={{ fontSize: 10, color: 'var(--color-text-tertiary)', marginTop: 3 }}>{t("trips.new.nationalityFromAgent")}</span>
-            )}
           </div>
         </div>
 

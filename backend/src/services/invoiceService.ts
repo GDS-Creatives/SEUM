@@ -21,6 +21,7 @@ interface LineItemRow {
   id: string; invoice_id: string; description: string;
   quantity: string; unit_price: string; total: string;
   account_id: string | null; trip_id: string | null;
+  vat_rate: string | null; vat_amount: string | null; vat_reason: string | null;
 }
 
 function mapInvoice(r: InvoiceRow) {
@@ -45,6 +46,9 @@ function mapLineItem(r: LineItemRow) {
     id: r.id, invoiceId: r.invoice_id, description: r.description,
     quantity: parseFloat(r.quantity), unitPrice: parseFloat(r.unit_price),
     total: parseFloat(r.total),
+    vatRate: r.vat_rate != null ? parseFloat(r.vat_rate) : null,
+    vatAmount: r.vat_amount != null ? parseFloat(r.vat_amount) : null,
+    vatReason: r.vat_reason || null,
     accountId: r.account_id, tripId: r.trip_id,
   };
 }
@@ -79,9 +83,38 @@ async function nextQuotationNumber(tenantId: string): Promise<string> {
   return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 }
 
-function computeTotals(lines: { quantity: number; unit_price: number }[]) {
-  const subtotal = lines.reduce((s, l) => s + l.quantity * l.unit_price, 0);
-  return subtotal;
+interface InvoiceLineInput {
+  description: string; quantity: number; unit_price: number;
+  account_id?: string; trip_id?: string;
+  vat_rate?: number; vat_reason?: string;
+}
+
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Manual invoices carry a VAT rate per line, not a typed tax amount.
+ * `unit_price` is gross when the company prices include VAT, otherwise net.
+ * Historical lines keep their stored values; this only applies to new writes.
+ */
+function computeInvoiceAmounts(
+  lines: InvoiceLineInput[],
+  defaultVatRate: number,
+  priceIncludesVat: boolean,
+) {
+  let subtotal = 0;
+  let taxAmount = 0;
+  const computed = lines.map((line) => {
+    const vatRate = line.vat_rate ?? defaultVatRate;
+    const entered = line.quantity * line.unit_price;
+    const net = priceIncludesVat ? round2(entered / (1 + vatRate / 100)) : round2(entered);
+    const vat = round2(priceIncludesVat ? entered - net : net * vatRate / 100);
+    subtotal = round2(subtotal + net);
+    taxAmount = round2(taxAmount + vat);
+    return { ...line, vatRate, net, vat };
+  });
+  return { lines: computed, subtotal, taxAmount, total: round2(subtotal + taxAmount) };
 }
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
@@ -106,7 +139,7 @@ export async function createInvoice(
     customer_name: string; customer_contact?: string;
     invoice_date: string; due_date: string;
     tax_amount?: number; reference_trip_ids?: string[]; notes?: string;
-    line_items: { description: string; quantity: number; unit_price: number; account_id?: string; trip_id?: string }[];
+    line_items: InvoiceLineInput[];
   },
   createdBy?: string,
 ) {
@@ -115,34 +148,25 @@ export async function createInvoice(
   const vatRate = settings.vatRate ?? 15;
   const priceIncludesVat = settings.priceIncludesVat ?? false;
 
-  const subtotal = computeTotals(input.line_items);
-  let taxAmount: number;
-  let storedSubtotal: number;
-
-  if (priceIncludesVat) {
-    // Input subtotal includes VAT: back-calculate VAT portion.
-    taxAmount = parseFloat((subtotal * vatRate / (100 + vatRate)).toFixed(2));
-    storedSubtotal = parseFloat((subtotal - taxAmount).toFixed(2));
-  } else {
-    taxAmount = parseFloat((subtotal * vatRate / 100).toFixed(2));
-    storedSubtotal = subtotal;
-  }
-  const total = priceIncludesVat ? subtotal : parseFloat((storedSubtotal + taxAmount).toFixed(2));
+  // VAT is derived per line; the legacy invoice-level tax_amount is ignored.
+  const amounts = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
 
   const invoice = await queryOne<InvoiceRow>(
     `INSERT INTO invoices (tenant_id, invoice_number, customer_name, customer_contact, invoice_date, due_date, subtotal, tax_amount, total, reference_trip_ids, notes, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [tenantId, invoiceNumber, input.customer_name, input.customer_contact || null,
-     input.invoice_date, input.due_date, storedSubtotal, taxAmount, total,
+     input.invoice_date, input.due_date, amounts.subtotal, amounts.taxAmount, amounts.total,
      input.reference_trip_ids ? `{${input.reference_trip_ids.join(',')}}` : null,
      input.notes || null, createdBy || null],
   );
 
-  for (const line of input.line_items) {
-    const lineTotal = line.quantity * line.unit_price;
+  for (const line of amounts.lines) {
     await query(
-      `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price, total, account_id, trip_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [invoice!.id, line.description, line.quantity, line.unit_price, lineTotal, line.account_id || null, line.trip_id || null],
+      `INSERT INTO invoice_line_items
+         (invoice_id, description, quantity, unit_price, total, account_id, trip_id, vat_rate, vat_amount, vat_reason)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [invoice!.id, line.description, line.quantity, line.unit_price, line.net,
+       line.account_id || null, line.trip_id || null, line.vatRate, line.vat, line.vat_reason || null],
     );
   }
 
@@ -222,7 +246,7 @@ export async function updateInvoice(tenantId: string, id: string, input: {
   customer_name?: string; customer_contact?: string;
   invoice_date?: string; due_date?: string;
   tax_amount?: number; reference_trip_ids?: string[]; notes?: string;
-  line_items?: { description: string; quantity: number; unit_price: number; account_id?: string; trip_id?: string }[];
+  line_items?: InvoiceLineInput[];
 }) {
   const existing = await queryOne<InvoiceRow>(
     'SELECT id, status FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
@@ -247,37 +271,25 @@ export async function updateInvoice(tenantId: string, id: string, input: {
   }
 
   if (input.line_items) {
-    await query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [id]);
-    for (const line of input.line_items) {
-      const lineTotal = line.quantity * line.unit_price;
-      await query(
-        `INSERT INTO invoice_line_items (invoice_id, description, quantity, unit_price, total, account_id, trip_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [id, line.description, line.quantity, line.unit_price, lineTotal, line.account_id || null, line.trip_id || null],
-      );
-    }
-    const lines = input.line_items;
-    const subtotal = computeTotals(lines);
-
-    // Calculate VAT automatically from company settings
     const settings = await getTripSettings(tenantId);
     const vatRate = settings.vatRate ?? 15;
     const priceIncludesVat = settings.priceIncludesVat ?? false;
+    const amounts = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
 
-    let taxAmount: number;
-    let storedSubtotal: number;
-
-    if (priceIncludesVat) {
-      taxAmount = parseFloat((subtotal * vatRate / (100 + vatRate)).toFixed(2));
-      storedSubtotal = parseFloat((subtotal - taxAmount).toFixed(2));
-    } else {
-      taxAmount = parseFloat((subtotal * vatRate / 100).toFixed(2));
-      storedSubtotal = subtotal;
+    await query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [id]);
+    for (const line of amounts.lines) {
+      await query(
+        `INSERT INTO invoice_line_items
+           (invoice_id, description, quantity, unit_price, total, account_id, trip_id, vat_rate, vat_amount, vat_reason)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [id, line.description, line.quantity, line.unit_price, line.net,
+         line.account_id || null, line.trip_id || null, line.vatRate, line.vat, line.vat_reason || null],
+      );
     }
-    const total = priceIncludesVat ? subtotal : parseFloat((storedSubtotal + taxAmount).toFixed(2));
 
-    fields.push(`subtotal = $${idx}`); values.push(storedSubtotal); idx++;
-    fields.push(`tax_amount = $${idx}`); values.push(taxAmount); idx++;
-    fields.push(`total = $${idx}`); values.push(total); idx++;
+    fields.push(`subtotal = $${idx}`); values.push(amounts.subtotal); idx++;
+    fields.push(`tax_amount = $${idx}`); values.push(amounts.taxAmount); idx++;
+    fields.push(`total = $${idx}`); values.push(amounts.total); idx++;
   }
 
   if (fields.length > 0) {

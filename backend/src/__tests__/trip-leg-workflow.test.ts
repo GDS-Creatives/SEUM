@@ -527,6 +527,17 @@ describe('driver allowances on completion', () => {
     );
   });
 
+  it('matches allowance rules using the leg overnight flag', async () => {
+    mockDb({ allowanceDrivers: [{ driver_id: 'drv-1' }], allowanceInserts: [{ id: 'allowance-1' }] });
+    mockQueryOne
+      .mockResolvedValueOnce({ from_city: 'Jeddah', to_city: 'Makkah' })
+      .mockResolvedValueOnce({ id: 'rule-overnight', amount: '80.00' });
+
+    await expect(workflow.createAllowancesForLeg(TID, baseLeg({ overnight_flag: true }))).resolves.toBe(1);
+    expect(mockQueryOne.mock.calls[1][0]).toContain('overnight IS NULL OR overnight = $5');
+    expect(mockQueryOne.mock.calls[1][1]).toEqual([TID, 'arrival', 'Jeddah', 'Makkah', true]);
+  });
+
   it('creates nothing when no driver is assigned', async () => {
     mockDb({ allowanceDrivers: [] });
     await expect(workflow.createAllowancesForLeg(TID, baseLeg())).resolves.toBe(0);

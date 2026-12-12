@@ -23,7 +23,7 @@ const legRow = (over: Record<string, any> = {}) => ({
   leg_code: 'TR-1-L1',
   origin: 'Jeddah',
   destination: 'Makkah',
-  leg_date: '2026-12-01',
+  leg_date: '2027-01-15',
   departure_time: '10:00',
   arrival_time: '12:00',
   overnight_flag: false,

@@ -1,0 +1,80 @@
+.card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  margin-bottom: 16px;
+}
+.cardHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cardHeading { display: flex; align-items: center; gap: 8px; }
+.icon { color: var(--color-primary); flex-shrink: 0; }
+.cardTitle { margin: 0; font-size: 15px; font-weight: 650; color: var(--color-text-primary); }
+.cardHint { margin: 4px 0 18px; font-size: 12.5px; color: var(--color-text-secondary); line-height: 1.5; }
+.notice { font-size: 12.5px; color: var(--color-success-text); }
+.error {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+  border: 1px solid var(--color-danger-border); background: var(--color-danger-light);
+  color: var(--color-danger-text); border-radius: var(--radius-md);
+  margin-bottom: 14px; font-size: 12.5px; line-height: 1.5;
+}
+.error svg { flex-shrink: 0; margin-top: 1px; }
+.loading { padding: 24px; text-align: center; color: var(--color-text-secondary); font-size: 13px; }
+.seasonForm { display: grid; grid-template-columns: 1fr 1fr 150px 150px 100px; gap: 12px; align-items: end; }
+.rateForm { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 12px; align-items: end; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { font-size: 12.5px; font-weight: 600; color: var(--color-text-secondary); }
+.input, .select {
+  width: 100%; padding: 9px 12px; border: 1px solid var(--color-border);
+  border-radius: var(--radius-md); background: var(--color-bg-primary);
+  color: var(--color-text-primary); font-size: 14px; outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.input:focus, .select:focus { border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-primary-alpha); }
+.input:disabled, .select:disabled { opacity: 0.6; cursor: not-allowed; }
+.checkField { display: flex; align-items: center; gap: 7px; min-height: 39px; font-size: 12.5px; color: var(--color-text-primary); }
+.checkField input { width: 16px; height: 16px; }
+.formActions { display: flex; gap: 8px; align-items: center; }
+.addBtn, .secondaryBtn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 9px 16px; border-radius: var(--radius-md); font-size: 13px;
+  font-weight: 600; white-space: nowrap; cursor: pointer; transition: opacity 0.15s;
+}
+.addBtn { border: none; background: var(--color-primary); color: white; }
+.secondaryBtn { border: 1px solid var(--color-border); background: var(--color-bg-primary); color: var(--color-text-primary); }
+.addBtn:hover:not(:disabled), .secondaryBtn:hover:not(:disabled) { opacity: 0.85; }
+.addBtn:disabled, .secondaryBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.empty {
+  margin-top: 18px; padding: 24px; text-align: center; border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md); color: var(--color-text-tertiary); font-size: 13px;
+}
+.tableWrap { margin-top: 18px; overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th {
+  text-align: start; font-size: 11.5px; font-weight: 650; text-transform: uppercase;
+  letter-spacing: 0.03em; color: var(--color-text-tertiary); background: var(--color-bg-primary);
+  padding: 9px 12px; border-bottom: 1px solid var(--color-border); white-space: nowrap;
+}
+.table td { padding: 10px 12px; border-bottom: 1px solid var(--color-border); color: var(--color-text-primary); vertical-align: middle; }
+.table tbody tr:last-child td { border-bottom: none; }
+.actionsCol { width: 78px; text-align: end; white-space: nowrap; }
+.iconBtn, .deleteBtn {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  border: 1px solid transparent; border-radius: var(--radius-md); background: transparent;
+  color: var(--color-text-tertiary); cursor: pointer; transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.iconBtn:hover:not(:disabled) { color: var(--color-primary); background: var(--color-primary-alpha); border-color: var(--color-primary); }
+.deleteBtn:hover:not(:disabled) { color: var(--color-danger-text); background: var(--color-danger-light); border-color: var(--color-danger-border); }
+.iconBtn:disabled, .deleteBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.activeBadge, .inactiveBadge { display: inline-flex; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.activeBadge { color: var(--color-success-text); background: var(--color-success-light); }
+.inactiveBadge { color: var(--color-text-secondary); background: var(--color-bg-primary); }
+
+@media (max-width: 1100px) {
+  .seasonForm { grid-template-columns: repeat(3, minmax(140px, 1fr)); }
+  .rateForm { grid-template-columns: repeat(3, minmax(140px, 1fr)); }
+}
+@media (max-width: 720px) {
+  .seasonForm, .rateForm { grid-template-columns: 1fr; }
+  .formActions { width: 100%; }
+  .addBtn, .secondaryBtn { flex: 1; }
+}

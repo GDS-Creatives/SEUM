@@ -15,6 +15,8 @@ export interface TripSettings {
   maxDrivingHoursPerDay: number;
   minRestHours: number;
   breakWarningHours: number;
+  /** Block driving/rest violations, or permit them only with a written reason. */
+  drivingRestOverridePolicy: 'block' | 'allow_with_reason';
   licenseWarningDays: number;
   unassignedAlertHours: number;
   /** Default VAT percentage for new invoice lines. */
@@ -43,6 +45,7 @@ export const DEFAULT_TRIP_SETTINGS: TripSettings = {
   maxDrivingHoursPerDay: 10,
   minRestHours: 8,
   breakWarningHours: 4.5,
+  drivingRestOverridePolicy: 'allow_with_reason',
   licenseWarningDays: 30,
   unassignedAlertHours: 12,
   vatRate: 15,
@@ -97,6 +100,10 @@ export function mergeTripSettings(
     minRestHours: typeof patch.minRestHours === 'number' ? patch.minRestHours : base.minRestHours,
     breakWarningHours:
       typeof patch.breakWarningHours === 'number' ? patch.breakWarningHours : base.breakWarningHours,
+    drivingRestOverridePolicy:
+      patch.drivingRestOverridePolicy === 'block' || patch.drivingRestOverridePolicy === 'allow_with_reason'
+        ? patch.drivingRestOverridePolicy
+        : base.drivingRestOverridePolicy,
     licenseWarningDays:
       typeof patch.licenseWarningDays === 'number' ? patch.licenseWarningDays : base.licenseWarningDays,
     unassignedAlertHours:

@@ -196,6 +196,7 @@ CREATE TABLE IF NOT EXISTS allowance_rules (
   from_city VARCHAR(100),
   to_city VARCHAR(100),
   amount NUMERIC(12, 2) NOT NULL,
+  overnight BOOLEAN,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -412,6 +413,7 @@ ALTER TABLE invoices ADD CONSTRAINT invoices_status_check
 ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS leg_id UUID REFERENCES trip_legs(id) ON DELETE SET NULL;
 ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS vat_rate NUMERIC(5, 2);
 ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS vat_amount NUMERIC(12, 2);
+ALTER TABLE invoice_line_items ADD COLUMN IF NOT EXISTS vat_reason TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_invoice_lines_leg ON invoice_line_items(leg_id);
 

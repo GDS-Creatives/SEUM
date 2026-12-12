@@ -1178,11 +1178,82 @@ export function conflictsWithTravel(
   return aS < (t2m(bEnd) ?? bS + 120) && bS < aEffectiveEnd;
 }
 
+interface DrivingRestWindow {
+  id?: string;
+  leg_id?: string;
+  leg_code?: string | null;
+  departure_time: string | null;
+  arrival_time: string | null;
+}
+
+function drivingMinutes(window: DrivingRestWindow): number {
+  const start = t2m(window.departure_time);
+  if (start === null) return 0;
+  let end = t2m(window.arrival_time) ?? start;
+  if (end < start) end += 24 * 60;
+  return Math.max(0, end - start);
+}
+
+/** Evaluate the candidate together with the driver's existing duties. */
+export function evaluateDrivingRestCandidate(
+  candidate: DrivingRestWindow,
+  existing: DrivingRestWindow[],
+  limits: { maxDrivingHoursPerDay: number; minRestHours: number },
+): string[] {
+  const candidateId = candidate.id ?? candidate.leg_id ?? 'candidate';
+  const windows = [...existing, { ...candidate, id: candidateId }]
+    .sort((a, b) => (t2m(a.departure_time) ?? 86400) - (t2m(b.departure_time) ?? 86400));
+  const violations: string[] = [];
+  const totalMinutes = windows.reduce((sum, window) => sum + drivingMinutes(window), 0);
+  const totalHours = totalMinutes / 60;
+  if (totalHours > limits.maxDrivingHoursPerDay) {
+    violations.push(
+      `total driving ${totalHours.toFixed(1)}h exceeds the ${limits.maxDrivingHoursPerDay}h daily limit`,
+    );
+  }
+
+  for (let index = 0; index < windows.length - 1; index += 1) {
+    const previous = windows[index];
+    const next = windows[index + 1];
+    const previousId = previous.id ?? previous.leg_id;
+    const nextId = next.id ?? next.leg_id;
+    if (previousId !== candidateId && nextId !== candidateId) continue;
+    const previousEnd = t2m(previous.arrival_time);
+    const nextStart = t2m(next.departure_time);
+    if (previousEnd === null || nextStart === null) continue;
+    const restMinutes = nextStart - previousEnd;
+    if (restMinutes < limits.minRestHours * 60) {
+      const code = next.leg_code ?? previous.leg_code ?? candidate.leg_code ?? candidateId;
+      violations.push(
+        `rest before ${code} is ${Math.max(0, Math.round(restMinutes))} min, below the ${limits.minRestHours}h minimum`,
+      );
+    }
+  }
+  return violations;
+}
+
+export function assertDrivingRestPolicy(
+  settings: { drivingRestOverridePolicy?: 'block' | 'allow_with_reason' },
+  violations: string[],
+  overrideReason?: string,
+) {
+  if (violations.length === 0) return;
+  const policy = settings.drivingRestOverridePolicy ?? 'allow_with_reason';
+  const detail = violations.join('; ');
+  if (policy === 'block') {
+    throw new ConflictError(`Driving/rest limits block this assignment: ${detail}`);
+  }
+  if (!overrideReason?.trim()) {
+    throw new ConflictError(`Driving/rest limits exceeded: ${detail} — provide a written override reason`);
+  }
+}
+
 async function assertDriverAssignable(
   tenantId: string,
   leg: LegRow,
   driverId: string,
   excludeAssignmentId?: string,
+  drivingRestOverrideReason?: string,
 ) {
   const driver = await queryOne<any>(
     `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry
@@ -1253,6 +1324,12 @@ async function assertDriverAssignable(
       );
     }
   }
+
+  // Company driving/rest policy. The candidate replaces this leg's current
+  // assignments, which are already excluded from existingAssignments above.
+  const settings = await getTripSettings(tenantId);
+  const restViolations = evaluateDrivingRestCandidate(leg, existingAssignments, settings);
+  assertDrivingRestPolicy(settings, restViolations, drivingRestOverrideReason);
 
   return driver;
 }
@@ -1413,7 +1490,7 @@ export async function addLegAssignment(
   if (duplicate) throw new ConflictError(`Bus ${bus.plate_number} is already assigned to this leg`);
 
   if (input.driverId) {
-    await assertDriverAssignable(tenantId, leg, input.driverId);
+    await assertDriverAssignable(tenantId, leg, input.driverId, undefined, input.overrideReason ?? undefined);
   }
 
   const assignmentId = uuid();
@@ -1528,7 +1605,7 @@ export async function assignLegSlots(
 
   // All drivers must be assignable (active, not on leave, not busy, license valid).
   for (const slot of input.slots) {
-    await assertDriverAssignable(tenantId, leg, slot.driverId);
+    await assertDriverAssignable(tenantId, leg, slot.driverId, undefined, input.overrideReason);
   }
 
   // Check bus conflicts against other legs in the time window (travel-time aware).
@@ -1748,6 +1825,7 @@ export async function assignTripLegsBulk(
   // existing assignments on the same date.
   const results: Array<{ legId: string; legCode: string | null; status: 'assigned' | 'skipped' | 'needs_decision'; reason?: string }> = [];
   const toAssign: Array<{ legId: string }> = [];
+  const drivingRestSettings = await getTripSettings(tenantId);
 
   for (const leg of legs) {
     if (leg.leg_date < todayIso() && !input.overrideReason) {
@@ -1805,6 +1883,26 @@ export async function assignTripLegsBulk(
         status: 'skipped',
         reason: `Driver already on leg ${driverConflicts[0].leg_code}`,
       });
+      continue;
+    }
+
+    // Apply the company driving/rest policy to this candidate. A violation is a
+    // per-leg skip in bulk mode; an override reason is still audited on insert.
+    const existingForRest = await query<DrivingRestWindow>(
+      `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+        WHERE a.driver_id = $1 AND tl.tenant_id = $2
+          AND tl.leg_date = $3 AND tl.id <> $4
+          AND tl.status NOT IN ('completed', 'cancelled')`,
+      [input.driverId, tenantId, leg.leg_date, leg.id],
+    );
+    try {
+      const restViolations = evaluateDrivingRestCandidate(leg, existingForRest, drivingRestSettings);
+      assertDrivingRestPolicy(drivingRestSettings, restViolations, input.overrideReason);
+    } catch (err) {
+      if (!(err instanceof ConflictError)) throw err;
+      results.push({ legId: leg.id, legCode: leg.leg_code, status: 'skipped', reason: err.message });
       continue;
     }
 
@@ -1983,7 +2081,7 @@ export async function updateLegAssignment(
   }
 
   if (input.driverId !== undefined && driverId) {
-    await assertDriverAssignable(tenantId, leg, driverId, assignmentId);
+    await assertDriverAssignable(tenantId, leg, driverId, assignmentId, input.overrideReason ?? undefined);
   }
 
   await query(

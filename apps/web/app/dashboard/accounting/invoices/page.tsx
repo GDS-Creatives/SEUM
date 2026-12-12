@@ -21,10 +21,11 @@ const STATUS_STYLES: Record<string, string> = {
 
 interface LineItem {
   id: string; description: string; quantity: number; unit_price: number; account_id: string;
+  vat_rate: number; vat_reason: string;
 }
 
-function emptyLine(): LineItem {
-  return { id: crypto.randomUUID(), description: "", quantity: 1, unit_price: 0, account_id: "" };
+function emptyLine(vatRate = 15): LineItem {
+  return { id: crypto.randomUUID(), description: "", quantity: 1, unit_price: 0, account_id: "", vat_rate: vatRate, vat_reason: "" };
 }
 
 function InvoicesPageContent() {
@@ -66,6 +67,7 @@ function InvoicesPageContent() {
   const [payModal, setPayModal] = useState<any>(null);
   const [payForm, setPayForm] = useState({ amount: 0, method: "bank_transfer", date: "", reference: "" });
   const [accounts, setAccounts] = useState<any[]>([]);
+  const [companyVat, setCompanyVat] = useState({ rate: 15, includesVat: false });
 
   const [filters, setFilters] = useState({ status: "", customer_name: "", start_date: "", end_date: "", trip_id: tripIdParam });
 
@@ -73,7 +75,7 @@ function InvoicesPageContent() {
     customer_name: "", customer_contact: "",
     invoice_date: new Date().toISOString().split("T")[0],
     due_date: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
-    tax_amount: 0, notes: "",
+    notes: "",
     line_items: [emptyLine()],
   });
 
@@ -110,8 +112,24 @@ function InvoicesPageContent() {
     } catch {}
   }
 
+  async function fetchCompanyVat() {
+    const token = getToken();
+    try {
+      const res = await fetch(`${API}/settings/company`, { headers: { Authorization: `Bearer ${token}` } });
+      const d = await res.json();
+      const trip = d?.data?.trip;
+      if (d.success && trip) {
+        setCompanyVat({
+          rate: typeof trip.vatRate === "number" ? trip.vatRate : 15,
+          includesVat: !!trip.priceIncludesVat,
+        });
+      }
+    } catch {}
+  }
+
   useEffect(() => {
     fetchInvoices();
+    fetchCompanyVat();
   }, []);
 
   function openCreate() {
@@ -120,8 +138,8 @@ function InvoicesPageContent() {
       customer_name: "", customer_contact: "",
       invoice_date: new Date().toISOString().split("T")[0],
       due_date: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
-      tax_amount: 0, notes: "",
-      line_items: [emptyLine()],
+      notes: "",
+      line_items: [emptyLine(companyVat.rate)],
     });
     setCreateOpen(true);
   }
@@ -130,7 +148,9 @@ function InvoicesPageContent() {
 
   function updateLine(idx: number, field: string, value: any) {
     const lines = [...form.line_items];
-    (lines[idx] as any)[field] = field === "quantity" || field === "unit_price" ? (parseFloat(value) || 0) : value;
+    (lines[idx] as any)[field] = field === "quantity" || field === "unit_price" || field === "vat_rate"
+      ? (parseFloat(value) || 0)
+      : value;
     setForm({ ...form, line_items: lines });
   }
 
@@ -139,10 +159,26 @@ function InvoicesPageContent() {
     setForm({ ...form, line_items: form.line_items.filter((_, i) => i !== idx) });
   }
 
-  function addLine() { setForm({ ...form, line_items: [...form.line_items, emptyLine()] }); }
+  function addLine() { setForm({ ...form, line_items: [...form.line_items, emptyLine(companyVat.rate)] }); }
 
-  const subtotal = form.line_items.reduce((s, l) => s + l.quantity * l.unit_price, 0);
-  const total = subtotal + form.tax_amount;
+  // Per-line VAT preview. Unit prices are gross when the company prices
+  // include VAT, otherwise net; the server uses the same rule.
+  const netOf = (line: LineItem) => {
+    const entered = line.quantity * line.unit_price;
+    const vatRate = Number(line.vat_rate) || 0;
+    return companyVat.includesVat ? entered / (1 + vatRate / 100) : entered;
+  };
+  let subtotal = 0;
+  let taxTotal = 0;
+  for (const line of form.line_items) {
+    const net = netOf(line);
+    subtotal += net;
+    taxTotal += companyVat.includesVat ? line.quantity * line.unit_price - net : net * (Number(line.vat_rate) || 0) / 100;
+  }
+  subtotal = Math.round(subtotal * 100) / 100;
+  taxTotal = Math.round(taxTotal * 100) / 100;
+  const total = Math.round((subtotal + taxTotal) * 100) / 100;
+  const missingVatReason = form.line_items.some(l => Number(l.vat_rate) === 0 && !l.vat_reason.trim());
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -157,11 +193,12 @@ function InvoicesPageContent() {
           customer_contact: form.customer_contact || undefined,
           invoice_date: form.invoice_date,
           due_date: form.due_date,
-          tax_amount: form.tax_amount,
           notes: form.notes || undefined,
           line_items: form.line_items.map(l => ({
             description: l.description, quantity: l.quantity, unit_price: l.unit_price,
             account_id: l.account_id || undefined,
+            vat_rate: l.vat_rate,
+            vat_reason: l.vat_reason || undefined,
           })),
         }),
       });
@@ -346,11 +383,12 @@ function InvoicesPageContent() {
                 <table className={styles.lineTable}>
                   <thead>
                     <tr>
-                      <th style={{ width: "30%" }}>{t("finance.invoices.liDescription")}</th>
-                      <th style={{ width: "12%" }}>{t("finance.invoices.liQty")}</th>
-                      <th style={{ width: "16%" }}>{t("finance.invoices.liUnitPrice")}</th>
-                      <th style={{ width: "16%" }}>{t("finance.invoices.liTotal")}</th>
-                      <th style={{ width: "20%" }}>{t("finance.invoices.liAccount")}</th>
+                      <th style={{ width: "26%" }}>{t("finance.invoices.liDescription")}</th>
+                      <th style={{ width: "8%" }}>{t("finance.invoices.liQty")}</th>
+                      <th style={{ width: "13%" }}>{t("finance.invoices.liUnitPrice")}</th>
+                      <th style={{ width: "12%" }}>{t("finance.invoices.liVat")}</th>
+                      <th style={{ width: "13%" }}>{t("finance.invoices.liTotal")}</th>
+                      <th style={{ width: "22%" }}>{t("finance.invoices.liAccount")}</th>
                       <th style={{ width: 32 }}></th>
                     </tr>
                   </thead>
@@ -360,7 +398,25 @@ function InvoicesPageContent() {
                         <td><input value={line.description} onChange={e => updateLine(i, "description", e.target.value)} placeholder={t("finance.invoices.lineDescPh")} required /></td>
                         <td><input type="number" min="0" step="1" value={line.quantity || ""} onChange={e => updateLine(i, "quantity", e.target.value)} /></td>
                         <td><input type="number" min="0" step="0.01" value={line.unit_price || ""} onChange={e => updateLine(i, "unit_price", e.target.value)} /></td>
-                        <td style={{ fontWeight: 600 }}>{money(line.quantity * line.unit_price)}</td>
+                        <td>
+                          <input
+                            type="number" min="0" max="100" step="0.5"
+                            value={line.vat_rate}
+                            onChange={e => updateLine(i, "vat_rate", e.target.value)}
+                            style={{ width: 58 }}
+                            aria-label={t("finance.invoices.liVat")}
+                          />
+                          {Number(line.vat_rate) === 0 && (
+                            <input
+                              value={line.vat_reason}
+                              onChange={e => updateLine(i, "vat_reason", e.target.value)}
+                              placeholder={t("finance.invoices.vatReasonPh")}
+                              style={{ marginTop: 4, fontSize: "0.75rem" }}
+                              aria-label={t("finance.invoices.vatReason")}
+                            />
+                          )}
+                        </td>
+                        <td style={{ fontWeight: 600 }}>{money(netOf(line))}</td>
                         <td>
                           <select value={line.account_id} onChange={e => updateLine(i, "account_id", e.target.value)}>
                             <option value="">—</option>
@@ -381,17 +437,14 @@ function InvoicesPageContent() {
 
               <div style={{ textAlign: "right", marginTop: 12, fontSize: "0.875rem" }}>
                 <div>{t("finance.invoices.subtotal")} <strong>{money(subtotal)}</strong></div>
-                <div style={{ marginTop: 4 }}>
-                  {t("finance.invoices.tax")} <input type="number" step="0.01" min="0" value={form.tax_amount || ""}
-                    onChange={e => setForm({ ...form, tax_amount: parseFloat(e.target.value) || 0 })}
-                    style={{ width: 100, padding: "4px 8px", border: "1px solid var(--color-border)", borderRadius: 4, fontSize: "0.8125rem" }} />
-                </div>
+                <div style={{ marginTop: 4 }}>{t("finance.invoices.tax")} <strong>{money(taxTotal)}</strong></div>
+                {missingVatReason && <div style={{ marginTop: 4, color: "#b91c1c", fontSize: "0.75rem" }}>{t("finance.invoices.vatReasonRequired")}</div>}
                 <div style={{ marginTop: 8, fontSize: "1rem" }}>{t("finance.invoices.totalLabel")} <strong>{money(total)}</strong></div>
               </div>
 
               <div className={styles.modalActions}>
                 <button type="button" className={`${styles.actionBtn} ${styles.secondaryBtn}`} onClick={closeCreate}>{t("finance.invoices.cancel")}</button>
-                <button type="submit" className={`${styles.actionBtn} ${styles.primaryBtn}`} disabled={actionLoading || form.line_items.some(l => !l.description)}>
+                <button type="submit" className={`${styles.actionBtn} ${styles.primaryBtn}`} disabled={actionLoading || missingVatReason || form.line_items.some(l => !l.description)}>
                   {actionLoading ? t("finance.invoices.creating") : t("finance.invoices.create")}
                 </button>
               </div>
@@ -465,15 +518,17 @@ function InvoicesPageContent() {
                   <th>{t("finance.invoices.liDescription")}</th>
                   <th>{t("finance.invoices.liQty")}</th>
                   <th>{t("finance.invoices.liUnitPrice")}</th>
+                  <th>{t("finance.invoices.liVat")}</th>
                   <th>{t("finance.invoices.liTotal")}</th>
                 </tr>
               </thead>
               <tbody>
                 {detailTarget.lineItems?.map((l: any) => (
                   <tr key={l.id}>
-                    <td>{l.description}{l.accountName ? ` (${l.accountName})` : ""}</td>
+                    <td>{l.description}{l.accountName ? ` (${l.accountName})` : ""}{l.vatReason ? ` — ${l.vatReason}` : ""}</td>
                     <td>{l.quantity}</td>
                     <td>{money(l.unitPrice)}</td>
+                    <td>{l.vatRate != null ? `${l.vatRate}% (${money(l.vatAmount || 0)})` : "—"}</td>
                     <td style={{ fontWeight: 600 }}>{money(l.total)}</td>
                   </tr>
                 ))}

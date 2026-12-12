@@ -42,6 +42,7 @@ export default function BreakdownsPage() {
   // List state
   const [breakdowns, setBreakdowns] = useState<any[]>([]);
   const [buses, setBuses] = useState<any[]>([]);
+  const [trips, setTrips] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [busFilter, setBusFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -64,6 +65,14 @@ export default function BreakdownsPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState("");
 
+  // Workflow enhancements (10 Dec report)
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [affectedLegs, setAffectedLegs] = useState<any[]>([]);
+  const [legsLoading, setLegsLoading] = useState(false);
+  const [replacementSuggestions, setReplacementSuggestions] = useState<any[]>([]);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [busOutOfDispatchId, setBusOutOfDispatchId] = useState<string | null>(null);
+
   // Heatmap state
   const [heatmap, setHeatmap] = useState<any>({ locations: [] });
   const [heatLoading, setHeatLoading] = useState(false);
@@ -72,6 +81,15 @@ export default function BreakdownsPage() {
     if (!d) return "—";
     return new Date(d).toLocaleString(localeOf(lang), { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
+
+  const fetchTrips = useCallback(async () => {
+    const token = getToken();
+    try {
+      const res = await fetch(`${API}/operations/trips?page=1&pageSize=100`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.success) setTrips(data.data || []);
+    } catch {}
+  }, []);
 
   const fetchBuses = useCallback(async () => {
     const token = getToken();
@@ -86,6 +104,7 @@ export default function BreakdownsPage() {
   }, []);
 
   useEffect(() => { fetchBuses(); }, [fetchBuses]);
+  useEffect(() => { if (activeTab === "report") fetchTrips(); }, [activeTab, fetchTrips]);
 
   async function fetchBreakdowns() {
     setLoading(true);
@@ -196,6 +215,47 @@ export default function BreakdownsPage() {
     setActionLoading(false);
   }
 
+  // ── Workflow enhancements (10 Dec report) ──
+
+  async function toggleLegs(row: any) {
+    if (expandedId === row.id) { setExpandedId(null); return; }
+    setExpandedId(row.id);
+    if (!row.tripId) { setAffectedLegs([]); return; }
+    setLegsLoading(true);
+    const token = getToken();
+    try {
+      const res = await fetch(`${API}/operations/trips/${row.tripId}`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.success) setAffectedLegs(data.data?.legs || []);
+    } catch { setAffectedLegs([]); }
+    setLegsLoading(false);
+  }
+
+  async function takeBusOutOfDispatch(row: any) {
+    setBusOutOfDispatchId(row.id);
+    const token = getToken();
+    try {
+      await fetch(`${API}/fleet/buses/${row.busId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status: "in_maintenance" }),
+      });
+      fetchBreakdowns();
+    } catch {}
+    setBusOutOfDispatchId(null);
+  }
+
+  async function suggestReplacement(row: any) {
+    setSuggestLoading(true);
+    const token = getToken();
+    try {
+      const res = await fetch(`${API}/operations/trips/suggest-vehicles?trip_id=${row.tripId || ""}&pageSize=5`, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (data.success) setReplacementSuggestions(data.data || []);
+    } catch { setReplacementSuggestions([]); }
+    setSuggestLoading(false);
+  }
+
   // Heatmap layout: cluster blocks by location
   const maxCount = heatmap.locations.reduce((m: number, l: any) => Math.max(m, l.count), 1);
   const gridCols = Math.max(2, Math.ceil(Math.sqrt(heatmap.locations.length || 1)));
@@ -242,6 +302,7 @@ export default function BreakdownsPage() {
                 </thead>
                 <tbody>
                   {breakdowns.map((b) => (
+                    <>
                     <tr key={b.id}>
                       <td>
                         <span className={styles.plateLink}>{b.bus?.plateNumber || "—"}</span>
@@ -284,8 +345,54 @@ export default function BreakdownsPage() {
                             <CheckCircle2 size={12} /> {t("maintenance.breakdowns.actResolve")}
                           </button>
                         )}
+                        <div className={styles.workflowActions}>
+                          {b.tripId && (
+                            <button className={styles.workflowBtn} onClick={() => toggleLegs(b)} disabled={legsLoading}>
+                              <List size={10} /> {expandedId === b.id ? t("maintenance.breakdowns.hideLegs") : t("maintenance.breakdowns.showLegs")}
+                            </button>
+                          )}
+                          <button className={styles.workflowBtn} onClick={() => takeBusOutOfDispatch(b)} disabled={busOutOfDispatchId === b.id}>
+                            <Truck size={10} /> {t("maintenance.breakdowns.outOfDispatch")}
+                          </button>
+                          <button className={styles.workflowBtn} onClick={() => suggestReplacement(b)} disabled={suggestLoading}>
+                            <Wrench size={10} /> {t("maintenance.breakdowns.suggestReplacement")}
+                          </button>
+                        </div>
                       </td>
                     </tr>
+                    {expandedId === b.id && (
+                      <tr className={styles.workflowDetail}>
+                        <td colSpan={7}>
+                          {legsLoading ? <div className={styles.loading}>{t("common.loading")}</div> : affectedLegs.length === 0 ? (
+                            <div className={styles.cellSub}>{t("maintenance.breakdowns.noLegs")}</div>
+                          ) : (
+                            <div className={styles.legsList}>
+                              <strong>{t("maintenance.breakdowns.affectedLegs")}</strong>
+                              {affectedLegs.map((leg: any) => (
+                                <div key={leg.id} className={styles.legItem}>
+                                  <span className={styles.legCode}>{leg.legCode || leg.id}</span>
+                                  <span>{leg.origin} → {leg.destination}</span>
+                                  <span className={styles.legStatus}>{leg.status}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {replacementSuggestions.length > 0 && (
+                            <div className={styles.replacementList}>
+                              <strong>{t("maintenance.breakdowns.replacementBuses")}</strong>
+                              {replacementSuggestions.map((bus: any) => (
+                                <div key={bus.id} className={styles.replacementItem}>
+                                  <span className={styles.legCode}>{bus.plateNumber}</span>
+                                  <span>{bus.make} {bus.model}</span>
+                                  <span className={styles.cellSub}>{bus.seats} {t("maintenance.breakdowns.seats")}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                    </>
                   ))}
                   {breakdowns.length === 0 && (
                     <tr><td colSpan={7} className={styles.emptyState}>{t("maintenance.breakdowns.empty")}</td></tr>
@@ -309,7 +416,10 @@ export default function BreakdownsPage() {
             </div>
             <div className={styles.field}>
               <label>{t("maintenance.breakdowns.formTrip")}</label>
-              <input type="text" value={form.trip_id} onChange={(e) => setForm({ ...form, trip_id: e.target.value })} placeholder={t("maintenance.breakdowns.phTrip")} />
+              <select value={form.trip_id} onChange={(e) => setForm({ ...form, trip_id: e.target.value })}>
+                <option value="">{t("maintenance.breakdowns.phTrip")}</option>
+                {trips.map((t: any) => <option key={t.id} value={t.id}>{t.tripNumber || t.id} — {t.origin || ""} → {t.destination || t.tripTitle || ""}</option>)}
+              </select>
             </div>
             <div className={styles.field}>
               <label>{t("maintenance.breakdowns.formType")}</label>

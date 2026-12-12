@@ -4,18 +4,34 @@ import { useCallback, useEffect, useState } from "react";
 import { Settings2, Save, AlertCircle } from "lucide-react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
+import TravelTimesCard from "./TravelTimesCard";
+import SeasonsCard from "./SeasonsCard";
+import RateCardsCard from "./RateCardsCard";
+import AllowanceRulesCard from "./AllowanceRulesCard";
 import styles from "./page.module.css";
 
 interface TripSettings {
   exitBufferMin: Record<string, number>;
   checkInMin: { international: number; domestic: number };
+  departureBufferMin: { international: number; domestic: number };
   seatCapacity: Record<string, number>;
   legStartWindowMin: number;
   maxDrivingHoursPerDay: number;
   minRestHours: number;
   breakWarningHours: number;
+  drivingRestOverridePolicy: "block" | "allow_with_reason";
   licenseWarningDays: number;
   unassignedAlertHours: number;
+  vatRate: number;
+  priceIncludesVat: boolean;
+  sellerLegalName: string | null;
+  sellerVatNumber: string | null;
+  sellerAddress: string | null;
+  sellerLogoUrl: string | null;
+  fatooraApiUrl: string | null;
+  fatooraClientId: string | null;
+  fatooraClientSecret: string | null;
+  fatooraEnvironment: "sandbox" | "production";
   timezone: string;
 }
 
@@ -65,6 +81,45 @@ function NumberField({
         step={step ?? 1}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value === "" ? 0 : Number(e.target.value))}
+      />
+      {hint && <span className={styles.fieldHint}>{hint}</span>}
+    </div>
+  );
+}
+
+function TextField({
+  id,
+  label,
+  hint,
+  value,
+  onChange,
+  disabled,
+  type = "text",
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  value: string | null;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  type?: "text" | "url" | "password";
+  placeholder?: string;
+}) {
+  return (
+    <div className={styles.field}>
+      <label className={styles.label} htmlFor={id}>
+        {label}
+      </label>
+      <input
+        id={id}
+        className={styles.input}
+        type={type}
+        value={value ?? ""}
+        placeholder={placeholder}
+        disabled={disabled}
+        autoComplete={type === "password" ? "new-password" : undefined}
+        onChange={(e) => onChange(e.target.value)}
       />
       {hint && <span className={styles.fieldHint}>{hint}</span>}
     </div>
@@ -229,6 +284,45 @@ export default function CompanySettingsPage() {
           </section>
 
           <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.departureBuffers.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.departureBuffers.hint")}</p>
+            <div className={styles.grid}>
+              <NumberField
+                id="departure-international"
+                label={t("settings.trip.international")}
+                value={(form.departureBufferMin || { international: 240, domestic: 120 }).international}
+                min={0}
+                max={720}
+                disabled={saving}
+                onChange={(value) =>
+                  update({
+                    departureBufferMin: {
+                      international: value,
+                      domestic: form.departureBufferMin?.domestic ?? 120,
+                    },
+                  })
+                }
+              />
+              <NumberField
+                id="departure-domestic"
+                label={t("settings.trip.domestic")}
+                value={(form.departureBufferMin || { international: 240, domestic: 120 }).domestic}
+                min={0}
+                max={720}
+                disabled={saving}
+                onChange={(value) =>
+                  update({
+                    departureBufferMin: {
+                      international: form.departureBufferMin?.international ?? 240,
+                      domestic: value,
+                    },
+                  })
+                }
+              />
+            </div>
+          </section>
+
+          <section className={styles.card}>
             <h2 className={styles.cardTitle}>{t("settings.trip.seats.title")}</h2>
             <p className={styles.cardHint}>{t("settings.trip.seats.hint")}</p>
             <div className={styles.grid}>
@@ -289,6 +383,22 @@ export default function CompanySettingsPage() {
                 disabled={saving}
                 onChange={(value) => update({ breakWarningHours: value })}
               />
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="driving-rest-policy">
+                  {t("settings.trip.drivingRestPolicy")}
+                </label>
+                <select
+                  id="driving-rest-policy"
+                  className={styles.input}
+                  value={form.drivingRestOverridePolicy || "allow_with_reason"}
+                  disabled={saving}
+                  onChange={(e) => update({ drivingRestOverridePolicy: e.target.value as "block" | "allow_with_reason" })}
+                >
+                  <option value="block">{t("settings.trip.drivingRestPolicy.block")}</option>
+                  <option value="allow_with_reason">{t("settings.trip.drivingRestPolicy.allow")}</option>
+                </select>
+                <span className={styles.fieldHint}>{t("settings.trip.drivingRestPolicy.hint")}</span>
+              </div>
               <NumberField
                 id="license-warning-days"
                 label={t("settings.trip.licenseWarningDays")}
@@ -310,6 +420,130 @@ export default function CompanySettingsPage() {
               />
             </div>
           </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.vat.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.vat.hint")}</p>
+            <div className={styles.grid}>
+              <NumberField
+                id="vat-rate"
+                label={t("settings.trip.vatRate")}
+                value={form.vatRate}
+                min={0}
+                max={100}
+                step={0.5}
+                disabled={saving}
+                onChange={(value) => update({ vatRate: value })}
+              />
+              <label className={styles.checkboxField} htmlFor="price-includes-vat">
+                <span className={styles.checkboxRow}>
+                  <input
+                    id="price-includes-vat"
+                    type="checkbox"
+                    checked={form.priceIncludesVat}
+                    disabled={saving}
+                    onChange={(e) => update({ priceIncludesVat: e.target.checked })}
+                  />
+                  <span className={styles.checkboxLabel}>{t("settings.trip.priceIncludesVat")}</span>
+                </span>
+                <span className={styles.fieldHint}>{t("settings.trip.priceIncludesVat.hint")}</span>
+              </label>
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.seller.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.seller.hint")}</p>
+            <div className={styles.grid}>
+              <TextField
+                id="seller-legal-name"
+                label={t("settings.trip.seller.legalName")}
+                value={form.sellerLegalName}
+                disabled={saving}
+                onChange={(value) => update({ sellerLegalName: value })}
+              />
+              <TextField
+                id="seller-vat-number"
+                label={t("settings.trip.seller.vatNumber")}
+                value={form.sellerVatNumber}
+                disabled={saving}
+                onChange={(value) => update({ sellerVatNumber: value })}
+              />
+              <TextField
+                id="seller-logo-url"
+                label={t("settings.trip.seller.logoUrl")}
+                value={form.sellerLogoUrl}
+                type="url"
+                disabled={saving}
+                onChange={(value) => update({ sellerLogoUrl: value })}
+              />
+              <div className={styles.fieldWide}>
+                <label className={styles.label} htmlFor="seller-address">
+                  {t("settings.trip.seller.address")}
+                </label>
+                <textarea
+                  id="seller-address"
+                  className={styles.input}
+                  rows={2}
+                  value={form.sellerAddress ?? ""}
+                  disabled={saving}
+                  onChange={(e) => update({ sellerAddress: e.target.value })}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>{t("settings.trip.fatoora.title")}</h2>
+            <p className={styles.cardHint}>{t("settings.trip.fatoora.hint")}</p>
+            <div className={styles.grid}>
+              <TextField
+                id="fatoora-api-url"
+                label={t("settings.trip.fatoora.apiUrl")}
+                value={form.fatooraApiUrl}
+                type="url"
+                disabled={saving}
+                onChange={(value) => update({ fatooraApiUrl: value })}
+              />
+              <TextField
+                id="fatoora-client-id"
+                label={t("settings.trip.fatoora.clientId")}
+                value={form.fatooraClientId}
+                disabled={saving}
+                onChange={(value) => update({ fatooraClientId: value })}
+              />
+              <TextField
+                id="fatoora-client-secret"
+                label={t("settings.trip.fatoora.clientSecret")}
+                value={form.fatooraClientSecret}
+                type="password"
+                disabled={saving}
+                onChange={(value) => update({ fatooraClientSecret: value })}
+              />
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="fatoora-environment">
+                  {t("settings.trip.fatoora.environment")}
+                </label>
+                <select
+                  id="fatoora-environment"
+                  className={styles.input}
+                  value={form.fatooraEnvironment}
+                  disabled={saving}
+                  onChange={(e) =>
+                    update({ fatooraEnvironment: e.target.value as "sandbox" | "production" })
+                  }
+                >
+                  <option value="sandbox">{t("settings.trip.fatoora.sandbox")}</option>
+                  <option value="production">{t("settings.trip.fatoora.production")}</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <SeasonsCard />
+          <RateCardsCard />
+          <AllowanceRulesCard />
+          <TravelTimesCard />
 
           <div className={styles.footer}>
             <button type="button" className={styles.saveBtn} onClick={save} disabled={saving}>

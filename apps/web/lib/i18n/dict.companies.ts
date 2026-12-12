@@ -165,6 +165,15 @@ export const companiesEn: Record<string, string> = {
   "companies.edit.cancel": "Cancel",
   "companies.edit.saving": "Saving...",
   "companies.edit.save": "Save Changes",
+  "companies.edit.sellerTitle": "Seller / invoice details",
+  "companies.edit.sellerHint": "Used on tax invoices and ZATCA payloads for this company.",
+  "companies.edit.sellerLegalName": "Legal name",
+  "companies.edit.sellerLegalNamePh": "Registered company name",
+  "companies.edit.sellerVatNumber": "VAT number",
+  "companies.edit.sellerAddress": "Registered address",
+  "companies.edit.sellerAddressPh": "Street, city, postal code, country",
+  "companies.edit.sellerLogoUrl": "Invoice logo URL",
+  "companies.edit.sellerLogoHint": "Shown on the invoice PDF. Leave empty to use the company name.",
 
   // ─── Plans (dashboard/plans) ───
   "companies.plans.loading": "Loading plans...",
@@ -393,6 +402,15 @@ export const companiesAr: Record<string, string> = {
   "companies.edit.cancel": "إلغاء",
   "companies.edit.saving": "جارٍ الحفظ...",
   "companies.edit.save": "حفظ التغييرات",
+  "companies.edit.sellerTitle": "بيانات البائع / الفاتورة",
+  "companies.edit.sellerHint": "تُستخدم في الفواتير الضريبية وبيانات ZATCA لهذه الشركة.",
+  "companies.edit.sellerLegalName": "الاسم القانوني",
+  "companies.edit.sellerLegalNamePh": "اسم الشركة المسجل",
+  "companies.edit.sellerVatNumber": "الرقم الضريبي",
+  "companies.edit.sellerAddress": "العنوان المسجل",
+  "companies.edit.sellerAddressPh": "الشارع، المدينة، الرمز البريدي، الدولة",
+  "companies.edit.sellerLogoUrl": "رابط شعار الفاتورة",
+  "companies.edit.sellerLogoHint": "يظهر في ملف الفاتورة PDF. اتركه فارغاً لاستخدام اسم الشركة.",
 
   // ─── Plans (dashboard/plans) ───
   "companies.plans.loading": "جارٍ تحميل الباقات...",

@@ -25,7 +25,7 @@ export function computeLegs(
   flights: any[],
   hotels: any[],
   arrivalBufferMin?: Record<string, number>,
-  options?: { departureTravelMin?: number }
+  options?: { departureTravelMin?: number; departureBufferMin?: { international?: number; domestic?: number } }
 ): SharedTripLegDraft[] {
   return computeLegsShared(flights || [], hotels || [], CITIES, { arrivalBufferMin, ...options });
 }
@@ -35,7 +35,7 @@ export function mergeAutoLegs(
   flights: any[],
   hotels: any[],
   arrivalBufferMin?: Record<string, number>,
-  options?: { departureTravelMin?: number }
+  options?: { departureTravelMin?: number; departureBufferMin?: { international?: number; domestic?: number } }
 ): SharedTripLegDraft[] {
   return mergeAutoLegsShared(currentLegs || [], flights || [], hotels || [], CITIES, { arrivalBufferMin, ...options });
 }

@@ -1,7 +1,9 @@
 import fs from 'fs';
+import path from 'path';
 import { queryOne } from '../db';
 import { getUploadTenantId, isSafeUploadFilename } from '../services/uploadService';
 import { downloadUpload } from '../controllers/uploadController';
+import uploadsRouter from '../routes/uploads';
 
 jest.mock('../db', () => ({ queryOne: jest.fn() }));
 jest.mock('fs', () => ({ existsSync: jest.fn() }));
@@ -86,5 +88,30 @@ describe('authenticated upload download', () => {
     await downloadUpload(reqFor(), resMock(), next);
 
     expect(next.mock.calls[0][0]).toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe('uploads route wiring regression', () => {
+  it('requires authenticate on every /uploads route', () => {
+    const routes = (uploadsRouter as any).stack.filter((layer: any) => layer.route);
+    expect(routes.length).toBeGreaterThan(0);
+
+    for (const layer of routes) {
+      const handlerNames = layer.route.stack.map((s: any) => s.name);
+      expect(handlerNames).toContain('authenticate');
+    }
+  });
+
+  it('never serves the uploads directory with express.static', () => {
+    const indexSource = (jest.requireActual('fs') as typeof fs).readFileSync(
+      path.join(__dirname, '..', 'index.ts'),
+      'utf8'
+    );
+    // The only /uploads mount must be the authenticated router.
+    const staticMounts = indexSource
+      .split('\n')
+      .filter((line) => line.includes('/uploads') && line.includes('express.static'));
+    expect(staticMounts).toEqual([]);
+    expect(indexSource).toContain("app.use('/uploads', uploadRoutes)");
   });
 });

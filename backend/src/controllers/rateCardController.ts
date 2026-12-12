@@ -4,16 +4,16 @@ import { sendSuccess, sendPaginated } from '../utils/response';
 import { z } from 'zod';
 
 const createRateCardSchema = z.object({
-  legType: z.string().min(1),
-  fromCity: z.string().min(1),
-  toCity: z.string().min(1),
-  vehicleType: z.string().min(1),
-  seasonId: z.string().optional().nullable(),
-  agentId: z.string().optional().nullable(),
+  legType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']),
+  fromCity: z.string().trim().min(1).max(100),
+  toCity: z.string().trim().min(1).max(100),
+  vehicleType: z.string().trim().min(1).max(100),
+  seasonId: z.string().uuid().optional().nullable(),
+  agentId: z.string().uuid().optional().nullable(),
   pricePerVehicle: z.number().min(0),
-  currency: z.string().optional(),
+  currency: z.string().length(3).optional(),
   isActive: z.boolean().optional(),
-});
+}).strict();
 
 const updateRateCardSchema = createRateCardSchema.partial();
 
@@ -80,12 +80,12 @@ export async function deleteRateCard(req: Request, res: Response, next: NextFunc
 export async function findRateCard(req: Request, res: Response, next: NextFunction) {
   try {
     const input = z.object({
-      legType: z.string().min(1),
-      fromCity: z.string().min(1),
-      toCity: z.string().min(1),
-      vehicleType: z.string().min(1),
-      seasonId: z.string().optional().nullable(),
-      agentId: z.string().optional().nullable(),
+      legType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']),
+      fromCity: z.string().trim().min(1).max(100),
+      toCity: z.string().trim().min(1).max(100),
+      vehicleType: z.string().trim().min(1).max(100),
+      seasonId: z.string().uuid().optional().nullable(),
+      agentId: z.string().uuid().optional().nullable(),
     }).parse(req.query);
 
     const result = await rateCardService.findRateCard(req.user!.tenantId, input);

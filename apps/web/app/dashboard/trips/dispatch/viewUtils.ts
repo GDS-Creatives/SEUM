@@ -1,0 +1,95 @@
+export type DispatchViewMode = "day" | "week" | "month";
+
+export interface DispatchViewLeg {
+  id: string;
+  tripId: string;
+  tripNumber?: string | null;
+  legNo?: number | null;
+  legCode?: string | null;
+  origin: string;
+  destination: string;
+  legDate: string;
+  departureTime?: string | null;
+  arrivalTime?: string | null;
+  status: string;
+  assignments?: any[];
+}
+
+function parseDate(value: string): Date {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function isoDate(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export function startOfWeek(value: string): string {
+  const date = parseDate(value);
+  const weekday = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() - weekday + 1);
+  return isoDate(date);
+}
+
+export function endOfWeek(value: string): string {
+  const date = parseDate(startOfWeek(value));
+  date.setUTCDate(date.getUTCDate() + 6);
+  return isoDate(date);
+}
+
+export function startOfMonth(value: string): string {
+  const date = parseDate(value);
+  date.setUTCDate(1);
+  return isoDate(date);
+}
+
+export function endOfMonth(value: string): string {
+  const date = parseDate(value);
+  date.setUTCMonth(date.getUTCMonth() + 1, 0);
+  return isoDate(date);
+}
+
+export function rangeForView(mode: DispatchViewMode, selectedDate: string): { startDate: string; endDate: string } {
+  if (mode === "day") return { startDate: selectedDate, endDate: selectedDate };
+  if (mode === "week") return { startDate: startOfWeek(selectedDate), endDate: endOfWeek(selectedDate) };
+  return { startDate: startOfMonth(selectedDate), endDate: endOfMonth(selectedDate) };
+}
+
+export function groupLegsByBus<T extends DispatchViewLeg>(legs: T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const leg of legs) {
+    const assignments = leg.assignments?.length ? leg.assignments : [{ busId: "unassigned", plateNumber: null }];
+    for (const assignment of assignments) {
+      const key = assignment.busId || "unassigned";
+      const list = groups.get(key) || [];
+      if (!list.some((item) => item.id === leg.id)) list.push(leg);
+      groups.set(key, list);
+    }
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => (a.departureTime || "99:99").localeCompare(b.departureTime || "99:99"));
+  }
+  return groups;
+}
+
+export function groupLegsByDay<T extends DispatchViewLeg>(legs: T[]): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const leg of legs) {
+    const key = leg.legDate;
+    const list = groups.get(key) || [];
+    list.push(leg);
+    groups.set(key, list);
+  }
+  return groups;
+}
+
+export function timelinePosition(leg: DispatchViewLeg, startHour = 5, endHour = 23): { column: number; span: number } {
+  const columns = endHour - startHour + 1;
+  const start = Number((leg.departureTime || "00:00").split(":")[0]) || 0;
+  const end = Number((leg.arrivalTime || leg.departureTime || "00:00").split(":")[0]) || start;
+  const first = Math.max(startHour, Math.min(endHour, start));
+  const last = Math.max(first, Math.min(endHour, Math.max(start, end)));
+  const column = Math.max(1, Math.min(columns, first - startHour + 1));
+  const lastColumn = Math.max(column, Math.min(columns, last - startHour + 1));
+  return { column, span: Math.max(1, lastColumn - column + 1) };
+}

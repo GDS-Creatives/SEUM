@@ -13,10 +13,11 @@ const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 export default function TripsPage() {
   const router = useRouter();
   const { lang, t } = useLanguage();
-  const [legs, setLegs] = useState<any[]>([]);
+  const [trips, setTrips] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 20;
@@ -28,49 +29,29 @@ export default function TripsPage() {
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (search) params.set("search", search);
       if (statusFilter) params.set("status", statusFilter);
+      if (typeFilter) params.set("tripType", typeFilter);
 
-      // Always render per-leg rows — trips without legs are synthesised by the
-      // dispatch API, so there is no trip-level fallback branch.
-      const res = await fetch(`${API}/operations/dispatch?${params}`, {
+      // Trip-level list: one row per trip, not per leg, so a trip with five
+      // legs appears once and can be opened directly.
+      const res = await fetch(`${API}/operations/trips?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const json = await res.json();
       if (json.success) {
-        setLegs(Array.isArray(json.data) ? json.data : []);
+        setTrips(Array.isArray(json.data) ? json.data : []);
         setTotal(json.meta?.total ?? 0);
       }
     } catch {} finally { setLoading(false); }
   }
 
-  useEffect(() => { fetchData(); }, [page, search, statusFilter]);
+  useEffect(() => { fetchData(); }, [page, search, statusFilter, typeFilter]);
 
   function handleSearch() { setPage(1); fetchData(); }
 
-  function legProgress(status: string): number {
-    switch (status) {
-      case "completed": return 100;
-      case "en_route": return 50;
-      case "cancelled": return 0;
-      default: return 0;
-    }
-  }
-
-  function legProgressColor(status: string): string {
-    switch (status) {
-      case "completed": return "#10b981";
-      case "en_route": return "#2563eb";
-      case "cancelled": return "#ef4444";
-      default: return "#9ca3af";
-    }
-  }
-
-  function legProgressLabel(status: string): string {
-    switch (status) {
-      case "completed": return t("trips.detail.completed");
-      case "en_route": return t("trips.detail.inProgress");
-      case "cancelled": return t("trips.detail.cancelled");
-      default: return t("trips.detail.scheduled");
-    }
+  function progressColor(percent: number): string {
+    if (percent >= 100) return "#10b981";
+    if (percent > 0) return "#2563eb";
+    return "#9ca3af";
   }
 
   const totalPages = Math.ceil(total / pageSize);
@@ -112,6 +93,14 @@ export default function TripsPage() {
             <option value="cancelled">{t("trips.list.cancelled")}</option>
           </select>
         </div>
+        <div className={styles.filterSelect}>
+          <Filter size={13} />
+          <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}>
+            <option value="">{t("trips.list.allTypes")}</option>
+            <option value="single">{t("trips.list.singleTrip")}</option>
+            <option value="round">{t("trips.list.roundTrip")}</option>
+          </select>
+        </div>
       </div>
 
       <div className={styles.tableWrap}>
@@ -119,70 +108,83 @@ export default function TripsPage() {
           <thead>
             <tr>
               <th style={{ width: 110 }}>{t("trips.dispatch.colTripSerial")}</th>
-              <th style={{ width: 95 }}>{t("trips.dispatch.colSerial")}</th>
-              <th style={{ width: 95 }}>{t("trips.dispatch.colDate")}</th>
-              <th style={{ width: 70 }}>{t("trips.dispatch.colTime")}</th>
-              <th>{t("trips.dispatch.colOrigin")}</th>
-              <th>{t("trips.dispatch.colDestination")}</th>
-              <th style={{ width: 110 }}>{t("trips.dispatch.colBus")}</th>
-              <th style={{ width: 110 }}>{t("trips.dispatch.colDriver")}</th>
-              <th style={{ width: 100 }}>{t("trips.dispatch.colStatus")}</th>
-              <th style={{ width: 90 }}>{t("trips.list.colProgress")}</th>
-              <th style={{ width: 60 }}></th>
+              <th style={{ width: 95 }}>{t("trips.list.colDate")}</th>
+              <th style={{ width: 70 }}>{t("trips.list.colTime")}</th>
+              <th>{t("trips.list.colRoute")}</th>
+              <th style={{ width: 110 }}>{t("trips.list.colBus")}</th>
+              <th style={{ width: 130 }}>{t("trips.list.colDriver")}</th>
+              <th style={{ width: 90 }}>{t("trips.list.colLegs")}</th>
+              <th style={{ width: 100 }}>{t("trips.list.colStatus")}</th>
+              <th style={{ width: 120 }}>{t("trips.list.colProgress")}</th>
+              <th style={{ width: 40 }}></th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr><td colSpan={10} className={styles.tableEmpty}>{t("common.loading")}</td></tr>
-            ) : legs.length === 0 ? (
-              <tr><td colSpan={10} className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</td></tr>
-            ) : legs.map((leg) => (
-              <tr key={leg.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${leg.tripId || leg.id}`)}>
-                <td className={styles.serialCell}>{leg.tripNumber || "—"}</td>
-                <td className={styles.serialCell}>{leg.legCode || `S${leg.legNo ?? ""}`}</td>
-                <td>{formatDate(leg.legDate, lang)}</td>
-                <td>
-                  <span className={styles.timeCell}>
-                    <Clock size={10} />
-                    {leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}
-                  </span>
-                </td>
-                <td><span className={styles.routeCell}><MapPin size={11} /> {leg.origin}</span></td>
-                <td><span className={styles.routeCell}>{leg.destination}</span></td>
-                <td>
-                  {leg.assignedBusCount === 0 ? (
-                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
-                  ) : (
-                    (leg.assignments || []).map((a: any) => <span key={a.id} className={styles.busChip}>
-                      {a.plateNumber || a.busId}
-                    </span>))
-                  }
-                </td>
-                <td>
-                  {leg.assignedDriverCount === 0 ? (
-                    <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
-                  ) : (
-                    (leg.assignments || []).map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
-                  )}
-                </td>
-                <td>
-                  <span className={styles.statusDot} style={{ background: statusColor(leg.status) }} />
-                  <span className={styles.statusLabel}>{t(statusKey(leg.status)) || statusFallback(leg.status)}</span>
-                </td>
-                <td className={styles.progressCell}>
-                  <div className={styles.progressBar}>
-                    <div
-                      className={styles.progressFill}
-                      style={{ width: legProgress(leg.status) + "%", background: legProgressColor(leg.status) }}
-                    />
-                  </div>
-                  <span className={styles.progressSub}>{legProgressLabel(leg.status)}</span>
-                </td>
-                <td>
-                  <span className={styles.arrow}>→</span>
-                </td>
-              </tr>
-            ))}
+            ) : trips.length === 0 ? (
+              <tr><td colSpan={10} className={styles.tableEmpty}>{t("trips.list.empty")}</td></tr>
+            ) : trips.map((trip) => {
+              const progress = trip.progress || {};
+              const completionPercent = Number(progress.completionPercent || 0);
+              const legTotal = Number(progress.totalLegs || trip.legCount || 0);
+              const legCompleted = Number(progress.completedLegs || 0);
+              const origin = trip.origin || trip.routeName || "—";
+              const destination = trip.destination || "";
+              return (
+                <tr key={trip.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${trip.id}`)}>
+                  <td className={styles.serialCell}>{trip.tripNumber || "—"}</td>
+                  <td>{trip.scheduledDate ? formatDate(trip.scheduledDate, lang) : "—"}</td>
+                  <td>
+                    <span className={styles.timeCell}>
+                      <Clock size={10} />
+                      {trip.scheduledStartTime ? String(trip.scheduledStartTime).slice(0, 5) : "—"}
+                    </span>
+                  </td>
+                  <td>
+                    <span className={styles.routeCell}><MapPin size={11} /> {origin}</span>
+                    {destination && <span className={styles.routeCell}> → {destination}</span>}
+                    {!destination && trip.tripTitle && <span className={styles.routeCell}> {trip.tripTitle}</span>}
+                  </td>
+                  <td>
+                    {trip.busPlate ? (
+                      <span className={styles.busChip}><Bus size={10} /> {trip.busPlate}</span>
+                    ) : (
+                      <span className={styles.muted}>
+                        {progress.assignedLegs ? `${progress.assignedLegs}/${progress.totalLegs}` : t("trips.dispatch.unassigned")}
+                      </span>
+                    )}
+                  </td>
+                  <td>
+                    {trip.driverName ? (
+                      <span><UserRound size={10} /> {trip.driverName}</span>
+                    ) : (
+                      <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
+                    )}
+                  </td>
+                  <td>
+                    {legTotal > 0 ? `${legCompleted}/${legTotal}` : "—"}
+                    {trip.vehicleCount ? <span className={styles.muted}> · {trip.vehicleCount} {t("trips.list.colBus")}</span> : null}
+                  </td>
+                  <td>
+                    <span className={styles.statusDot} style={{ background: statusColor(trip.status) }} />
+                    <span className={styles.statusLabel}>{t(statusKey(trip.status)) || statusFallback(trip.status)}</span>
+                  </td>
+                  <td className={styles.progressCell}>
+                    <div className={styles.progressBar}>
+                      <div
+                        className={styles.progressFill}
+                        style={{ width: completionPercent + "%", background: progressColor(completionPercent) }}
+                      />
+                    </div>
+                    <span className={styles.progressSub}>{completionPercent}%</span>
+                  </td>
+                  <td>
+                    <span className={styles.arrow}>→</span>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

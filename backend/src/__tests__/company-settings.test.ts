@@ -22,6 +22,7 @@ describe('company settings defaults', () => {
     expect(settings.seatCapacity.Bus).toBe(45);
     expect(settings.legStartWindowMin).toBe(180);
     expect(settings.maxDrivingHoursPerDay).toBe(10);
+    expect(settings.drivingRestOverridePolicy).toBe('allow_with_reason');
   });
 
   it('merges a stored partial object over the defaults', async () => {
@@ -79,6 +80,12 @@ describe('settings validation', () => {
 
   it('rejects a zero seat capacity', () => {
     expect(() => tripSettingsPatchSchema.parse({ seatCapacity: { Bus: 0 } })).toThrow();
+  });
+
+  it('accepts block / allow_with_reason driving-rest policies only', () => {
+    expect(tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'block' })).toEqual({ drivingRestOverridePolicy: 'block' });
+    expect(tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'allow_with_reason' })).toEqual({ drivingRestOverridePolicy: 'allow_with_reason' });
+    expect(() => tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'always_allow' })).toThrow();
   });
 
   it('rejects unknown keys', () => {

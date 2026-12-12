@@ -1,30 +1,172 @@
-.page { padding: 24px; animation: fadeIn 0.3s ease; }
-@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.page {
+  padding: 16px;
+  max-width: 100vw;
+  box-sizing: border-box;
+}
 
-.header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
-.headerIcon { color: var(--color-primary); }
-.headerTitle { margin: 0; font-size: 20px; font-weight: 700; color: var(--color-text-primary); }
-.headerSub { margin: 2px 0 0; font-size: 13px; color: var(--color-text-secondary); }
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
 
-.error {
-  display: flex; align-items: center; gap: 6px; padding: 10px 14px; margin-bottom: 14px;
-  background: #fef2f2; border: 1px solid #fecaca; border-radius: var(--radius-md); color: #991b1b; font-size: 12px;
+.header h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.btnRefresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  font-size: 0.875rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.btnRefresh:hover {
+  border-color: #cbd5e1;
+}
+
+.section {
+  margin-bottom: 24px;
+}
+
+.sectionLabel {
+  display: block;
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cardActive {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+
+.cardHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.legCode {
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: 0.02em;
+}
+
+.badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  color: #fff;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row svg {
+  color: #64748b;
+}
+
+.cardFoot {
+  margin-top: 4px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actionBtn {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.actionBtn:hover:not(:disabled) {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.actionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .empty {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  padding: 48px; color: var(--color-text-secondary); font-size: 13px; text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  color: #64748b;
 }
 
-.scheduleBox {
-  background: var(--color-surface); border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl); padding: 20px; display: flex; flex-direction: column; gap: 18px;
+.empty svg {
+  color: #cbd5e1;
+  margin-bottom: 12px;
 }
 
-.selector { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.selectorLabel { font-size: 10px; font-weight: 700; color: var(--color-text-tertiary); text-transform: uppercase; letter-spacing: 0.05em; }
-.selectorSelect {
-  min-width: 280px; padding: 9px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md);
-  background: var(--color-bg); color: var(--color-text); font-size: 13px; outline: none;
+.error {
+  color: #ef4444;
+  text-align: center;
+  margin-bottom: 12px;
 }
-.selectorSelect:focus { border-color: var(--color-primary); }
+
+@media (max-width: 480px) {
+  .page {
+    padding: 12px;
+  }
+  .header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .actions {
+    flex-direction: column;
+  }
+  .actionBtn {
+    width: 100%;
+    text-align: left;
+    justify-content: flex-start;
+  }
+}

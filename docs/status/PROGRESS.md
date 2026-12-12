@@ -209,13 +209,168 @@
 - SEUM Platform: **1 invoice journal**.
 - Live DB verification: 4 posted `invoice` entries and 4 posted `invoice_payment` entries confirmed.
 
+## R3 — Dispatch day/week/month timeline — CODE COMPLETE ✅
+**Implemented**
+- Day view: hourly timeline grouped per vehicle, including real availability and multiple legs per bus on the same day.
+- Week view: existing dispatch table with Monday–Sunday filtering and pagination.
+- Month view: calendar grid with daily leg cards, times, routes, and status colors.
+- Selected-date picker, EN/AR labels, and Today/Today+2 shortcuts preserved.
+- Reusable date/grouping/timeline helpers with focused tests.
+
+**Verification**
+- `viewUtils.test.ts` + `page.test.tsx`: **10/10 passed**.
+- Web TypeScript: **PASS**.
+- Web production build: **PASS**.
+
+## R4a — Drive-time settings API and pickup integration — CODE COMPLETE ✅
+**Implemented**
+- Tenant-scoped `location_travel_times` CRUD with validation, duplicate prevention, joined location details, and pagination.
+- `GET /settings/travel-times/lookup` resolves company drive times by airport code, city, or location name.
+- Trip Form now looks up hotel-to-airport drive time and passes it to departure leg generation.
+- Existing `getTravelTime()` conflict logic remains compatible; no maps provider required.
+
+**Verification**
+- `travel-times.test.ts`: **11/11 passed** after the R4b schema alignment (7/7 at the time of R4a).
+- Backend and web TypeScript: **PASS**.
+- Web Vitest: **174/174 passed** at the time of R4a.
+- Web production build: **PASS**.
+
+## R4b — Company Trip Settings administration UI — CODE COMPLETE ✅
+**Implemented**
+- Extended `/dashboard/company/settings` with departure buffers (international/domestic), VAT rate and VAT-inclusive pricing, seller legal/VAT/address/logo details, and Fatoora (ZATCA) credentials/environment.
+- Added a company drive-time manager: location pickers, minutes, add/delete, duplicate and same-origin validation, empty state, and inline success/error feedback.
+- Added `GET /settings/locations` (tenant + global locations) for the picker.
+- Travel-time writes are limited to company admins (`companyDashboard`); lookup/list remain available to operations roles.
+- Aligned travel-time SQL to the deployed schema: `locations` and `location_travel_times` have no `deleted_at`, `distance_km`, or `is_active`, and seeded locations use `tenant_id IS NULL`.
+- Trip Form lookup now uses the authenticated API client instead of a localStorage bearer token.
+
+**Verification**
+- `travel-times.test.ts`: **11/11 passed**.
+- Web `TravelTimesCard.test.tsx`: **4/4 passed** (list, add, same-origin block, delete).
+- Live DB smoke test: create Jeddah → JED (40 min), lookup returned 40, list returned the row, delete cleaned up — **PASS**.
+- Backend and web TypeScript: **PASS**.
+- Full backend suite: **738 passed, 8 failed (746 total)**; all 8 are the known pre-existing hardcoded-date fixtures.
+- Full web Vitest: **178/178 passed** (25 files).
+- i18n check: 156 files / 4,112 calls, all EN + AR keys present.
+- Web production build: **PASS**.
+
+**Not included in this pass**
+- Rate card and season admin screens (APIs already exist); not required by the 3–5 Dec retest PDFs. Tracked as backlog.
+
+## R5 — Driver Mobile Experience — CODE COMPLETE ✅
+
+**Implemented**
+- `/dashboard/schedules` — driver self-service page (mobile-first, EN/AR).
+- Fetches driver's own legs via `GET /operations/drivers/me/legs` (today + tomorrow, backend defaults).
+- Leg cards show: code, route, time, bus, pax, status badge.
+- Status actions per leg status:
+  - **Start Leg** (scheduled/assigned → en_route)
+  - **At Pickup** (en_route → at_pickup)
+  - **Picked Up** (at_pickup → picked_up, prompts for pax actual)
+  - **Complete Leg** (picked_up/en_route → completed)
+  - **Delay** (any open leg → delayed, prompts for reason + estimated time)
+- **Add Expense** button posts to `POST /operations/drivers/expenses` (amount, description, leg).
+- Refresh button re-fetches legs.
+- Responsive CSS with RTL support.
+- New i18n keys: `drivers.schedule.myLegs`, `.today`, `.noLegs`, `.refresh`, `.legDetail`, `.paxPlanned`, `.paxActual`, `.paxActualLabel`, `.delayReason`, `.estimatedTime`, `.cancelReason`, `.statusUpdated`, `.expenseAdded`, `.saving`, `.colRoute`, `.colTime`, `.colBus`, `.colPax`, `.addExpense` (EN + AR).
+
+**Verification**
+- `app/dashboard/schedules/__tests__/page.test.tsx`: **8/8 passed** (fetch, render, start, pax prompt, delay, empty, refresh, today/tomorrow grouping).
+- Web TypeScript: **PASS**.
+- Full web Vitest: **187/187 passed** (26 files).
+- Web production build: **PASS**.
+- i18n check: all keys present EN + AR.
+
+## R8 — Replace hardcoded-date test fixtures — CODE COMPLETE ✅
+
+**Implemented**
+- Updated all `2026-12-01` (and related) hardcoded dates in the 4 failing test files to future dates (`2027-01-15`, `2027-01-16`):
+  - `travel-time-conflict.test.ts` — 2 failures fixed
+  - `assign-slots.test.ts` — 1 failure fixed
+  - `bulk-assign.test.ts` — 4 failures fixed
+  - `driver-notification.test.ts` — 1 failure fixed
+- `assignLegSlots` checks `leg_date < todayIso()`; past dates threw `ConflictError`. Future dates pass.
+
+**Verification**
+- Previously failing tests: **33/33 passed** (4 suites).
+- Full backend suite: **746 passed, 0 failed (746 total)** — first time fully green.
+
+## R4c — Company Settings: seasons, rate cards, allowance rules, driving/rest policy — CODE COMPLETE ✅
+
+**Implemented**
+- Seasons: bilingual schema (`name_en`/`name_ar`, `is_recurring`, `hijri_*`, `priority`); duplicate guard on `name_en + start_date + end_date`.
+- Rate cards: price by leg type, route, vehicle type, season, and agent with lookup priority; fixed-path ordering (`/rate-cards/find` before `/rate-cards/:id`) corrected in `operations.ts`.
+- Allowance rules: per-leg allowances and overnight rules; `overnight = null` (both scopes), `true`/`false` specific; specific rule wins.
+- Driving/rest policy: `allow_with_reason` default, `block` optional; written reason required on breach; limits (10 h / 8 h / 4.5 h).
+- EN/AR i18n across all settings cards.
+- Settings UI cards: seasons, rate cards, allowance rules, driving/rest policy, company trip settings.
+
+**Verification**
+- Backend `driving-rest-policy` + `company-settings` + `allowance-rules` suites: **30/30 passed**.
+- `AllowanceRulesCard.test.tsx`: **5/5 passed**; seasons/rate-card/allowance UI tests all pass.
+- Web i18n check: 159 files / 4,238 calls, all EN + AR keys present.
+
+## R9 — Error handling, upload security, trip-level lists, vehicle count, VAT per line — CODE COMPLETE ✅
+
+**Implemented**
+- `errorHandler.ts` rewritten: `22P02` (invalid UUID) → 404; safe mappings for `23505`/`23503`/`23502`/`23514`/`22001`; generic 500 message with no DB leakage.
+- Upload regression: every `/uploads` route requires `authenticate` + tenant ownership check; `index.ts` must not mount `express.static` on `/uploads`.
+- Trips page rewritten to call `/operations/trips` and render trip-level rows (one row per trip) with search/status/type filters, leg progress, and vehicle count.
+- Dispatch page uses request-sequence guards (`legRequestSeq`, `busRequestSeq`) to discard stale date-range responses.
+- Vehicle-count propagation in `tripService.ts`: create honors explicit `vehicleCount`; update calls `syncVehicleRequirementsForTrip()` to update trip and auto-leg required counts.
+- Invoice VAT per line: `createInvoice()`/`updateInvoice()` derive VAT per line from `vat_rate` + `priceIncludesVat`; `vat_rate=0` requires `vat_reason`; legacy `tax_amount` ignored for new writes.
+- `refreshDraftInvoiceForTrip()` uses per-company `vatRate`/`priceIncludesVat` instead of hardcoded 15%.
+- Super-admin company details screen: seller legal name, VAT number, address, and logo editable on `/dashboard/companies/[id]/edit`, persisted to `company_settings` and returned with tenant detail.
+- Western digits everywhere: `localeOf("ar") = "ar-SA-u-nu-latn"`, `localeOf("en") = "en-US"`; no Arabic-Indic digits in dates/numbers/currency.
+
+**Verification**
+- `error-handler.test.ts` + `uploads-security.test.ts`: **14/14 passed**.
+- Backend `tsc`: **PASS**; full backend suite: **775/775 passed (74 suites)**.
+- Web `tsc`: **PASS**; web Vitest: **206/206 passed (30 files)**.
+- Web production build: **PASS**; i18n check: 159 files / 4,242 calls, all keys present.
+- `tenant-seller-details.test.ts`: **3/3 passed**.
+- `TripsPage.test.tsx` rewritten for trip-level list: **12/12 passed**.
+- `format.test.ts` (Western digits): created and passing.
+
+## R10 — Rate cards, seasons, allowances admin UI — ALREADY COMPLETE (confirmed) ✅
+
+**Status**
+- `SeasonsCard`, `RateCardsCard`, `AllowanceRulesCard`, and `TravelTimesCard` already exist as fully-functional cards on `/dashboard/company/settings` (lines 543-546).
+- Full CRUD: create, edit, delete, list with filters. All i18n keys present in EN + AR.
+
+**Verification**
+- 4 card test suites: **19/19 passed**.
+- i18n check: 159 files / 4,260 calls, all keys present.
+
+## R11 — Breakdown-to-maintenance web workflow — CODE COMPLETE ✅
+
+**Implemented**
+- Trip selector dropdown on breakdown report form (replaces typed UUID).
+- Show affected legs: expandable row shows trip's legs with status.
+- Take bus out of dispatch: sets bus status to `in_maintenance` via `PATCH /fleet/buses/:id`.
+- Suggest replacement: calls `/operations/trips/suggest-vehicles` and displays available buses.
+- i18n keys for all workflow actions in EN + AR.
+
+**Verification**
+- Web `tsc`: **PASS**; web production build: **PASS**.
+- Web Vitest: **206/206 passed (30 files)**.
+- Backend full Jest suite: **778/778 passed (75 suites)**.
+
+## R12 — Test company with valid driver licences — CODE COMPLETE ✅
+
+**Implemented**
+- Seed data updated: DRV-001 licence expiry → 2027-06-15, medical → 2027-01-31; DRV-002 licence expiry → 2027-09-20, medical → 2027-03-15.
+- New migration `migrate-phase13.ts` updates existing DB records to valid future dates.
+
+**Verification**
+- Backend full Jest suite: **778/778 passed (75 suites)**.
+- Migration created and ready to run.
+
 ## Next major work
-- R3: Dispatch day/week/month views with an hourly vehicle-availability timeline.
-- R4: Complete per-company Trip Settings administration UI.
-- R5: Driver mobile experience.
+
 - R6: Execution/closing/reporting hardening.
 - R7: AI Dispatch scope and delivery estimate.
-- R8: Replace hardcoded-date fixtures and complete live browser verification.
+- Remaining 10 Dec reply items: AI Dispatch estimate, Fatoora onboarding method.
 
 ## Client answers received — 5 December 2026
 

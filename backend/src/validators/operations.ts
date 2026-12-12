@@ -1,5 +1,31 @@
 import { z } from 'zod';
 
+// ISO 3166 country English names used for nationality validation.
+// Rejects free-text values such as "EGAPT" that are not real country names.
+export const VALID_NATIONALITIES = [
+  'Saudi Arabia','Egypt','Pakistan','India','Bangladesh','Indonesia','Malaysia',
+  'United Arab Emirates','Qatar','Kuwait','Bahrain','Oman','Jordan','Lebanon',
+  'Iraq','Syria','Yemen','Morocco','Algeria','Tunisia','Libya','Sudan',
+  'Nigeria','Ghana','Senegal','Mali','Niger','Chad','Cameroon','Ethiopia',
+  'Kenya','Tanzania','Uganda','South Africa','Turkey','Iran','Afghanistan',
+  'United Kingdom','United States','Canada','Australia','Germany','France',
+  'Italy','Spain','Netherlands','Belgium','Switzerland','Austria','Sweden',
+  'Norway','Denmark','Finland','Poland','Czech Republic','Greece','Portugal',
+  'Ireland','Brazil','Argentina','Mexico','Chile','Colombia','Peru','Japan',
+  'South Korea','China','Thailand','Vietnam','Philippines','Singapore',
+  'Hong Kong','Taiwan','New Zealand','Ireland',
+];
+
+function isValidNationality(value: string | undefined | null): boolean {
+  if (!value) return true; // optional field
+  return VALID_NATIONALITIES.includes(value.trim());
+}
+
+const nationalityField = z.string().max(100).nullable().optional().refine(
+  (v) => isValidNationality(v),
+  { message: 'Nationality must be a valid country name' },
+);
+
 export const createRouteSchema = z.object({
   name: z.string().min(1, 'Route name is required').max(255),
   code: z.string().min(1, 'Route code is required').max(50),
@@ -77,7 +103,7 @@ export const tripGroupSchema = z.object({
   groupNo: z.string().max(50).optional(),
   groupLeader: z.string().max(255).optional(),
   groupLeaderNo: z.string().max(50).optional(),
-  nationality: z.string().max(100).optional(),
+  nationality: nationalityField,
   noOfPax: z.number().int().min(0).optional(),
   nusukInfo: z.record(z.unknown()).optional(),
 });
@@ -88,7 +114,7 @@ export const manifestSchema = z.object({
   vehicleCount: z.number().int().min(1).max(100).optional(),
   groupLeader: z.string().max(255).optional(),
   groupLeaderNo: z.string().max(50).optional(),
-  nationality: z.string().max(100).optional(),
+  nationality: nationalityField,
   agent: z.string().max(255).optional(),
   agentId: z.string().uuid().optional().nullable(),
   groupNo: z.string().max(50).optional(),
@@ -199,6 +225,8 @@ export const legAssignmentSchema = z.object({
   driverId: z.string().uuid().nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
   capacityOverrideReason: z.string().max(500).nullable().optional(),
+  /** Required when company policy allows a driving/rest override with reason. */
+  overrideReason: z.string().max(500).nullable().optional(),
 });
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();

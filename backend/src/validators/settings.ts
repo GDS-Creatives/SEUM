@@ -29,6 +29,7 @@ export const tripSettingsPatchSchema = z
     maxDrivingHoursPerDay: z.number().int().min(1).max(24).optional(),
     minRestHours: z.number().int().min(0).max(24).optional(),
     breakWarningHours: z.number().min(0).max(24).optional(),
+    drivingRestOverridePolicy: z.enum(['block', 'allow_with_reason']).optional(),
     licenseWarningDays: z.number().int().min(0).max(365).optional(),
     unassignedAlertHours: z.number().int().min(0).max(168).optional(),
     vatRate: z.number().min(0).max(100).optional(),

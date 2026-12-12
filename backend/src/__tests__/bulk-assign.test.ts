@@ -24,7 +24,7 @@ const legRow = (id: string, over: Record<string, any> = {}) => ({
   leg_code: `${id}-L1`,
   origin: 'Jeddah',
   destination: 'Makkah',
-  leg_date: '2026-12-01',
+  leg_date: '2027-01-15',
   departure_time: '10:00',
   arrival_time: '12:00',
   overnight_flag: false,
@@ -154,8 +154,8 @@ describe('WP 2.1.6 — Bulk assign across multiple legs', () => {
   it('assigns all legs of a trip to the same bus + driver', async () => {
     setupMocks({
       legs: [
-        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2026-12-01' }),
-        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2026-12-02' }),
+        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2027-01-15' }),
+        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2027-01-16' }),
       ],
     });
 
@@ -176,10 +176,10 @@ describe('WP 2.1.6 — Bulk assign across multiple legs', () => {
   it('skips legs where the driver already has a conflicting leg', async () => {
     setupMocks({
       legs: [
-        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2026-12-01' }),
-        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2026-12-02' }),
+        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2027-01-15' }),
+        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2027-01-16' }),
       ],
-      driverConflictDates: ['2026-12-01'],
+      driverConflictDates: ['2027-01-15'],
     });
 
     const result = await assignTripLegsBulk(TID, TRIP_ID, {
@@ -200,10 +200,10 @@ describe('WP 2.1.6 — Bulk assign across multiple legs', () => {
       legs: [
         // 10:00–12:00 vs an existing 08:00–09:30 leg: no plain overlap,
         // but 90 minutes of travel makes the bus late.
-        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2026-12-01', departure_time: '10:00', arrival_time: '12:00' }),
-        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2026-12-02' }),
+        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2027-01-15', departure_time: '10:00', arrival_time: '12:00' }),
+        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2027-01-16' }),
       ],
-      busConflictDates: ['2026-12-01'],
+      busConflictDates: ['2027-01-15'],
       travelMinutes: 90,
     });
 
@@ -223,8 +223,8 @@ describe('WP 2.1.6 — Bulk assign across multiple legs', () => {
   it('marks multi-vehicle legs as needs_decision instead of partial assignment', async () => {
     setupMocks({
       legs: [
-        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2026-12-01', required_vehicle_count: 2 }),
-        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2026-12-02' }),
+        legRow('leg-1', { leg_code: 'TR-1-L1', leg_date: '2027-01-15', required_vehicle_count: 2 }),
+        legRow('leg-2', { leg_code: 'TR-1-L2', leg_date: '2027-01-16' }),
       ],
     });
 

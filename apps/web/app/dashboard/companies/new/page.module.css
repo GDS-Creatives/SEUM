@@ -123,6 +123,45 @@
   gap: 16px;
 }
 
+.sectionTitle {
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-border);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.sectionHint {
+  margin: -12px 0 0;
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+}
+
+.textarea {
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+  resize: vertical;
+  transition: border-color 0.15s;
+  box-sizing: border-box;
+}
+
+.textarea:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-light);
+}
+
+.fieldHint {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
 .actions {
   display: flex;
   justify-content: flex-end;

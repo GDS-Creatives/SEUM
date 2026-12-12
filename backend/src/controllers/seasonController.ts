@@ -3,14 +3,38 @@ import * as seasonService from '../services/seasonService';
 import { sendSuccess, sendPaginated } from '../utils/response';
 import { z } from 'zod';
 
-const createSeasonSchema = z.object({
-  name: z.string().min(1).max(100),
-  startDate: z.string(),
-  endDate: z.string(),
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const seasonFieldsSchema = z.object({
+  /** Compatibility alias for nameEn. */
+  name: z.string().trim().min(1).max(100).optional(),
+  nameEn: z.string().trim().min(1).max(100).optional(),
+  nameAr: z.string().trim().min(1).max(100).optional(),
+  startDate: z.string().regex(DATE_REGEX, 'Start date must be YYYY-MM-DD'),
+  endDate: z.string().regex(DATE_REGEX, 'End date must be YYYY-MM-DD'),
+  isRecurring: z.boolean().optional(),
+  hijriStart: z.string().max(20).nullable().optional(),
+  hijriEnd: z.string().max(20).nullable().optional(),
+  priority: z.number().int().min(0).max(10000).optional(),
   isActive: z.boolean().optional(),
-});
+}).strict();
 
-const updateSeasonSchema = createSeasonSchema.partial();
+const createSeasonSchema = seasonFieldsSchema.refine(
+  (value) => !!(value.nameEn || value.name),
+  { message: 'Season name is required', path: ['nameEn'] }
+);
+
+const updateSeasonSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  nameEn: z.string().trim().min(1).max(100).optional(),
+  nameAr: z.string().trim().min(1).max(100).optional(),
+  startDate: z.string().regex(DATE_REGEX, 'Start date must be YYYY-MM-DD').optional(),
+  endDate: z.string().regex(DATE_REGEX, 'End date must be YYYY-MM-DD').optional(),
+  isRecurring: z.boolean().optional(),
+  hijriStart: z.string().max(20).nullable().optional(),
+  hijriEnd: z.string().max(20).nullable().optional(),
+  priority: z.number().int().min(0).max(10000).optional(),
+  isActive: z.boolean().optional(),
+}).strict();
 
 const listSeasonsSchema = z.object({
   page: z.coerce.number().int().positive().default(1),

@@ -161,3 +161,27 @@
 
 /* RTL overrides */
 :global([dir="rtl"]) .table th { text-align: right; }
+
+/* Workflow enhancements (10 Dec report) */
+.workflowActions {
+  display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;
+}
+.workflowBtn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-md);
+  background: transparent; color: var(--color-text-secondary); font-size: 10px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s;
+}
+.workflowBtn:hover { background: var(--color-hover); color: var(--color-text); }
+.workflowBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.workflowDetail td {
+  background: var(--color-bg-subtle); padding: 14px; border-bottom: 1px solid var(--color-border);
+}
+.legsList, .replacementList { margin-top: 8px; }
+.legsList strong, .replacementList strong { display: block; font-size: 11px; font-weight: 700; color: var(--color-text); margin-bottom: 6px; }
+.legItem, .replacementItem {
+  display: flex; align-items: center; gap: 10px; padding: 4px 0; font-size: 11px; color: var(--color-text-secondary);
+}
+.legCode { font-weight: 600; color: var(--color-primary); min-width: 80px; }
+.legStatus { margin-left: auto; padding: 2px 8px; border-radius: 9999px; background: var(--color-bg); font-size: 10px; font-weight: 600; }

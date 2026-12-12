@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db';
+import { getTripSettings } from '../services/companySettingsService';
 
 jest.mock('../db', () => ({
   query: jest.fn(),
@@ -8,6 +9,10 @@ jest.mock('../db', () => ({
 const mockCreateInvoice = jest.fn().mockResolvedValue({ id: 'inv-1', invoice_number: 'INV-1' });
 jest.mock('../services/invoiceService', () => ({
   createInvoice: (...args: any[]) => mockCreateInvoice(...args),
+}));
+
+jest.mock('../services/companySettingsService', () => ({
+  getTripSettings: jest.fn(() => Promise.resolve({ vatRate: 15, priceIncludesVat: false })),
 }));
 
 const mockQ = query as jest.Mock;
@@ -30,6 +35,7 @@ const tripRow = (over: Record<string, any> = {}) => ({
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: false } as any);
   mockCreateInvoice.mockResolvedValue({ id: 'inv-1', invoice_number: 'INV-1' });
   mockQ.mockResolvedValue([]);
   mockQ1.mockResolvedValue(null);
@@ -100,9 +106,8 @@ describe('setTripPrice', () => {
     expect(result.sellingPrice).toBe(5000);
     expect(result.unpriced).toBe(false);
     expect(mockCreateInvoice).toHaveBeenCalledWith(TID, expect.objectContaining({
-      tax_amount: 750,
       reference_trip_ids: [TRIP_ID],
-      line_items: [expect.objectContaining({ unit_price: 5000, trip_id: TRIP_ID })],
+      line_items: [expect.objectContaining({ unit_price: 5000, vat_rate: 15, trip_id: TRIP_ID })],
     }));
   });
 

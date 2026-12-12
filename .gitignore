@@ -64,6 +64,7 @@ docker-compose.override.yml
 
 # Client documents / PDFs
 *.pdf
+phase2pdfs/
 
 # Misc
 *.log

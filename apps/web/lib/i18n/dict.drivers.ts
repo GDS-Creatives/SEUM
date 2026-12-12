@@ -446,6 +446,22 @@ export const driversEn: Record<string, string> = {
   "drivers.violations.st.open": "open",
   "drivers.violations.st.resolved": "resolved",
   "drivers.violations.st.disputed": "disputed",
+
+  // ─── Driver mobile: my legs & status actions ───
+  "drivers.schedule.myLegs": "My Legs",
+  "drivers.schedule.today": "Today",
+  "drivers.schedule.noLegs": "No legs scheduled",
+  "drivers.schedule.refresh": "Refresh",
+  "drivers.schedule.legDetail": "Leg Details",
+  "drivers.schedule.paxPlanned": "Pax Planned",
+  "drivers.schedule.paxActual": "Pax Actual",
+  "drivers.schedule.paxActualLabel": "Actual Passengers",
+  "drivers.schedule.delayReason": "Delay Reason",
+  "drivers.schedule.estimatedTime": "Estimated Time",
+  "drivers.schedule.cancelReason": "Cancel Reason",
+  "drivers.schedule.statusUpdated": "Leg status updated",
+  "drivers.schedule.expenseAdded": "Expense added",
+  "drivers.schedule.saving": "Saving…",
   // __APPEND_DRIVERS_EN__
 };
 
@@ -849,6 +865,28 @@ export const driversAr: Record<string, string> = {
   "drivers.violations.st.open": "مفتوحة",
   "drivers.violations.st.resolved": "محلولة",
   "drivers.violations.st.disputed": "متنازع عليها",
+
+  // ─── السائق المحمول: مراحليه وإجراءات الحالة ───
+  "drivers.schedule.myLegs": "مراحلتي",
+  "drivers.schedule.today": "اليوم",
+  "drivers.schedule.tomorrow": "غداً",
+  "drivers.schedule.noLegs": "لا توجد مراحل مجدولة",
+  "drivers.schedule.refresh": "تحديث",
+  "drivers.schedule.legDetail": "تفاصيل المرحلة",
+  "drivers.schedule.paxPlanned": "الركاب المخطط لهم",
+  "drivers.schedule.paxActual": "الركاب الفعليون",
+  "drivers.schedule.paxActualLabel": "عدد الركاب الفعلي",
+  "drivers.schedule.delayReason": "سبب التأخير",
+  "drivers.schedule.estimatedTime": "الوقت المقدر",
+  "drivers.schedule.cancelReason": "سبب الإلغاء",
+  "drivers.schedule.statusUpdated": "تم تحديث حالة المرحلة",
+  "drivers.schedule.expenseAdded": "تم إضافة المصروف",
+  "drivers.schedule.saving": "جارٍ الحفظ…",
+  "drivers.schedule.colRoute": "المسار",
+  "drivers.schedule.colTime": "الوقت",
+  "drivers.schedule.colBus": "الحافلة",
+  "drivers.schedule.colPax": "الركاب",
+  "drivers.schedule.addExpense": "إضافة مصروف",
   // __APPEND_DRIVERS_AR__
 };
 
@@ -924,6 +962,14 @@ export const maintenanceEn: Record<string, string> = {
   "maintenance.breakdowns.modalCost": "Cost",
   "maintenance.breakdowns.resolving": "Resolving...",
   "maintenance.breakdowns.confirmResolve": "Confirm Resolve",
+  "maintenance.breakdowns.showLegs": "Show Legs",
+  "maintenance.breakdowns.hideLegs": "Hide Legs",
+  "maintenance.breakdowns.outOfDispatch": "Out of Dispatch",
+  "maintenance.breakdowns.suggestReplacement": "Suggest Replacement",
+  "maintenance.breakdowns.affectedLegs": "Affected Legs",
+  "maintenance.breakdowns.replacementBuses": "Replacement Buses",
+  "maintenance.breakdowns.noLegs": "No legs found",
+  "maintenance.breakdowns.seats": "seats",
 
   // ─── Maintenance costs (dashboard/maintenance/costs) ───
   "maintenance.costs.st.pending": "Pending",
@@ -1138,6 +1184,14 @@ export const maintenanceAr: Record<string, string> = {
   "maintenance.breakdowns.modalCost": "التكلفة",
   "maintenance.breakdowns.resolving": "جارٍ الحل…",
   "maintenance.breakdowns.confirmResolve": "تأكيد الحل",
+  "maintenance.breakdowns.showLegs": "عرض المراحل",
+  "maintenance.breakdowns.hideLegs": "إخفاء المراحل",
+  "maintenance.breakdowns.outOfDispatch": "إخراج من الإرسال",
+  "maintenance.breakdowns.suggestReplacement": "اقتراح بديل",
+  "maintenance.breakdowns.affectedLegs": "المراحل المتأثرة",
+  "maintenance.breakdowns.replacementBuses": "الحافلات البديلة",
+  "maintenance.breakdowns.noLegs": "لا توجد مراحل",
+  "maintenance.breakdowns.seats": "مقعد",
 
   // ─── تكاليف الصيانة ───
   "maintenance.costs.st.pending": "قيد الانتظار",

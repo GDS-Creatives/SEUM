@@ -1,5 +1,0 @@
-- generic [active] [ref=f17e1]:
-  - option "All Status" [selected]
-  - option "Draft"
-  - option "Approved"
-  - option "Paid"

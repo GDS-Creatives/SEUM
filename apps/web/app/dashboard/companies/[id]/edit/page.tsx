@@ -23,6 +23,12 @@ interface TenantData {
   contactPhone: string | null;
   subscriptionTier: string;
   isActive: boolean;
+  seller?: {
+    legalName: string | null;
+    vatNumber: string | null;
+    address: string | null;
+    logoUrl: string | null;
+  };
 }
 
 export default function EditCompanyPage() {
@@ -43,6 +49,10 @@ export default function EditCompanyPage() {
     contactPhone: "",
     subscriptionTier: "starter",
     isActive: true,
+    sellerLegalName: "",
+    sellerVatNumber: "",
+    sellerAddress: "",
+    sellerLogoUrl: "",
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -65,7 +75,7 @@ export default function EditCompanyPage() {
   };
 
   const handleChange = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
+    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
   ) => {
     const { name, value, type } = e.target;
     setForm((prev) => ({
@@ -85,6 +95,10 @@ export default function EditCompanyPage() {
         contactPhone: data.contactPhone || "",
         subscriptionTier: data.subscriptionTier || "starter",
         isActive: data.isActive,
+        sellerLegalName: data.seller?.legalName || "",
+        sellerVatNumber: data.seller?.vatNumber || "",
+        sellerAddress: data.seller?.address || "",
+        sellerLogoUrl: data.seller?.logoUrl || "",
       });
     } catch (err: any) {
       setFetchError(err.message || t("companies.edit.loadFailed"));
@@ -225,6 +239,56 @@ export default function EditCompanyPage() {
               </option>
             ))}
           </select>
+        </div>
+
+        <div className={styles.sectionTitle}>{t("companies.edit.sellerTitle")}</div>
+        <p className={styles.sectionHint}>{t("companies.edit.sellerHint")}</p>
+
+        <div className={styles.row}>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.sellerLegalName")}</label>
+            <input
+              className={styles.input}
+              name="sellerLegalName"
+              value={form.sellerLegalName}
+              onChange={handleChange}
+              placeholder={t("companies.edit.sellerLegalNamePh")}
+            />
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.sellerVatNumber")}</label>
+            <input
+              className={styles.input}
+              name="sellerVatNumber"
+              value={form.sellerVatNumber}
+              onChange={handleChange}
+              placeholder="300000000000003"
+            />
+          </div>
+        </div>
+
+        <div className={styles.field}>
+          <label className={styles.label}>{t("companies.edit.sellerAddress")}</label>
+          <textarea
+            className={styles.textarea}
+            name="sellerAddress"
+            value={form.sellerAddress}
+            onChange={handleChange}
+            rows={3}
+            placeholder={t("companies.edit.sellerAddressPh")}
+          />
+        </div>
+
+        <div className={styles.field}>
+          <label className={styles.label}>{t("companies.edit.sellerLogoUrl")}</label>
+          <input
+            className={styles.input}
+            name="sellerLogoUrl"
+            value={form.sellerLogoUrl}
+            onChange={handleChange}
+            placeholder="https://…/logo.png"
+          />
+          <span className={styles.fieldHint}>{t("companies.edit.sellerLogoHint")}</span>
         </div>
 
         <div className={styles.toggleRow}>
