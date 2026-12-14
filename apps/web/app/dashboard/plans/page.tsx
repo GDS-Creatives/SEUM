@@ -224,12 +224,12 @@ export default function PlansPage() {
               </div>
 
               <div className={styles.planPrice}>
-                <span className={styles.priceAmount}>{t("companies.plans.sar")} {plan.priceMonthly?.toLocaleString()}</span>
+                <span className={styles.priceAmount}>{t("companies.plans.sar")} {formatNumber(plan.priceMonthly, lang)}</span>
                 <span className={styles.pricePeriod}>{t("companies.plans.perMonth")}</span>
               </div>
               {plan.priceYearly && (
                 <div className={styles.priceYearly}>
-                  {t("companies.plans.sar")} {plan.priceYearly.toLocaleString()}{t("companies.plans.perYear")}
+                  {t("companies.plans.sar")} {formatNumber(plan.priceYearly, lang)}{t("companies.plans.perYear")}
                   <span className={styles.savings}>
                     ({t("companies.plans.save")} {Math.round((1 - plan.priceYearly / (plan.priceMonthly * 12)) * 100)}%)
                   </span>

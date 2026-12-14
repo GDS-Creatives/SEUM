@@ -14,7 +14,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { API_URL } from "@/services/api";
-import { useLanguage, formatDate } from "@/lib/i18n";
+import { useLanguage, formatDate, formatNumber } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 const FUEL_TYPES = ["diesel", "petrol", "electric", "hybrid", "cng"];
@@ -171,7 +171,7 @@ export default function FuelLogsPage() {
                   <td>{log.liters} {t("fleet.fuel.litersUnit")}</td>
                   <td>{t("fleet.fuel.sar")} {log.costPerLiter}</td>
                   <td><strong>{t("fleet.fuel.sar")} {log.totalCost}</strong></td>
-                  <td>{log.odometerReading?.toLocaleString() || "—"}</td>
+                  <td>{log.odometerReading != null ? formatNumber(log.odometerReading, lang) : "—"}</td>
                   <td>{log.stationName || "—"}</td>
                   <td><span className={styles.fuelTypeBadge}>{log.fuelType}</span></td>
                   <td>

@@ -32,12 +32,14 @@ export function formatDateTime(value: string | number | Date | null | undefined,
   }).format(d);
 }
 
-export function formatNumber(value: number | null | undefined, lang: Lang, digits = 0): string {
+export function formatNumber(value: number | null | undefined, lang: Lang, digits?: number): string {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
-  return new Intl.NumberFormat(localeOf(lang), {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(Number(value));
+  // With no explicit `digits`, keep up to two decimals but drop trailing zeros,
+  // so 500 → "500" and 1,234.5 → "1,234.5" (matches plain toLocaleString).
+  const options: Intl.NumberFormatOptions = digits === undefined
+    ? { maximumFractionDigits: 2 }
+    : { minimumFractionDigits: digits, maximumFractionDigits: digits };
+  return new Intl.NumberFormat(localeOf(lang), options).format(Number(value));
 }
 
 /** Money with SAR suffix (e.g. `1,250 ر.س` / `SAR 1,250`). */

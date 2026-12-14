@@ -363,7 +363,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       <div key={n.id} className={`${styles.notifItem} ${!n.is_read ? styles.notifUnread : ''}`}>
                         <div className={styles.notifItemTitle}>{n.title}</div>
                         <div className={styles.notifItemMsg}>{n.message}</div>
-                        <div className={styles.notifItemTime}>{new Date(n.created_at).toLocaleDateString()}</div>
+                        <div className={styles.notifItemTime}>{formatDate(n.created_at, lang)}</div>
                       </div>
                     ))
                   )}

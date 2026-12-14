@@ -5,7 +5,7 @@ import {
   BarChart3, Download, Truck, Wrench, AlertTriangle, Clock,
   Gauge, TrendingDown, DollarSign, Calendar, FileText,
 } from "lucide-react";
-import { useLanguage, localeOf } from "@/lib/i18n";
+import { useLanguage, localeOf, formatNumber } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -274,7 +274,7 @@ export default function FleetAnalyticsPage() {
           <div className={styles.cardHeader}>
             <h3 className={styles.chartTitle}>{t("fleet.analytics.maintTitle")}</h3>
             {maintCosts.length > 0 ? (
-              <span className={styles.maintTotalBadge}>{t("fleet.analytics.fleetTotal")} {t("fleet.analytics.sar")} {Number(maintGrandTotal).toLocaleString()}</span>
+              <span className={styles.maintTotalBadge}>{t("fleet.analytics.fleetTotal")} {t("fleet.analytics.sar")} {formatNumber(Number(maintGrandTotal), lang, 2)}</span>
             ) : (
               <DollarSign size={16} style={{ color: "var(--color-text-tertiary)" }} />
             )}
@@ -297,7 +297,7 @@ export default function FleetAnalyticsPage() {
                       <div className={styles.maintBarTrack}>
                         <div className={styles.maintBarFill} style={{ width: `${pct}%` }} />
                       </div>
-                      <span className={styles.maintBarValue}>{t("fleet.analytics.sar")} {Number(b.totalCost).toLocaleString()}</span>
+                      <span className={styles.maintBarValue}>{t("fleet.analytics.sar")} {formatNumber(Number(b.totalCost), lang, 2)}</span>
                       <span className={styles.maintBarCount}>{b.taskCount} {b.taskCount !== 1 ? t("fleet.analytics.tasksPl") : t("fleet.analytics.taskSg")}</span>
                     </div>
                   );
@@ -327,9 +327,9 @@ export default function FleetAnalyticsPage() {
                           )}
                         </td>
                         <td>{b.taskCount}</td>
-                        <td style={{ textAlign: "right", fontWeight: 700 }}>{t("fleet.analytics.sar")} {Number(b.totalCost).toLocaleString()}</td>
-                        <td style={{ textAlign: "right", color: "var(--color-text-secondary)" }}>{b.partsCost != null ? `${t("fleet.analytics.sar")} ${Number(b.partsCost).toLocaleString()}` : "—"}</td>
-                        <td style={{ textAlign: "right", color: "var(--color-text-secondary)" }}>{b.laborCost != null ? `${t("fleet.analytics.sar")} ${Number(b.laborCost).toLocaleString()}` : "—"}</td>
+                        <td style={{ textAlign: "right", fontWeight: 700 }}>{t("fleet.analytics.sar")} {formatNumber(Number(b.totalCost), lang, 2)}</td>
+                        <td style={{ textAlign: "right", color: "var(--color-text-secondary)" }}>{b.partsCost != null ? `${t("fleet.analytics.sar")} ${formatNumber(Number(b.partsCost), lang, 2)}` : "—"}</td>
+                        <td style={{ textAlign: "right", color: "var(--color-text-secondary)" }}>{b.laborCost != null ? `${t("fleet.analytics.sar")} ${formatNumber(Number(b.laborCost), lang, 2)}` : "—"}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Calendar as CalendarIcon, CheckCircle2, Circle, PenLine, XCircle, Wrench, User2, Building2, DollarSign, MapPin } from "lucide-react";
-import { useLanguage, formatDate, formatDateTime } from "@/lib/i18n";
+import { useLanguage, formatDate, formatDateTime, formatNumber } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -124,10 +124,10 @@ export default function TaskDetailPage() {
           <h3><Wrench size={14} /> {t("maintenance.taskDetail.details")}</h3>
           <div className={styles.row}><span>{t("maintenance.taskDetail.bus")}</span><span className={styles.strong}>{task.bus?.plateNumber}</span></div>
           <div className={styles.row}><span>{t("maintenance.taskDetail.makeModel")}</span><span>{task.bus?.make} {task.bus?.model}</span></div>
-          <div className={styles.row}><span>{t("maintenance.taskDetail.busKm")}</span><span>{task.bus?.currentKm?.toLocaleString()} {t("maintenance.taskDetail.km")}</span></div>
-          <div className={styles.row}><span>{t("maintenance.taskDetail.nextKm")}</span><span>{task.bus?.nextKmThreshold != null ? task.bus.nextKmThreshold.toLocaleString() + " " + t("maintenance.taskDetail.km") : "—"}</span></div>
+          <div className={styles.row}><span>{t("maintenance.taskDetail.busKm")}</span><span>{task.bus?.currentKm != null ? formatNumber(task.bus.currentKm, lang) : "—"} {t("maintenance.taskDetail.km")}</span></div>
+          <div className={styles.row}><span>{t("maintenance.taskDetail.nextKm")}</span><span>{task.bus?.nextKmThreshold != null ? formatNumber(task.bus.nextKmThreshold, lang) + " " + t("maintenance.taskDetail.km") : "—"}</span></div>
           <div className={styles.row}><span>{t("maintenance.taskDetail.schedDate")}</span><span>{task.scheduledDate ? formatDate(task.scheduledDate, lang) : "—"}</span></div>
-          <div className={styles.row}><span>{t("maintenance.taskDetail.schedKm")}</span><span>{task.scheduledKm != null ? task.scheduledKm.toLocaleString() + " " + t("maintenance.taskDetail.km") : "—"}</span></div>
+          <div className={styles.row}><span>{t("maintenance.taskDetail.schedKm")}</span><span>{task.scheduledKm != null ? formatNumber(task.scheduledKm, lang) + " " + t("maintenance.taskDetail.km") : "—"}</span></div>
           <div className={styles.row}><span>{t("maintenance.taskDetail.recurring")}</span><span>{task.recurringIntervalDays ? `${t("maintenance.taskDetail.every")} ${task.recurringIntervalDays} ${t("maintenance.taskDetail.days")}` : task.recurringIntervalKm ? `${t("maintenance.taskDetail.every")} ${task.recurringIntervalKm} ${t("maintenance.taskDetail.km")}` : t("maintenance.taskDetail.no")}</span></div>
           {task.description && <div className={styles.desc}>{task.description}</div>}
         </div>
@@ -138,7 +138,7 @@ export default function TaskDetailPage() {
           <div className={styles.row}><span><User2 size={12} /> {t("maintenance.taskDetail.mechanic")}</span><span>{task.assignedMechanic || "—"}</span></div>
           {task.status === "completed" && (
             <>
-              <div className={styles.row}><span><DollarSign size={12} /> {t("maintenance.taskDetail.cost")}</span><span className={styles.strong}>{task.cost != null ? Number(task.cost).toLocaleString() : "—"}</span></div>
+              <div className={styles.row}><span><DollarSign size={12} /> {t("maintenance.taskDetail.cost")}</span><span className={styles.strong}>{task.cost != null ? formatNumber(Number(task.cost), lang, 2) : "—"}</span></div>
               {task.completionNotes && <div className={styles.desc}>{task.completionNotes}</div>}
               <div className={styles.row}><span>{t("maintenance.taskDetail.completedAt")}</span><span>{task.completedAt ? formatDateTime(task.completedAt, lang) : ""}</span></div>
             </>

@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import CompanySettingsPage from "@/app/dashboard/company/settings/page";
+
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn(),
+}));
+vi.mock("@/services/api", () => ({
+  api: { get: mocks.get, post: mocks.post, put: mocks.put, patch: mocks.patch, delete: mocks.delete },
+}));
+
+const settings = {
+  exitBufferMin: { JED: 90, MED: 60, default: 60 },
+  checkInMin: { international: 240, domestic: 120 },
+  departureBufferMin: { international: 240, domestic: 120 },
+  seatCapacity: { Bus: 45, Coaster: 22, Hiace: 13, Staria: 9, GMC: 7, Sedan: 4 },
+  legStartWindowMin: 30,
+  maxDrivingHoursPerDay: 10,
+  minRestHours: 9,
+  breakWarningHours: 4,
+  drivingRestOverridePolicy: "block",
+  licenseWarningDays: 30,
+  unassignedAlertHours: 12,
+  vatRate: 15,
+  priceIncludesVat: false,
+  sellerLegalName: null,
+  sellerVatNumber: null,
+  sellerAddress: null,
+  sellerLogoUrl: null,
+  fatooraApiUrl: null,
+  fatooraClientId: null,
+  fatooraClientSecret: null,
+  fatooraEnvironment: "sandbox",
+  timezone: "Asia/Riyadh",
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.get.mockImplementation((url: string) => {
+    if (url.startsWith("/settings/company")) return Promise.resolve({ trip: settings });
+    return Promise.resolve([]);
+  });
+});
+
+describe("CompanySettingsPage — B9 no duplicate buffer sections", () => {
+  it("shows a single departure-buffer section and no separate check-in card", async () => {
+    render(<CompanySettingsPage />);
+
+    // Departure buffers is the section the leg generator actually reads.
+    expect(await screen.findByText("Departure buffers")).toBeInTheDocument();
+    expect(screen.getAllByText("Departure buffers")).toHaveLength(1);
+
+    // The old duplicate "Airport check-in" card is gone.
+    expect(screen.queryByText("Airport check-in")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("International", { selector: "#checkin-international" })).toBeNull();
+
+    // The two real inputs are still there.
+    expect(document.querySelector("#departure-international")).not.toBeNull();
+    expect(document.querySelector("#departure-domestic")).not.toBeNull();
+  });
+});

@@ -19,7 +19,7 @@ import { api, API_URL } from "@/services/api";
 import DonutChart from "@/components/dashboard/DonutChart";
 import Sparkline from "@/components/dashboard/Sparkline";
 import { ExpiryBadge, getDaysUntilExpiry } from "@/components/fleet/ExpiryBadge";
-import { useLanguage, formatDate, formatCurrency } from "@/lib/i18n";
+import { useLanguage, formatDate, formatCurrency, formatNumber } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 const tabs = ["fleet.dashboard.trips", "fleet.dashboard.documents", "fleet.dashboard.history"];
@@ -246,7 +246,7 @@ export default function FleetDashboard() {
                   <div className={styles.fuelStats}>
                     <div className={styles.fuelStatItem}>
                       <span className={styles.fuelStatLabel}>{tr("fleet.dashboard.totalFuel")}</span>
-                      <span className={styles.fuelStatValue}>{fuelStats.totalLiters.toLocaleString()} {tr("fleet.dashboard.litersUnit")}</span>
+                      <span className={styles.fuelStatValue}>{formatNumber(fuelStats.totalLiters, lang)} {tr("fleet.dashboard.litersUnit")}</span>
                     </div>
                     <div className={styles.fuelStatItem}>
                       <span className={styles.fuelStatLabel}>{tr("fleet.dashboard.totalCost")}</span>

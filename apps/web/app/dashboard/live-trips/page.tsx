@@ -373,7 +373,7 @@ export default function LiveTripsPage() {
                   <span className={styles.playbackMeta}>
                     {t("tracking.live.pointWord")} {Math.min(scrub + 1, trail.length)} {t("tracking.live.ofWord")} {trail.length}
                     {trail[Math.min(scrub, trail.length - 1)]?.recordedAt
-                      ? ` · ${new Date(trail[Math.min(scrub, trail.length - 1)].recordedAt as string).toLocaleString()}`
+                      ? ` · ${formatDateTime(trail[Math.min(scrub, trail.length - 1)].recordedAt as string, lang)}`
                       : ""}
                   </span>
                 </>

@@ -17,8 +17,8 @@ All six priority defects from the 13 December report are **fixed at code level**
 | Web TypeScript | **PASS** |
 | Web production build | **PASS** |
 | Backend full Jest suite | **808/808 passed** (76 suites; baseline 791) |
-| Web full Vitest suite | **224/224 passed** (33 files) |
-| New regression tests | **17 backend** across B1–B6 |
+| Web full Vitest suite | **226/226 passed** (34 files; baseline 224) |
+| New regression tests | **17 backend + 2 web** across B1–B6 and B9 |
 
 **Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Two one-off data corrections (included in the release) will be run at deployment to bring existing invoices and legs in line.
 
@@ -156,20 +156,38 @@ All six priority defects from the 13 December report are **fixed at code level**
 
 ---
 
-## 3. What is NOT included in this pass
+## 3. Also fixed in this pass
+
+### B9. Settings: duplicate buffer sections; Arabic-Indic digits — FIXED
+
+**What you saw:** Company Settings had both **"Airport check-in"** and **"Departure buffers"**, each asking for international and domestic minutes. Numbers also appeared in Arabic-Indic digits (٠١٢٣…) in the English interface.
+
+**What changed:**
+- The duplicate **"Airport check-in"** card is removed. Only **"Departure buffers"** remains — that is the setting the trip-leg generator actually uses to work backwards from a flight time.
+- Every remaining screen that used the browser's default number/date formatting (20 places across 11 screens, including fuel logs, fleet analytics, maintenance, plans and notifications) now uses the app's locale-aware formatters. English always shows Western digits; Arabic shows Arabic labels with Western digits (the Saudi business standard).
+
+**Test evidence:** new settings-page test (one buffer section, no check-in card) + a formatting test. Web suite **226/226 passed (34 files)**; web type-check and production build pass.
+
+**How to verify on test.seumerp.com:**
+1. Open **Company Settings** and scroll to the buffer sections: confirm **one** section ("Departure buffers"), no "Airport check-in" duplicate.
+2. Change the international departure buffer and save; create a trip with an international flight and confirm the pickup time reflects the new value.
+3. Switch between English and Arabic: confirm all numbers, dates and money use Western digits (0-9) in both.
+
+---
+
+## 4. What is NOT included in this pass
 
 | Item | Status |
 |---|---|
 | **B7** Trips page lists legs, not trips | Verify on the deployed build; the 12 Dec build already renders one row per trip — the 13 Dec report may predate that deploy. |
 | **B8** Breakdown form UUID / affected legs | Verify on the deployed build; the 12 Dec build has the trip dropdown and affected-legs workflow. |
-| **B9** Duplicate buffer sections; Arabic-Indic digits | Scheduled after B1–B6. |
 | **C1–C5** Change requests (seller/ZATCA screen, seasons by Super Admin, drive times by vehicle type, per-invoice VAT toggle, allowances by company admin) | Scheduled after the B items. |
 | **D1–D10** New features | To be scoped and estimated separately. |
 | **Live Fatoora clearance** | Requires client OTP / Fatoora credentials. |
 
 ---
 
-## 4. Deployment checklist (for our team)
+## 5. Deployment checklist (for our team)
 
 1. Deploy the `main` branch build to `test.seumerp.com`.
 2. Run the two idempotent data corrections in `backend/`:

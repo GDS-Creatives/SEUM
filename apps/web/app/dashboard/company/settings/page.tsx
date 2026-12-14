@@ -257,33 +257,6 @@ export default function CompanySettingsPage() {
           </section>
 
           <section className={styles.card}>
-            <h2 className={styles.cardTitle}>{t("settings.trip.checkIn.title")}</h2>
-            <p className={styles.cardHint}>{t("settings.trip.checkIn.hint")}</p>
-            <div className={styles.grid}>
-              <NumberField
-                id="checkin-international"
-                label={t("settings.trip.international")}
-                value={form.checkInMin.international}
-                min={0}
-                max={720}
-                disabled={saving}
-                onChange={(value) =>
-                  update({ checkInMin: { ...form.checkInMin, international: value } })
-                }
-              />
-              <NumberField
-                id="checkin-domestic"
-                label={t("settings.trip.domestic")}
-                value={form.checkInMin.domestic}
-                min={0}
-                max={720}
-                disabled={saving}
-                onChange={(value) => update({ checkInMin: { ...form.checkInMin, domestic: value } })}
-              />
-            </div>
-          </section>
-
-          <section className={styles.card}>
             <h2 className={styles.cardTitle}>{t("settings.trip.departureBuffers.title")}</h2>
             <p className={styles.cardHint}>{t("settings.trip.departureBuffers.hint")}</p>
             <div className={styles.grid}>

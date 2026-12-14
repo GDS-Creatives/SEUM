@@ -298,12 +298,12 @@ export default function OperationsDashboard() {
                     <div className={styles.fuelItem}>
                       <Fuel size={18} style={{ color: "#2563eb" }} />
                       <span className={styles.fuelLabel}>{t("ops.dash.totalFuel")}</span>
-                      <span className={styles.fuelValue}>{fuel.totalLiters.toLocaleString()} {t("ops.dash.litersUnit")}</span>
+                      <span className={styles.fuelValue}>{formatNumber(fuel.totalLiters, lang)} {t("ops.dash.litersUnit")}</span>
                     </div>
                     <div className={styles.fuelItem}>
                       <Gauge size={18} style={{ color: "#10b981" }} />
                       <span className={styles.fuelLabel}>{t("ops.dash.totalCost")}</span>
-                      <span className={styles.fuelValue}>SAR {fuel.totalCost.toLocaleString()}</span>
+                      <span className={styles.fuelValue}>{formatCurrency(fuel.totalCost, lang, 0)}</span>
                     </div>
                   </div>
                 </div>

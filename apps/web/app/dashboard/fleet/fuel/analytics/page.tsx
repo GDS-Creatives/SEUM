@@ -10,7 +10,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { API_URL } from "@/services/api";
-import { useLanguage, formatDate, formatCurrency, localeOf } from "@/lib/i18n";
+import { useLanguage, formatDate, formatCurrency, formatNumber, localeOf } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 export default function FuelAnalyticsPage() {
@@ -90,7 +90,7 @@ export default function FuelAnalyticsPage() {
             <Fuel size={20} />
           </div>
           <span className={styles.kpiLabel}>{t("fleet.fuelAnalytics.liters")}</span>
-          <span className={styles.kpiValue}>{summary.totalLiters.toLocaleString()} {t("fleet.fuelAnalytics.litersUnit")}</span>
+          <span className={styles.kpiValue}>{formatNumber(summary.totalLiters, lang)} {t("fleet.fuelAnalytics.litersUnit")}</span>
         </div>
         <div className={styles.kpiCard}>
           <div className={styles.kpiIcon} style={{ background: "rgba(245,158,11,0.12)", color: "#f59e0b" }}>

@@ -441,8 +441,14 @@ Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
 - i18n keys test: **PASS** (new `trips.new.*` EN + AR keys)
 
 ### Not done in this pass
-- B7/B8/B9 need verification on the deployed build before code changes.
+- B7/B8 need verification on the deployed build before code changes.
 - C1–C5 and D1–D10 unchanged.
 - Graphify CLI unavailable, so `graphify update .` could not run.
+
+### B9. Settings: duplicate buffer sections; Arabic-Indic digits — FIXED
+- Duplicate section: the "Airport check-in" card (`checkInMin`) was removed from Company Settings; "Departure buffers" (`departureBufferMin`) remains — it is the value the leg generator actually reads. `checkInMin` stays in the API/stored settings for compatibility.
+- Digits: every remaining bare `toLocaleString()` / `toLocaleDateString()` (20 sites across 11 screens) now uses `formatNumber` / `formatDateTime` / `formatCurrency`, which use `localeOf(lang)` (`en-US`, `ar-SA-u-nu-latn`). `formatNumber` without an explicit digit count keeps up to 2 decimals and drops trailing zeros.
+- Tests: new `company/settings/__tests__/page.test.tsx` (single buffer section, no check-in card) + a `format.test.ts` case for default decimals. Web **226/226 passed (34 files)**; web `tsc` and production build pass.
+
 
 

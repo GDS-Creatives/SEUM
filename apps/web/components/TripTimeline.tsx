@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, Circle, Clock, PlayCircle, XCircle, AlertTriangle } from "lucide-react";
+import { useLanguage, formatDateTime } from "@/lib/i18n";
 import styles from "./TripTimeline.module.css";
 
 interface Step {
@@ -26,6 +27,7 @@ export default function TripTimeline({
   status, actualStartTime, actualEndTime,
   delayMinutes, delayReason, rejectionReason,
 }: TripTimelineProps) {
+  const { lang } = useLanguage();
   const isCancelled = status === "cancelled";
   const isDelayed = status === "delayed";
 
@@ -70,7 +72,7 @@ export default function TripTimeline({
             </div>
             <div className={styles.stepContent}>
               <span className={styles.stepLabel}>{step.label}</span>
-              {step.timestamp && <span className={styles.stepTime}>{new Date(step.timestamp).toLocaleString()}</span>}
+              {step.timestamp && <span className={styles.stepTime}>{formatDateTime(step.timestamp, lang)}</span>}
             </div>
           </div>
         ))}

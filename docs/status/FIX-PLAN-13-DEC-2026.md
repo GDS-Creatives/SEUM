@@ -18,7 +18,7 @@
 | B6 | Rate cards not used; season not found from date | **FIXED** (lookup + form suggestion) | `season.service.test.ts`, `rateCard.service.test.ts`, `trip-pricing.test.ts` |
 | B7 | Trips page lists legs, not trips | Open — verify once deployed | `TripsPage.test.tsx` |
 | B8 | Breakdown form UUID / no affected legs | Open — verify once deployed | `BreakdownsPage.test.tsx` |
-| B9 | Duplicate buffer sections; Arabic-Indic digits | Open | `format.test.ts` |
+| B9 | Duplicate buffer sections; Arabic-Indic digits | **FIXED** | new settings page test + `format.test.ts` |
 | C1–C5 | Change requests | Open | — |
 | D1–D10 | New features | Not started | — |
 
@@ -32,6 +32,7 @@
 - **B3** — trip financials counted posted invoices only (0 for draft-only trips) while the profitability list fell back to selling price. Both now share one basis: posted wins, otherwise selling price is *expected* revenue; allowances restricted to pending/approved/paid on both screens.
 - **B4** — the sync only touched legs with `source = 'auto'`, so manual legs kept `required_vehicle_count` and `pax_planned` at null/0. It now writes the trip's pax, vehicle type and required count to every open leg, and the API falls back to the trip's values when a leg column is still null.
 - **B6** — the lookup now resolves the season from the leg date (priority, then shortest range, then newest), honours the agent override, and a new `POST /operations/trips/price-preview` prices unsaved legs for the New/Edit Trip form ("Suggest from rate cards", editable).
+- **B9** — the duplicate "Airport check-in" card is gone (only "Departure buffers", the setting the leg generator reads, remains); every remaining bare `toLocaleString()`/`toLocaleDateString()` (20 sites) now uses the locale-aware formatters, so digits stay Western in both languages.
 
 ### One-off data corrections (run after deploy)
 

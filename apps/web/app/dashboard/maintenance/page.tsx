@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { Plus, List, CalendarDays, ChevronLeft, ChevronRight, Wrench, Sparkles } from "lucide-react";
-import { useLanguage, formatDate, localeOf } from "@/lib/i18n";
+import { useLanguage, formatDate, formatNumber, localeOf } from "@/lib/i18n";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -226,14 +226,14 @@ export default function MaintenancePage() {
                           {tr(PRIORITY_KEYS[t.priority] || t.priority)}
                         </span>
                       </td>
-                      <td>{formatDate(t.scheduledDate, lang)}{t.scheduledKm != null && <div className={styles.cellSub}>{tr("maintenance.list.at")} {t.scheduledKm.toLocaleString()} {tr("maintenance.list.km")}</div>}</td>
+                      <td>{formatDate(t.scheduledDate, lang)}{t.scheduledKm != null && <div className={styles.cellSub}>{tr("maintenance.list.at")} {formatNumber(t.scheduledKm, lang)} {tr("maintenance.list.km")}</div>}</td>
                       <td>{t.assignedWorkshop || "—"}{t.assignedMechanic && <div className={styles.cellSub}>{t.assignedMechanic}</div>}</td>
                       <td>
                         <span className={styles.statusBadge} style={{ background: (STATUS_COLORS[t.status] || "#6b7280") + "18", color: STATUS_COLORS[t.status] || "#6b7280" }}>
                           <span className={styles.dot} style={{ background: STATUS_DOT[t.status] || "#6b7280" }} /> {tr(STATUS_LABELS[t.status] || t.status)}
                         </span>
                       </td>
-                      <td>{t.cost != null ? Number(t.cost).toLocaleString() : "—"}</td>
+                      <td>{t.cost != null ? formatNumber(Number(t.cost), lang, 2) : "—"}</td>
                     </tr>
                   ))}
                   {tasks.length === 0 && (

@@ -23,4 +23,10 @@ describe("locale-aware number formatting", () => {
     expect(formatCurrency(4600, "ar")).not.toMatch(ARABIC_INDIC);
     expect(formatCurrency(4600, "en")).toContain("SAR");
   });
+
+  it("drops trailing zeros when no decimals are requested (B9)", () => {
+    expect(formatNumber(500, "en")).toBe("500");
+    expect(formatNumber(1234.5, "en")).toBe("1,234.5");
+    expect(formatNumber(500, "ar")).not.toMatch(ARABIC_INDIC);
+  });
 });
