@@ -12,6 +12,7 @@ import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
 import type { StatusActor } from './tripLegWorkflowService';
 import * as rateCardService from './rateCardService';
+import { routeTypeForLeg } from '@seum/shared';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
 // Default usable seat capacities per vehicle type (minus 1 guide seat on Bus/Coaster for assignment)
@@ -30,11 +31,12 @@ export function requiredVehiclesForPax(pax: number | null | undefined, vehicleTy
 }
 
 /**
- * Keep the trip, its auto legs and every downstream screen on one required
- * vehicle count. `overrideCount` is the value a planner typed on the trip;
- * when absent the count is derived from pax ÷ usable seats.
+ * Keep the trip, its legs and every downstream screen on one required vehicle
+ * count. `overrideCount` is the value a planner typed on the trip; when absent
+ * the count is derived from pax ÷ usable seats. The same pax/count is written
+ * to every open leg, manual or auto, so Dispatch and the Assign dialog agree.
  */
-async function syncVehicleRequirementsForTrip(
+export async function syncVehicleRequirementsForTrip(
   tenantId: string,
   tripId: string,
   overrideCount?: number | null
@@ -55,17 +57,16 @@ async function syncVehicleRequirementsForTrip(
     [count, tripId, tenantId]
   );
 
-  // Auto-generated legs follow the trip manifest. Manual legs may deliberately
-  // differ (e.g. a locally hired minibus) and are left alone.
+  // A leg-only vehicle type (locally hired minibus) is preserved, but pax and
+  // the required count always follow the trip manifest (B4, 13 Dec report).
   await query(
     `UPDATE trip_legs
         SET pax_planned = $3,
-            vehicle_type = $4,
+            vehicle_type = COALESCE(vehicle_type, $4),
             required_vehicle_count = $5,
             updated_at = NOW()
       WHERE trip_id = $1 AND tenant_id = $2
-        AND source = 'auto'
-        AND status IN ('scheduled', 'assigned')`,
+        AND status NOT IN ('completed', 'cancelled')`,
     [tripId, tenantId, trip.no_of_pax, trip.vehicle_type, count]
   );
 }
@@ -129,7 +130,10 @@ interface PassengerRow {
   created_at: string;
 }
 
-function mapLeg(row: TripLegRow) {
+function mapLeg(
+  row: TripLegRow,
+  tripDefaults?: { vehicleCount: number | null; noOfPax: number | null; vehicleType: string | null },
+) {
   return {
     id: row.id, tripId: row.trip_id, legNo: row.leg_no,
     legCode: row.leg_code || null,
@@ -139,9 +143,9 @@ function mapLeg(row: TripLegRow) {
     routeType: row.route_type || undefined,
     notes: row.notes,
     status: row.status || 'scheduled',
-    requiredVehicleCount: row.required_vehicle_count ?? null,
-    passengerCount: Number(row.pax_planned ?? 0),
-    vehicleType: row.vehicle_type || null,
+    requiredVehicleCount: row.required_vehicle_count ?? tripDefaults?.vehicleCount ?? null,
+    passengerCount: Number(row.pax_planned ?? tripDefaults?.noOfPax ?? 0),
+    vehicleType: row.vehicle_type || tripDefaults?.vehicleType || null,
     source: row.source || null,
     srcId: row.src_id || null,
     autoKey: row.auto_key || null,
@@ -409,21 +413,124 @@ async function autoDraftInvoiceForTrip(
   }
 }
 
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** Recompute an invoice header from the line items currently stored on it. */
+async function recomputeInvoiceTotals(invoiceId: string): Promise<void> {
+  const totals = await queryOne<{ net: string | number | null; vat: string | number | null }>(
+    `SELECT COALESCE(SUM(total), 0) AS net, COALESCE(SUM(vat_amount), 0) AS vat
+       FROM invoice_line_items WHERE invoice_id = $1`,
+    [invoiceId]
+  );
+  const net = round2(Number(totals?.net || 0));
+  const vat = round2(Number(totals?.vat || 0));
+  await query(
+    `UPDATE invoices
+        SET subtotal = $1, tax_amount = $2, total = $3, updated_at = NOW()
+      WHERE id = $4`,
+    [net, vat, round2(net + vat), invoiceId]
+  );
+}
+
+interface TripPriceRow {
+  id: string; selling_price: number | null; vehicle_count: number | null; no_of_pax: number | null;
+  trip_number: string | null; trip_title: string | null; trip_type: string | null;
+  scheduled_date: string | null; scheduled_start_time: string | null;
+  vehicle_type: string | null; agent: string | null; group_leader: string | null;
+}
+
+/**
+ * Push a trip's current selling price onto one draft invoice.
+ *
+ * Only lines linked to this trip are rewritten; other lines keep their own
+ * values and the invoice header is recomputed from every line, so a draft
+ * that covers several trips stays consistent. Applies to manual drafts too
+ * (the client edits the price on the trip, so the trip lines must follow).
+ * Returns false when the invoice is not an editable draft or has no trip line.
+ */
+export async function syncDraftInvoiceForTrip(
+  tenantId: string,
+  invoiceId: string,
+  tripId: string,
+): Promise<boolean> {
+  const trip = await queryOne<TripPriceRow>(
+    `SELECT id, selling_price, vehicle_count, no_of_pax, trip_number, trip_title, trip_type,
+            scheduled_date, scheduled_start_time, vehicle_type, agent, group_leader
+       FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+    [tripId, tenantId]
+  );
+  if (!trip) return false;
+
+  const sellingPrice = trip.selling_price ? Number(trip.selling_price) : null;
+  if (sellingPrice === null || sellingPrice <= 0) return false;
+
+  const inv = await queryOne<{ id: string; status: string }>(
+    `SELECT id, status FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+    [invoiceId, tenantId]
+  );
+  if (!inv || inv.status !== 'draft') return false;
+
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
+  const subtotal = priceIncludesVat
+    ? round2(sellingPrice / (1 + vatRate / 100))
+    : sellingPrice;
+  const taxAmount = priceIncludesVat
+    ? round2(sellingPrice - subtotal)
+    : round2(subtotal * vatRate / 100);
+
+  // Prefer the lines explicitly linked to this trip. A legacy/manual draft may
+  // reference the trip in the header only; a single-line draft is safe to adopt.
+  let lines = await query<{ id: string; quantity: string | number }>(
+    `SELECT id, quantity FROM invoice_line_items
+      WHERE invoice_id = $1 AND trip_id = $2 ORDER BY id`,
+    [invoiceId, tripId]
+  );
+  if (!lines.length) {
+    const all = await query<{ id: string; quantity: string | number; trip_id: string | null }>(
+      `SELECT id, quantity, trip_id FROM invoice_line_items WHERE invoice_id = $1 ORDER BY id`,
+      [invoiceId]
+    );
+    if (all.length === 1 && !all[0].trip_id) {
+      await query(`UPDATE invoice_line_items SET trip_id = $1 WHERE id = $2`, [tripId, all[0].id]);
+      lines = [{ id: all[0].id, quantity: all[0].quantity }];
+    }
+  }
+  if (!lines.length) {
+    logger.warn({ invoiceId, tripId }, 'Draft invoice references the trip but has no trip line to refresh');
+    return false;
+  }
+
+  // Duplicate trip lines are unusual but possible: split the amount evenly so
+  // the invoice total still equals the trip selling price.
+  const shareGross = sellingPrice / lines.length;
+  const shareSubtotal = subtotal / lines.length;
+  const shareTax = taxAmount / lines.length;
+  for (const line of lines) {
+    const qty = Number(line.quantity) || 1;
+    await query(
+      `UPDATE invoice_line_items
+          SET unit_price = $1, total = $2, vat_rate = $3, vat_amount = $4
+        WHERE id = $5`,
+      [round2(shareGross / qty), round2(shareSubtotal), vatRate, round2(shareTax), line.id]
+    );
+  }
+  await recomputeInvoiceTotals(invoiceId);
+  return true;
+}
+
 /**
  * Refresh the draft invoice for a trip when selling_price changes.
  * Updates the existing draft invoice line items and totals.
  * If selling_price is empty/null, logs a warning and does NOT create/update.
+ * When the only invoice is already issued, logs that a credit note is needed.
  */
 export async function refreshDraftInvoiceForTrip(
   tenantId: string,
   tripId: string,
 ): Promise<void> {
-  const trip = await queryOne<{
-    id: string; selling_price: number | null; vehicle_count: number | null; no_of_pax: number | null;
-    trip_number: string | null; trip_title: string | null; trip_type: string | null;
-    scheduled_date: string | null; scheduled_start_time: string | null;
-    vehicle_type: string | null; agent: string | null; group_leader: string | null;
-  }>(
+  const trip = await queryOne<TripPriceRow>(
     `SELECT id, selling_price, vehicle_count, no_of_pax, trip_number, trip_title, trip_type,
             scheduled_date, scheduled_start_time, vehicle_type, agent, group_leader
        FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
@@ -443,18 +550,18 @@ export async function refreshDraftInvoiceForTrip(
   const vatRate = settings.vatRate ?? 15;
   const priceIncludesVat = settings.priceIncludesVat ?? false;
   const subtotal = priceIncludesVat
-    ? Math.round((grossAmount / (1 + vatRate / 100)) * 100) / 100
+    ? round2(grossAmount / (1 + vatRate / 100))
     : grossAmount;
   const taxAmount = priceIncludesVat
-    ? Math.round((grossAmount - subtotal) * 100) / 100
-    : Math.round((subtotal * vatRate / 100) * 100) / 100;
-  const total = Math.round((subtotal + taxAmount) * 100) / 100;
+    ? round2(grossAmount - subtotal)
+    : round2(subtotal * vatRate / 100);
   const grossUnitPrice = grossAmount / quantity;
 
-  // Find the latest draft invoice for this trip. Never overwrite a manual draft.
+  // Latest draft for this trip. Manual drafts are included: the price was
+  // edited on the trip, so its trip lines must follow, whatever created them.
   const inv = await queryOne<{ id: string; notes: string | null }>(
     `SELECT id, notes FROM invoices
-      WHERE tenant_id = $1 AND status = 'draft'
+      WHERE tenant_id = $1 AND status = 'draft' AND deleted_at IS NULL
         AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
           SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
         ))
@@ -462,18 +569,34 @@ export async function refreshDraftInvoiceForTrip(
     [tenantId, tripId]
   );
 
-  if (inv && !(inv.notes || '').startsWith('Auto-generated')) return;
-
   if (inv) {
-    await query(
-      `UPDATE invoices SET subtotal = $1, tax_amount = $2, total = $3, notes = $4, updated_at = NOW() WHERE id = $5`,
-      [subtotal, taxAmount, total, 'Auto-generated invoice updated with trip selling price.', inv.id]
-    );
-    await query(
-      `UPDATE invoice_line_items
-          SET unit_price = $1, total = $2, vat_rate = $3, vat_amount = $4
-        WHERE invoice_id = $5`,
-      [grossUnitPrice, subtotal, vatRate, taxAmount, inv.id]
+    const updated = await syncDraftInvoiceForTrip(tenantId, inv.id, tripId);
+    if (updated) {
+      await query(
+        `UPDATE invoices
+            SET notes = CASE WHEN notes IS NULL OR notes = '' THEN $1 ELSE notes END,
+                updated_at = NOW()
+          WHERE id = $2`,
+        ['Auto-generated invoice updated with trip selling price.', inv.id]
+      );
+    }
+    return;
+  }
+
+  // No draft left to edit: tell the operator a credit note is required.
+  const issued = await queryOne<{ invoice_number: string }>(
+    `SELECT invoice_number FROM invoices
+      WHERE tenant_id = $1 AND status IN ('issued', 'paid', 'overdue') AND deleted_at IS NULL
+        AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
+          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
+        ))
+      ORDER BY created_at DESC LIMIT 1`,
+    [tenantId, tripId]
+  );
+  if (issued) {
+    logger.warn(
+      { tripId, invoiceNumber: issued.invoice_number },
+      'Trip price changed after the invoice was issued — issue a credit note to correct it'
     );
     return;
   }
@@ -648,7 +771,11 @@ export async function getTripById(tenantId: string, tripId: string) {
     })),
     passengers: (passengers || []).map(mapPassenger),
     legs: legList.map((l: any) => ({
-      ...mapLeg(l),
+      ...mapLeg(l, {
+        vehicleCount: row.vehicle_count ?? row.vehicles_required ?? null,
+        noOfPax: row.no_of_pax ?? null,
+        vehicleType: row.vehicle_type ?? null,
+      }),
       assignments: Array.isArray(l.assignment_json) ? l.assignment_json : [],
     })),
     legCount: legList.length,
@@ -744,7 +871,7 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
     const parentNo = parent?.trip_number || `TRIP-${tripId.slice(0, 8)}`;
     await transaction(async (client) => {
       const existingRes = await client.query(
-        `SELECT tl.id, tl.leg_no, tl.src_id, tl.auto_sig, tl.origin, tl.destination,
+        `SELECT tl.id, tl.leg_no, tl.leg_code, tl.src_id, tl.auto_sig, tl.origin, tl.destination,
                 tl.leg_date, tl.route_type, tl.status,
                 (SELECT COUNT(*)::int FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id) AS assignment_count
            FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no`,
@@ -753,6 +880,18 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
       const existingLegs: any[] = Array.isArray(existingRes) ? existingRes : (existingRes.rows || []);
       const incoming = input.legs || [];
       const used = new Set<string>();
+
+      // UNIQUE(trip_id, leg_no) is checked row-by-row. Move existing rows out
+      // of the positive number space first, otherwise renumbering S1→S2 while
+      // S2 still exists raises a 409 even though the final set would be valid.
+      await client.query('UPDATE trip_legs SET leg_no = -leg_no WHERE trip_id = $1', [tripId]);
+
+      // Codes are stable identifiers, not positions: matched legs keep their
+      // existing code; new legs get the next free suffix, never a reused one.
+      let nextCodeNo = existingLegs.reduce((max, leg) => {
+        const suffix = String(leg.leg_code || '').match(/-S(\d+)$/i);
+        return Math.max(max, suffix ? Number(suffix[1]) : Number(leg.leg_no || 0));
+      }, 0) + 1;
 
       const sameDate = (a: any, b: any) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
       const findMatch = (leg: any) => {
@@ -788,10 +927,10 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
           used.add(match.id);
           await client.query(
             `UPDATE trip_legs
-                SET leg_no = $1, leg_code = $2, origin = $3, destination = $4, leg_date = $5,
+                SET leg_no = $1, leg_code = COALESCE(leg_code, $2), origin = $3, destination = $4, leg_date = $5,
                     departure_time = $6, arrival_time = $7, overnight_flag = $8,
                     route_type = $9, notes = $10,
-                    status = COALESCE($11, status),
+                    status = CASE WHEN status = 'cancelled' THEN status ELSE COALESCE($11, status) END,
                     required_vehicle_count = COALESCE($12, required_vehicle_count),
                     vehicle_type = COALESCE($13, vehicle_type),
                     source = COALESCE($14, source), src_id = COALESCE($15, src_id),
@@ -799,7 +938,7 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
                     pax_planned = COALESCE($18, pax_planned),
                     updated_at = NOW()
               WHERE id = $19`,
-            [i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination, leg.legDate,
+            [i + 1, match.leg_code || `${parentNo}-S${i + 1}`, leg.origin, leg.destination, leg.legDate,
              leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
              leg.routeType || null, leg.notes || null,
              leg.status || null, legVehiclesRequired,
@@ -807,13 +946,14 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
              leg.autoKey || null, leg.autoSig || null, legPax, match.id]
           );
         } else {
+          const newLegCode = `${parentNo}-S${nextCodeNo++}`;
           await client.query(
             `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
               leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
               status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig, pax_planned)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                      $14, $15, $16, $17, $18, $19, $20, $21)`,
-            [uuid(), tenantId, tripId, i + 1, `${parentNo}-S${i + 1}`, leg.origin, leg.destination,
+            [uuid(), tenantId, tripId, i + 1, newLegCode, leg.origin, leg.destination,
              leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
              leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
              leg.status || 'scheduled', legVehiclesRequired,
@@ -1239,12 +1379,90 @@ export async function setProgramStatus(
 
 const VAT_RATE = 0.15;
 
+interface PreviewLegInput {
+  origin: string;
+  destination: string;
+  legDate?: string | null;
+  routeType?: string | null;
+  vehicleType?: string | null;
+  requiredVehicleCount?: number | null;
+  paxPlanned?: number | null;
+}
+
+/**
+ * Price draft legs without saving anything. Used by New Trip / Edit Trip to
+ * suggest the price: each leg's rate card (season resolved from its date, agent
+ * override honoured) × the leg's required vehicles.
+ */
+export async function previewTripPrice(
+  tenantId: string,
+  input: {
+    legs: PreviewLegInput[];
+    vehicleType?: string | null;
+    vehicleCount?: number | null;
+    agentId?: string | null;
+  },
+) {
+  let subtotal = 0;
+  let pricedLegCount = 0;
+  const legPrices: any[] = [];
+
+  for (const leg of input.legs) {
+    const vehicleType = leg.vehicleType || input.vehicleType || null;
+    const vehicleCount = leg.requiredVehicleCount
+      ?? input.vehicleCount
+      ?? requiredVehiclesForPax(leg.paxPlanned ?? null, vehicleType)
+      ?? 1;
+    const legType = leg.routeType || routeTypeForLeg(leg.origin, leg.destination);
+    const rateCard = vehicleType
+      ? await rateCardService.findRateCard(tenantId, {
+          legType,
+          fromCity: leg.origin,
+          toCity: leg.destination,
+          vehicleType,
+          date: leg.legDate || null,
+          agentId: input.agentId || null,
+        })
+      : null;
+
+    const lineTotal = rateCard ? Math.round(rateCard.pricePerVehicle * vehicleCount * 100) / 100 : null;
+    if (lineTotal != null) {
+      subtotal += lineTotal;
+      pricedLegCount++;
+    }
+    legPrices.push({
+      origin: leg.origin,
+      destination: leg.destination,
+      legDate: leg.legDate || null,
+      legType,
+      vehicleType,
+      vehicleCount,
+      pricePerVehicle: rateCard?.pricePerVehicle ?? null,
+      seasonId: rateCard?.seasonId ?? null,
+      lineTotal,
+      priced: rateCard != null,
+    });
+  }
+
+  const roundedSubtotal = Math.round(subtotal * 100) / 100;
+  const vatAmount = Math.round(roundedSubtotal * VAT_RATE * 100) / 100;
+  return {
+    subtotal: roundedSubtotal,
+    vatAmount,
+    total: Math.round((roundedSubtotal + vatAmount) * 100) / 100,
+    unpriced: pricedLegCount !== input.legs.length,
+    pricedLegCount,
+    legCount: input.legs.length,
+    legs: legPrices,
+  };
+}
+
 /** Calculate trip price from legs using rate cards.
  * Returns the total price with per-leg breakdown.
  * Marks trip as unpriced if any leg has no matching rate card. */
 export async function calculateTripPrice(tenantId: string, tripId: string) {
-  const trip = await queryOne<{ id: string; no_of_pax: number | null; vehicle_type: string | null; vehicles_required: number | null }>(
-    'SELECT id, no_of_pax, vehicle_type, vehicles_required FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+  const trip = await queryOne<{ id: string; no_of_pax: number | null; vehicle_type: string | null; vehicles_required: number | null; agent_id: string | null }>(
+    'SELECT id, no_of_pax, vehicle_type, vehicles_required, agent_id FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
@@ -1260,10 +1478,12 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
 
   for (const leg of legs) {
     const rateCard = await rateCardService.findRateCard(tenantId, {
-      legType: leg.route_type,
+      legType: leg.route_type || routeTypeForLeg(leg.origin, leg.destination),
       fromCity: leg.origin,
       toCity: leg.destination,
-      vehicleType: leg.vehicle_type,
+      vehicleType: leg.vehicle_type || trip.vehicle_type,
+      date: leg.leg_date || null,
+      agentId: trip.agent_id || null,
     });
 
     if (!rateCard) {

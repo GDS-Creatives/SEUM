@@ -86,9 +86,22 @@ export async function findRateCard(req: Request, res: Response, next: NextFuncti
       vehicleType: z.string().trim().min(1).max(100),
       seasonId: z.string().uuid().optional().nullable(),
       agentId: z.string().uuid().optional().nullable(),
+      // Client sends the leg/trip date under any of these names; all resolve to
+      // the season lookup (B6, 13 Dec report).
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      legDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+      tripDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
     }).parse(req.query);
 
-    const result = await rateCardService.findRateCard(req.user!.tenantId, input);
+    const result = await rateCardService.findRateCard(req.user!.tenantId, {
+      legType: input.legType,
+      fromCity: input.fromCity,
+      toCity: input.toCity,
+      vehicleType: input.vehicleType,
+      seasonId: input.seasonId ?? null,
+      agentId: input.agentId ?? null,
+      date: input.date || input.legDate || input.tripDate || null,
+    });
     sendSuccess(res, result, 'Rate card found');
   } catch (err) { next(err); }
 }

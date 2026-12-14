@@ -68,6 +68,49 @@ describe('updateDriver', () => {
     const driver = await updateDriver(TID, DRIVER_ID, { status: 'on_leave' }, false);
     expect(driver.name).toBe('John Updated');
   });
+
+  it('uses snake_case column names in the UPDATE query', async () => {
+    mockQueryOne.mockResolvedValueOnce({ id: DRIVER_ID }).mockResolvedValueOnce({ id: DRIVER_ID, tenant_id: TID, user_name: 'John', user_email: 'j@t.com', employee_code: 'D001', status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01' });
+    mockQuery.mockResolvedValue([]);
+    const { updateDriver } = require('../services/driverService');
+    await updateDriver(TID, DRIVER_ID, { licenseExpiry: '2027-06-15', licenseNumber: 'SA-1234567', employeeCode: 'D001' }, false);
+
+    const updateCall = mockQuery.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE drivers'));
+    expect(updateCall).toBeDefined();
+    const sql = updateCall[0] as string;
+    expect(sql).toContain('license_expiry');
+    expect(sql).toContain('license_number');
+    expect(sql).toContain('employee_code');
+    expect(sql).not.toContain('licenseExpiry');
+    expect(sql).not.toContain('licenseNumber');
+    expect(sql).not.toContain('employeeCode');
+  });
+
+  it('super admin update does not require tenant_id in the WHERE clause', async () => {
+    mockQueryOne.mockResolvedValueOnce({ id: DRIVER_ID }).mockResolvedValueOnce({ id: DRIVER_ID, tenant_id: TID, user_name: 'John', user_email: 'j@t.com', employee_code: 'D001', status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01' });
+    mockQuery.mockResolvedValue([]);
+    const { updateDriver } = require('../services/driverService');
+    await updateDriver(TID, DRIVER_ID, { licenseExpiry: '2027-06-15' }, true);
+
+    const updateCall = mockQuery.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE drivers'));
+    expect(updateCall).toBeDefined();
+    const sql = updateCall[0] as string;
+    expect(sql).not.toContain('tenant_id = $');
+    expect(updateCall[1]).toHaveLength(2); // value + driverId only
+  });
+
+  it('company admin update includes tenant_id in the WHERE clause', async () => {
+    mockQueryOne.mockResolvedValueOnce({ id: DRIVER_ID }).mockResolvedValueOnce({ id: DRIVER_ID, tenant_id: TID, user_name: 'John', user_email: 'j@t.com', employee_code: 'D001', status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01' });
+    mockQuery.mockResolvedValue([]);
+    const { updateDriver } = require('../services/driverService');
+    await updateDriver(TID, DRIVER_ID, { licenseExpiry: '2027-06-15' }, false);
+
+    const updateCall = mockQuery.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE drivers'));
+    expect(updateCall).toBeDefined();
+    const sql = updateCall[0] as string;
+    expect(sql).toContain('tenant_id = $');
+    expect(updateCall[1]).toHaveLength(3); // value + driverId + tenantId
+  });
 });
 
 describe('softDeleteDriver', () => {

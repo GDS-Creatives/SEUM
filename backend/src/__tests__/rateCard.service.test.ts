@@ -105,6 +105,36 @@ describe('rateCardService', () => {
     expect(result!.pricePerVehicle).toBe(400);
   });
 
+  it('resolves the season from a date before looking up the card (B6)', async () => {
+    // 1. season lookup by date
+    mockQ1.mockResolvedValueOnce({
+      id: 's-ramadan', tenant_id: TID, name_en: 'Ramadan', name_ar: 'رمضان',
+      start_date: '2027-02-15', end_date: '2027-03-15', priority: 10,
+      is_active: true, created_at: '2026-12-01', updated_at: '2026-12-01',
+    });
+    // 2. season-specific rate card
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-ramadan', tenant_id: TID, leg_type: 'arrival', from_city: 'Jeddah',
+      to_city: 'Makkah', vehicle_type: 'Bus', season_id: 's-ramadan', agent_id: null,
+      price_per_vehicle: '1200.00', currency: 'SAR', is_active: true,
+      created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+
+    const result = await findRateCard(TID, {
+      legType: 'arrival',
+      fromCity: 'Jeddah',
+      toCity: 'Makkah',
+      vehicleType: 'Bus',
+      date: '2027-02-20',
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.seasonId).toBe('s-ramadan');
+    expect(result!.pricePerVehicle).toBe(1200);
+    expect(mockQ1.mock.calls[0][0]).toContain('FROM seasons');
+    expect(mockQ1.mock.calls[1][1]).toContain('s-ramadan');
+  });
+
   it('finds a rate card - general fallback', async () => {
     // No agentId, no seasonId - only general query is called
     mockQ1.mockResolvedValueOnce({ id: 'rc-general', tenant_id: TID, leg_type: 'arrival', from_city: 'Jeddah', to_city: 'Makkah', vehicle_type: 'Bus', season_id: null, agent_id: null, price_per_vehicle: '350.00', currency: 'SAR', is_active: true, created_at: '2026-11-27', updated_at: '2026-11-27' });

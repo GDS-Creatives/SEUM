@@ -9,7 +9,7 @@ import { COUNTRIES, countryLabel } from "@/lib/countries";
 import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
 import { api } from "@/services/api";
-import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource } from "./tripLegs";
+import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource, routeTypeForLeg } from "./tripLegs";
 import styles from "./TripForm.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -121,6 +121,10 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [departureBuffers, setDepartureBuffers] = useState<{ international?: number; domestic?: number } | undefined>(undefined);
   const [departureTravelMin, setDepartureTravelMin] = useState<number | undefined>(undefined);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [priceSuggestion, setPriceSuggestion] = useState<
+    null | { total: number; unpriced: boolean; pricedLegCount: number; legCount: number }
+  >(null);
   const [form, setForm] = useState<any>({
     notes: "",
     tripTitle: "", vehicleType: "", vehicleCount: "",
@@ -253,6 +257,64 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       ...f,
       legs: f.legs.map((l: any, i: number) => i === idx ? { ...l, [key]: value, source: "manual" } : l),
     }));
+  }
+
+  /** Ask the API what the rate cards say for the legs currently on screen. */
+  async function suggestPrice() {
+    const groupPax = (form.groups || []).reduce(
+      (sum: number, g: any) => sum + (Number(g.noOfPax) || 0),
+      0,
+    );
+    const legs = (form.legs || [])
+      .filter((l: any) => l.origin && l.destination)
+      .map((l: any) => ({
+        origin: l.origin,
+        destination: l.destination,
+        legDate: l.legDate || undefined,
+        routeType: l.routeType || routeTypeForLeg(l.origin, l.destination),
+        vehicleType: form.vehicleType || undefined,
+        requiredVehicleCount: form.vehicleCount ? Number(form.vehicleCount) : undefined,
+        paxPlanned: groupPax || undefined,
+      }));
+    if (!legs.length) {
+      setError(t("trips.new.priceNoLegs"));
+      return;
+    }
+
+    setSuggesting(true);
+    setError("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/trips/price-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          legs,
+          vehicleType: form.vehicleType || null,
+          vehicleCount: form.vehicleCount ? Number(form.vehicleCount) : null,
+          agentId: form.agentId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setError(json.error?.message || t("trips.new.priceFailed"));
+        return;
+      }
+      const data = json.data;
+      setPriceSuggestion({
+        total: data.total,
+        unpriced: !!data.unpriced,
+        pricedLegCount: data.pricedLegCount,
+        legCount: data.legCount,
+      });
+      if (Number(data.total) > 0) {
+        setForm((f: any) => ({ ...f, sellingPrice: String(data.total) }));
+      }
+    } catch {
+      setError(t("trips.new.priceFailed"));
+    } finally {
+      setSuggesting(false);
+    }
   }
 
   function setFlight(idx: number, key: string, value: any) {
@@ -840,12 +902,33 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
 
         <div className={styles.field}>
           <label className={styles.label}>{t("trips.new.sellingPrice")}</label>
-          <input
-            type="number" min="0" step="0.01"
-            value={form.sellingPrice}
-            onChange={(e) => setForm((f: any) => ({ ...f, sellingPrice: e.target.value }))}
-            placeholder={t("trips.new.sellingPricePh")}
-          />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              type="number" min="0" step="0.01"
+              value={form.sellingPrice}
+              onChange={(e) => setForm((f: any) => ({ ...f, sellingPrice: e.target.value }))}
+              placeholder={t("trips.new.sellingPricePh")}
+              style={{ flex: 1 }}
+            />
+            <button type="button" className={styles.secondaryBtn} onClick={suggestPrice} disabled={suggesting}>
+              <RefreshCw size={13} /> {suggesting ? t("trips.new.suggesting") : t("trips.new.suggestPrice")}
+            </button>
+          </div>
+          {priceSuggestion && (
+            <div style={{
+              marginTop: 6, fontSize: 11,
+              color: priceSuggestion.unpriced ? "#b45309" : "var(--color-text-secondary)",
+            }}>
+              {priceSuggestion.unpriced
+                ? t("trips.new.pricePartial")
+                    .replace("{{priced}}", String(priceSuggestion.pricedLegCount))
+                    .replace("{{total}}", String(priceSuggestion.legCount))
+                : t("trips.new.priceFromCards").replace(
+                    "{{total}}",
+                    `${Number(priceSuggestion.total).toLocaleString(localeOf(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`,
+                  )}
+            </div>
+          )}
         </div>
 
         {draftNote && !isEdit && (

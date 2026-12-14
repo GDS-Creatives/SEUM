@@ -197,7 +197,7 @@ describe("createTrip", () => {
     mockQuery.mockImplementation((sql: string, params: any[]) => {
       const s = String(sql);
       if (s.includes("INSERT INTO trip_legs")) { legInserts.push(params); return Promise.resolve({}); }
-      if (s.includes("UPDATE trip_legs")) { legUpdates.push(params); return Promise.resolve({}); }
+      if (s.includes("UPDATE trip_legs") && !s.includes("leg_no = -leg_no")) { legUpdates.push(params); return Promise.resolve({}); }
       if (s.includes("FROM trip_legs")) {
         return Promise.resolve([
           { id: "leg-1", trip_id: TRIP_ID, leg_no: 1, leg_code: "TR-2026-0099-S1", origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", departure_time: "08:00", arrival_time: null, overnight_flag: false, notes: null, status: "scheduled", assignment_count: 0 },
@@ -231,7 +231,7 @@ describe("createTrip", () => {
     mockQuery.mockImplementation((sql: string, params: any[]) => {
       const s = String(sql);
       if (s.includes("INSERT INTO trip_legs")) { legInserts.push(params); return Promise.resolve({}); }
-      if (s.includes("UPDATE trip_legs")) { legUpdates.push(params); return Promise.resolve({}); }
+      if (s.includes("UPDATE trip_legs") && !s.includes("leg_no = -leg_no")) { legUpdates.push(params); return Promise.resolve({}); }
       if (s.includes("FROM trip_legs")) {
         return Promise.resolve([
           { id: "leg-1", leg_no: 1, src_id: "flight:arrival", auto_sig: "a", origin: "Jeddah", destination: "Madinah", leg_date: "2026-08-01", route_type: "arrival", status: "scheduled", assignment_count: 0 },
@@ -249,7 +249,71 @@ describe("createTrip", () => {
     } as any);
     expect(legUpdates.map((u) => u[18])).toEqual(["leg-1", "leg-2"]);
     expect(legInserts).toHaveLength(1);
-    expect(legInserts[0][4]).toBe("TR-2026-0099-S2");
+    expect(legInserts[0][4]).toBe("TR-2026-0099-S3");
+  });
+
+  it("changes 3 legs to 5 without violating UNIQUE(trip_id, leg_no), and never reuses codes", async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: TRIP_ID })
+      .mockResolvedValueOnce({ trip_number: "TR-2026-0099" })
+      .mockResolvedValueOnce(makeTripRow({ trip_number: "TR-2026-0099" }));
+
+    const rows: any[] = [
+      { id: "leg-1", leg_no: 1, leg_code: "TR-2026-0099-S1", origin: "A", destination: "B", leg_date: "2026-08-01", route_type: "transfer", status: "scheduled", assignment_count: 0 },
+      { id: "leg-2", leg_no: 2, leg_code: "TR-2026-0099-S2", origin: "B", destination: "C", leg_date: "2026-08-02", route_type: "transfer", status: "scheduled", assignment_count: 0 },
+      { id: "leg-3", leg_no: 3, leg_code: "TR-2026-0099-S3", origin: "C", destination: "D", leg_date: "2026-08-03", route_type: "transfer", status: "scheduled", assignment_count: 0 },
+    ];
+    const insertedCodes: string[] = [];
+    let parkedNegative = false;
+
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      const s = String(sql);
+      if (s.includes("UPDATE trip_legs SET leg_no = -leg_no")) {
+        rows.forEach((r) => { r.leg_no = -r.leg_no; });
+        parkedNegative = true;
+        return Promise.resolve({});
+      }
+      if (s.includes("FROM trip_legs")) return Promise.resolve(rows);
+      if (s.includes("UPDATE trip_legs") && s.includes("WHERE id =")) {
+        const newNo = params[0];
+        const id = params[18];
+        if (rows.some((r) => r.id !== id && r.leg_no === newNo)) {
+          const err: any = new Error("duplicate key value violates unique constraint");
+          err.code = "23505";
+          throw err;
+        }
+        const row = rows.find((r) => r.id === id);
+        if (row) row.leg_no = newNo;
+        return Promise.resolve({});
+      }
+      if (s.includes("INSERT INTO trip_legs")) {
+        const newNo = params[3];
+        if (rows.some((r) => r.leg_no === newNo)) {
+          const err: any = new Error("duplicate key value violates unique constraint");
+          err.code = "23505";
+          throw err;
+        }
+        rows.push({ id: `new-${rows.length}`, leg_no: newNo, leg_code: params[4], status: "scheduled", assignment_count: 0 });
+        insertedCodes.push(params[4]);
+        return Promise.resolve({});
+      }
+      return Promise.resolve([]);
+    });
+
+    await updateTrip(TID, TRIP_ID, {
+      legs: [
+        // Move the old third leg to first position: this used to collide with S1.
+        { origin: "C", destination: "D", legDate: "2026-08-03", routeType: "transfer" },
+        { origin: "A", destination: "B", legDate: "2026-08-01", routeType: "transfer" },
+        { origin: "B", destination: "C", legDate: "2026-08-02", routeType: "transfer" },
+        { origin: "D", destination: "E", legDate: "2026-08-04", routeType: "transfer" },
+        { origin: "E", destination: "F", legDate: "2026-08-05", routeType: "transfer" },
+      ],
+    } as any);
+
+    expect(parkedNegative).toBe(true);
+    expect(insertedCodes).toEqual(["TR-2026-0099-S4", "TR-2026-0099-S5"]);
+    expect(rows).toHaveLength(5);
   });
 
   it("refuses to delete a leg with assignments or execution history", async () => {
@@ -371,6 +435,29 @@ describe("getTripById", () => {
     mockQueryOne.mockResolvedValueOnce(null);
     await expect(getTripById(TID, TRIP_ID)).rejects.toThrow(NotFoundError);
   });
+
+  it("fills leg vehicle count and pax from the trip when leg columns are null (B4)", async () => {
+    mockQueryOne.mockResolvedValueOnce({
+      id: TRIP_ID, tenant_id: TID, route_id: RID, bus_id: BID, trip_type: "regular",
+      scheduled_date: "2026-12-20", scheduled_start_time: "08:00:00", status: "scheduled",
+      vehicle_count: 2, vehicles_required: 2, no_of_pax: 50, vehicle_type: "Bus",
+    });
+    mockQuery
+      .mockResolvedValueOnce([]) // stops
+      .mockResolvedValueOnce([]) // passengers
+      .mockResolvedValueOnce([{
+        id: "leg-1", trip_id: TRIP_ID, leg_no: 1, leg_code: "TR-2026-0035-S1",
+        origin: "Jeddah", destination: "Makkah", leg_date: "2026-12-20",
+        departure_time: "08:00", arrival_time: null, overnight_flag: false,
+        status: "scheduled", required_vehicle_count: null, pax_planned: null, vehicle_type: null,
+      }]);
+
+    const result = await getTripById(TID, TRIP_ID);
+
+    expect(result.legs[0].requiredVehicleCount).toBe(2);
+    expect(result.legs[0].passengerCount).toBe(50);
+    expect(result.legs[0].vehicleType).toBe("Bus");
+  });
 });
 
 describe("updateTrip", () => {
@@ -387,8 +474,48 @@ describe("updateTrip", () => {
     expect(result.status).toBe("scheduled");
   });
 
-  it("rejects editing completed and cancelled trips", async () => {
-    mockQueryOne.mockResolvedValueOnce({ id: TRIP_ID, status: "completed" });
+  it("refreshes a manual draft invoice when sellingPrice changes (B2)", async () => {
+    const { getTripSettings } = require("../services/companySettingsService");
+    jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: false } as any);
+    const pricedTrip = {
+      id: TRIP_ID, tenant_id: TID, selling_price: 4600, vehicle_count: 1,
+      no_of_pax: 45, trip_number: "TR-2026-0034", trip_title: "Umrah group",
+      trip_type: "regular", scheduled_date: "2026-12-20", scheduled_start_time: "08:00",
+      vehicle_type: "Bus", agent: "Al Noor", group_leader: null,
+    };
+    mockQueryOne
+      .mockResolvedValueOnce({ id: TRIP_ID, status: "scheduled" })          // existing
+      .mockResolvedValueOnce(pricedTrip)                                    // refresh: trip
+      .mockResolvedValueOnce({ id: "inv-20", notes: null })                 // refresh: draft
+      .mockResolvedValueOnce(pricedTrip)                                    // sync: trip
+      .mockResolvedValueOnce({ id: "inv-20", status: "draft" })             // sync: invoice
+      .mockResolvedValueOnce({ net: "4600.00", vat: "690.00" })             // totals
+      .mockResolvedValueOnce({
+        id: TRIP_ID, tenant_id: TID, route_id: RID, bus_id: BID, trip_type: "regular",
+        scheduled_date: "2026-12-20", scheduled_start_time: "08:00:00", status: "scheduled",
+        selling_price: 4600, route_name: "Test", origin: "A", destination: "B",
+        plate_number: "ABC", driver_name: null,
+      }); // getTripById
+    mockQuery.mockImplementation((sql: string) => {
+      if (String(sql).includes("FROM invoice_line_items")) {
+        return Promise.resolve([{ id: "line-1", quantity: "1" }]);
+      }
+      return Promise.resolve([]);
+    });
+
+    await updateTrip(TID, TRIP_ID, { sellingPrice: 4600 } as any);
+
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE invoices"),
+      [4600, 690, 5290, "inv-20"],
+    );
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining("UPDATE invoice_line_items"),
+      [4600, 4600, 15, 690, "line-1"],
+    );
+  });
+
+  it("rejects editing completed and cancelled trips", async () => {    mockQueryOne.mockResolvedValueOnce({ id: TRIP_ID, status: "completed" });
     await expect(updateTrip(TID, TRIP_ID, { notes: "X" })).rejects.toThrow(ConflictError);
 
     mockQueryOne.mockResolvedValueOnce({ id: TRIP_ID, status: "cancelled" });

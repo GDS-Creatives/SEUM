@@ -188,14 +188,15 @@ export async function updateDriver(tenantId: string, driverId: string, input: Up
   const setValues: any[] = [];
   let setIdx = 1;
 
+  // Map camelCase input fields to snake_case DB columns.
   const updateMap: Record<string, string | undefined> = {
-    employeeCode: input.employeeCode, licenseNumber: input.licenseNumber,
-    licenseExpiry: input.licenseExpiry, licenseCategory: input.licenseCategory,
-    passportNumber: input.passportNumber, nationality: input.nationality,
-    dateOfBirth: input.dateOfBirth, hireDate: input.hireDate,
-    emergencyContactName: input.emergencyContactName,
-    emergencyContactPhone: input.emergencyContactPhone,
-    bloodType: input.bloodType, medicalFitnessExpiry: input.medicalFitnessExpiry,
+    employee_code: input.employeeCode, license_number: input.licenseNumber,
+    license_expiry: input.licenseExpiry, license_category: input.licenseCategory,
+    passport_number: input.passportNumber, nationality: input.nationality,
+    date_of_birth: input.dateOfBirth, hire_date: input.hireDate,
+    emergency_contact_name: input.emergencyContactName,
+    emergency_contact_phone: input.emergencyContactPhone,
+    blood_type: input.bloodType, medical_fitness_expiry: input.medicalFitnessExpiry,
     status: input.status,
   };
 
@@ -211,12 +212,21 @@ export async function updateDriver(tenantId: string, driverId: string, input: Up
     return getDriverById(tenantId, driverId, isSuperAdmin);
   }
 
-  setValues.push(driverId, tenantId);
-  await query(
-    `UPDATE drivers SET ${setClauses.join(', ')}, updated_at = NOW()
-     WHERE id = $${setIdx} AND tenant_id = $${setIdx + 1} AND deleted_at IS NULL`,
-    setValues
-  );
+  if (isSuperAdmin) {
+    setValues.push(driverId);
+    await query(
+      `UPDATE drivers SET ${setClauses.join(', ')}, updated_at = NOW()
+       WHERE id = $${setIdx} AND deleted_at IS NULL`,
+      setValues
+    );
+  } else {
+    setValues.push(driverId, tenantId);
+    await query(
+      `UPDATE drivers SET ${setClauses.join(', ')}, updated_at = NOW()
+       WHERE id = $${setIdx} AND tenant_id = $${setIdx + 1} AND deleted_at IS NULL`,
+      setValues
+    );
+  }
 
   return getDriverById(tenantId, driverId, isSuperAdmin);
 }

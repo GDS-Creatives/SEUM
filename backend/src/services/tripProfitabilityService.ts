@@ -260,7 +260,7 @@ export async function getProfitAnalytics(tenantId: string, params: {
 export async function getTripFinancials(tenantId: string, tripId: string) {
   const trip = await queryOne<any>(
     `SELECT t.id, t.trip_number, t.trip_title, t.scheduled_date, t.status, t.no_of_pax,
-            t.selling_price, r.name AS route_name, b.plate_number, u.name AS driver_name
+            t.selling_price, t.estimated_revenue, r.name AS route_name, b.plate_number, u.name AS driver_name
        FROM trips t
        LEFT JOIN routes r ON r.id = t.route_id
        LEFT JOIN buses b ON b.id = t.bus_id
@@ -376,8 +376,20 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   const pendingExpenses = expenses.filter((e) => e.status === 'pending').reduce((s, e) => s + e.amount, 0);
   const vatTotal = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
   const totalPaid = invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
-  const totalAllowances = allowances.reduce((s, a) => s + a.amountRaw, 0);
-  const profit = postedRevenue - postedExpenses - totalAllowances;
+  // Same allowance set as the profitability list: pending, approved and paid.
+  const totalAllowances = allowances
+    .filter((a) => ['pending', 'approved', 'paid'].includes(a.status))
+    .reduce((s, a) => s + a.amountRaw, 0);
+
+  // One revenue basis for both screens: posted invoices win; until then the
+  // trip's selling price is the expected revenue (B3, 13 Dec report).
+  const expectedRevenue = trip.selling_price !== null && trip.selling_price !== undefined
+    ? money(trip.selling_price)
+    : money(trip.estimated_revenue);
+  const postedInvoiceCount = invoices.filter((i) => i.posted).length;
+  const revenueBasis = postedInvoiceCount > 0 ? 'posted' : (expectedRevenue > 0 ? 'expected' : 'none');
+  const effectiveRevenue = revenueBasis === 'posted' ? postedRevenue : expectedRevenue;
+  const profit = effectiveRevenue - postedExpenses - totalAllowances;
 
   return {
     trip: {
@@ -394,10 +406,13 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     },
     summary: {
       postedRevenue: Math.round(postedRevenue * 100) / 100,
+      expectedRevenue: Math.round(expectedRevenue * 100) / 100,
+      effectiveRevenue: Math.round(effectiveRevenue * 100) / 100,
+      revenueBasis,
       postedExpenses: Math.round(postedExpenses * 100) / 100,
       totalAllowances: Math.round(totalAllowances * 100) / 100,
       profit: Math.round(profit * 100) / 100,
-      marginPercent: postedRevenue > 0 ? Math.round((profit / postedRevenue) * 10000) / 100 : 0,
+      marginPercent: effectiveRevenue > 0 ? Math.round((profit / effectiveRevenue) * 10000) / 100 : 0,
       vatTotal: Math.round(vatTotal * 100) / 100,
       totalPaid: Math.round(totalPaid * 100) / 100,
       balanceDue: Math.round((invoices.reduce((s, i) => s + Number(i.total || 0), 0) - totalPaid) * 100) / 100,

@@ -6,7 +6,12 @@ jest.mock('../db', () => ({
   queryOne: (...args: any[]) => mockQueryOne(...args),
 }));
 
-import { listTripProfitability, getProfitAnalytics, createProfitJournalEntry } from '../services/tripProfitabilityService';
+import {
+  listTripProfitability,
+  getProfitAnalytics,
+  getTripFinancials,
+  createProfitJournalEntry,
+} from '../services/tripProfitabilityService';
 
 const TID = 'tenant-1';
 
@@ -93,6 +98,65 @@ describe('listTripProfitability', () => {
     const result = await listTripProfitability(TID, { page: 1, pageSize: 20 });
     expect(result.data[0].postedRevenue).toBe(4000);
     expect(result.data[0].profit).toBe(3825);
+  });
+});
+
+describe('getTripFinancials (B3)', () => {
+  const tripRow = (over: Record<string, any> = {}) => ({
+    id: 'trip-1', trip_number: 'TR-2026-0034', trip_title: 'Umrah group',
+    scheduled_date: '2026-12-20', status: 'scheduled', no_of_pax: 45,
+    selling_price: '4500.00', estimated_revenue: null,
+    route_name: 'Jeddah → Makkah', plate_number: 'ABC 123', driver_name: 'Ahmed',
+    ...over,
+  });
+
+  it('uses the selling price as expected revenue while only a draft invoice exists', async () => {
+    mockQueryOne.mockResolvedValueOnce(tripRow());
+    mockQuery
+      .mockResolvedValueOnce([{
+        id: 'inv-20', invoice_number: 'INV-2026-0020', customer_name: 'Al Noor',
+        invoice_date: '2026-12-01', due_date: '2026-12-16', status: 'draft',
+        subtotal: '4500.00', tax_amount: '675.00', total: '5175.00', paid_amount: '0',
+        trip_revenue: '4500.00',
+      }])
+      .mockResolvedValueOnce([])   // expenses
+      .mockResolvedValueOnce([]);  // allowances
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.summary.postedRevenue).toBe(0);
+    expect(result.summary.expectedRevenue).toBe(4500);
+    expect(result.summary.revenueBasis).toBe('expected');
+    // Same number the profitability list shows for this trip.
+    expect(result.summary.profit).toBe(4500);
+    expect(result.summary.balanceDue).toBe(5175);
+  });
+
+  it('switches to posted revenue and deducts expenses/allowances once issued', async () => {
+    mockQueryOne.mockResolvedValueOnce(tripRow({ selling_price: '4600.00' }));
+    mockQuery
+      .mockResolvedValueOnce([{
+        id: 'inv-20', invoice_number: 'INV-2026-0020', customer_name: 'Al Noor',
+        invoice_date: '2026-12-01', due_date: '2026-12-16', status: 'issued',
+        subtotal: '4000.00', tax_amount: '600.00', total: '4600.00', paid_amount: '1000.00',
+        trip_revenue: '4000.00',
+      }])
+      .mockResolvedValueOnce([{
+        id: 'exp-1', expense_category: 'fuel', amount: '500.00', description: 'Diesel',
+        date: '2026-12-20', status: 'approved', billable: false,
+      }])
+      .mockResolvedValueOnce([{
+        id: 'al-1', driver_name: 'Ahmed', leg_code: 'TR-2026-0034-S1',
+        amount: '100.00', status: 'paid',
+      }]);
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.summary.revenueBasis).toBe('posted');
+    expect(result.summary.postedRevenue).toBe(4000);
+    expect(result.summary.expectedRevenue).toBe(4600);
+    expect(result.summary.profit).toBe(3400); // 4000 - 500 - 100
+    expect(result.summary.marginPercent).toBe(85);
   });
 });
 

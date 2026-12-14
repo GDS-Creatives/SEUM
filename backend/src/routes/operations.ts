@@ -88,6 +88,7 @@ router.post('/trips/:id/reopen', authenticate, requireRole(...CAP.financeWrite),
 router.post('/trips/:id/program-status', authenticate, requireRole(...OPS_WRITE), tripLegController.setProgramStatus);
 router.patch('/trip-legs/:id/flight', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLegFlight);
 router.get('/trips/:id/price', authenticate, requireRole(...OPS_READ), tripLegController.calculateTripPrice);
+router.post('/trips/price-preview', authenticate, requireRole(...OPS_READ), tripLegController.previewTripPrice);
 router.post('/trips/:id/price', authenticate, requireRole(...OPS_WRITE), tripLegController.setTripPrice);
 
 // ─── Vehicle Suggestion ───

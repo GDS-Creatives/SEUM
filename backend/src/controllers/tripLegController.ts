@@ -213,6 +213,33 @@ export async function calculateTripPrice(req: Request, res: Response, next: Next
   } catch (err) { next(err); }
 }
 
+/**
+ * Price a set of draft legs without saving anything (New Trip / Edit Trip
+ * suggestion). Each leg: rate card for its route type, date-resolved season and
+ * agent, × its required vehicle count.
+ */
+export async function previewTripPrice(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = z.object({
+      legs: z.array(z.object({
+        origin: z.string().trim().min(1).max(100),
+        destination: z.string().trim().min(1).max(100),
+        legDate: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD').optional().nullable(),
+        routeType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']).optional().nullable(),
+        vehicleType: z.string().trim().max(100).optional().nullable(),
+        requiredVehicleCount: z.number().int().min(1).max(100).optional().nullable(),
+        paxPlanned: z.number().int().min(0).optional().nullable(),
+      })).min(1, 'At least one leg is required'),
+      vehicleType: z.string().trim().max(100).optional().nullable(),
+      vehicleCount: z.number().int().min(1).max(100).optional().nullable(),
+      agentId: z.string().uuid().optional().nullable(),
+    }).parse(req.body);
+
+    const result = await tripService.previewTripPrice(req.user!.tenantId, input);
+    sendSuccess(res, result, 'Trip price suggestion calculated');
+  } catch (err) { next(err); }
+}
+
 export async function setTripPrice(req: Request, res: Response, next: NextFunction) {
   try {
     const input = z.object({

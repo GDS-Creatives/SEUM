@@ -1,5 +1,6 @@
 import { query, queryOne } from '../db';
 import { NotFoundError, ConflictError } from '../utils/errors';
+import { findSeasonForDate } from './seasonService';
 
 interface RateCardRow {
   id: string;
@@ -184,7 +185,9 @@ export async function deleteRateCard(tenantId: string, rateCardId: string) {
 
 /**
  * Find the matching rate card for a leg.
- * Priority: agent-specific rate card > season-specific rate card > general rate card.
+ * Priority: agent-specific rate card > season-specific rate card > general.
+ * When no `seasonId` is supplied but a `date` is, the season is resolved from
+ * that date first (leg date, then trip date) so Ramadan/holiday prices apply.
  */
 export async function findRateCard(
   tenantId: string,
@@ -195,8 +198,16 @@ export async function findRateCard(
     vehicleType: string;
     seasonId?: string | null;
     agentId?: string | null;
+    /** Leg or trip date (YYYY-MM-DD) used to resolve the season. */
+    date?: string | null;
   }
 ) {
+  let seasonId = input.seasonId ?? null;
+  if (!seasonId && input.date) {
+    const season = await findSeasonForDate(tenantId, input.date);
+    seasonId = season?.id ?? null;
+  }
+
   // 1. Agent-specific rate card
   if (input.agentId) {
     const agentCard = await queryOne<RateCardRow>(
@@ -204,20 +215,20 @@ export async function findRateCard(
        WHERE tenant_id = $1 AND leg_type = $2 AND from_city = $3 AND to_city = $4
          AND vehicle_type = $5 AND agent_id = $6 AND is_active = true
          AND (season_id IS NULL OR season_id = $7)
-       ORDER BY season_id IS NULL DESC, created_at DESC LIMIT 1`,
-      [tenantId, input.legType, input.fromCity, input.toCity, input.vehicleType, input.agentId, input.seasonId ?? null]
+       ORDER BY season_id IS NULL ASC, created_at DESC LIMIT 1`,
+      [tenantId, input.legType, input.fromCity, input.toCity, input.vehicleType, input.agentId, seasonId]
     );
     if (agentCard) return mapRateCard(agentCard);
   }
 
   // 2. Season-specific rate card (no agent override)
-  if (input.seasonId) {
+  if (seasonId) {
     const seasonCard = await queryOne<RateCardRow>(
       `SELECT * FROM rate_cards
        WHERE tenant_id = $1 AND leg_type = $2 AND from_city = $3 AND to_city = $4
          AND vehicle_type = $5 AND agent_id IS NULL AND season_id = $6 AND is_active = true
        ORDER BY created_at DESC LIMIT 1`,
-      [tenantId, input.legType, input.fromCity, input.toCity, input.vehicleType, input.seasonId]
+      [tenantId, input.legType, input.fromCity, input.toCity, input.vehicleType, seasonId]
     );
     if (seasonCard) return mapRateCard(seasonCard);
   }

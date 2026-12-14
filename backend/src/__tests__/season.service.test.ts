@@ -9,7 +9,7 @@ const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
 const TID = 'tenant-1';
 
-const { createSeason, listSeasons, getSeason, updateSeason, deleteSeason } = require('../services/seasonService');
+const { createSeason, listSeasons, getSeason, updateSeason, deleteSeason, findSeasonForDate } = require('../services/seasonService');
 
 const liveSeason = (over: Record<string, any> = {}) => ({
   id: 's-1',
@@ -130,5 +130,22 @@ describe('seasonService (deployed bilingual schema)', () => {
 
     expect(result.id).toBe('s-1');
     expect(mockQ.mock.calls[0][0]).toContain('DELETE FROM seasons');
+  });
+
+  it('resolves the season from a date by priority (B6)', async () => {
+    mockQ1.mockResolvedValueOnce(liveSeason({ id: 's-ramadan', name_en: 'Ramadan', priority: 10 }));
+
+    const result = await findSeasonForDate(TID, '2027-02-20');
+
+    expect(result).toMatchObject({ id: 's-ramadan', nameEn: 'Ramadan' });
+    expect(mockQ1.mock.calls[0][0]).toContain('start_date <= $2::date');
+    expect(mockQ1.mock.calls[0][0]).toContain('end_date >= $2::date');
+    expect(mockQ1.mock.calls[0][0]).toContain('ORDER BY priority DESC');
+  });
+
+  it('returns null when no season covers the date', async () => {
+    mockQ1.mockResolvedValueOnce(null);
+
+    expect(await findSeasonForDate(TID, '2027-06-01')).toBeNull();
   });
 });

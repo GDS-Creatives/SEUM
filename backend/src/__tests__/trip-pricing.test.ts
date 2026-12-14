@@ -20,7 +20,13 @@ const mockQ1 = queryOne as jest.Mock;
 const TID = 'tenant-1';
 const TRIP_ID = 'trip-1';
 
-const { calculateTripPrice, setTripPrice } = require('../services/tripService');
+const {
+  calculateTripPrice,
+  setTripPrice,
+  refreshDraftInvoiceForTrip,
+  syncDraftInvoiceForTrip,
+  previewTripPrice,
+} = require('../services/tripService');
 
 const tripRow = (over: Record<string, any> = {}) => ({
   id: TRIP_ID,
@@ -95,6 +101,8 @@ describe('setTripPrice', () => {
     mockQ1.mockResolvedValueOnce({ id: TRIP_ID, tenant_id: TID, selling_price: 5000, vehicle_count: 1, no_of_pax: 45 });
     // 3. refreshDraftInvoiceForTrip: find draft invoice (none)
     mockQ1.mockResolvedValueOnce(null);
+    // 3b. no issued invoice either (credit-note warning path)
+    mockQ1.mockResolvedValueOnce(null);
     // 4. getTripById: updated trip
     mockQ1.mockResolvedValueOnce({ id: TRIP_ID, tenant_id: TID, selling_price: 5000, program_status: 'quoted', trip_number: 'TR-2026-0033', unpriced: false });
 
@@ -129,5 +137,157 @@ describe('setTripPrice', () => {
       reason: 'Override',
     }, { userId: 'finance-1', roles: ['finance_accountant'] }))
       .rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe('refreshDraftInvoiceForTrip (B2)', () => {
+  const pricedTrip = {
+    id: TRIP_ID, tenant_id: TID, selling_price: 4600, vehicle_count: 1,
+    no_of_pax: 45, trip_number: 'TR-2026-0034', trip_title: 'Umrah group',
+    trip_type: 'regular', scheduled_date: '2026-12-20', scheduled_start_time: '08:00',
+    vehicle_type: 'Bus', agent: 'Al Noor', group_leader: null,
+  };
+
+  it('updates a manual draft (notes null) instead of skipping it', async () => {
+    mockQ1
+      .mockResolvedValueOnce(pricedTrip)                         // refresh: trip
+      .mockResolvedValueOnce({ id: 'inv-20', notes: null })      // refresh: draft invoice
+      .mockResolvedValueOnce(pricedTrip)                         // sync: trip
+      .mockResolvedValueOnce({ id: 'inv-20', status: 'draft' })  // sync: invoice
+      .mockResolvedValueOnce({ net: '4600.00', vat: '690.00' }); // recompute totals
+
+    mockQ.mockImplementation((sql: string) => {
+      if (String(sql).includes('FROM invoice_line_items')) {
+        return Promise.resolve([{ id: 'line-1', quantity: '1' }]);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await refreshDraftInvoiceForTrip(TID, TRIP_ID);
+
+    expect(mockCreateInvoice).not.toHaveBeenCalled();
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoice_line_items'),
+      [4600, 4600, 15, 690, 'line-1'],
+    );
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoices'),
+      [4600, 690, 5290, 'inv-20'],
+    );
+  });
+
+  it('applies price-inclusive VAT without inflating the invoice total', async () => {
+    mockQ1
+      .mockResolvedValueOnce(pricedTrip)
+      .mockResolvedValueOnce({ id: 'inv-20', notes: 'Manual draft created by finance' })
+      .mockResolvedValueOnce(pricedTrip)
+      .mockResolvedValueOnce({ id: 'inv-20', status: 'draft' })
+      .mockResolvedValueOnce({ net: '4000.00', vat: '600.00' });
+    jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: true } as any);
+
+    mockQ.mockImplementation((sql: string) => {
+      if (String(sql).includes('FROM invoice_line_items')) {
+        return Promise.resolve([{ id: 'line-1', quantity: '2' }]);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await refreshDraftInvoiceForTrip(TID, TRIP_ID);
+
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoice_line_items'),
+      [2300, 4000, 15, 600, 'line-1'],
+    );
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoices'),
+      [4000, 600, 4600, 'inv-20'],
+    );
+  });
+
+  it('never rewrites an issued invoice and does not create a duplicate draft', async () => {
+    mockQ1
+      .mockResolvedValueOnce(pricedTrip)  // refresh: trip
+      .mockResolvedValueOnce(null)        // refresh: no draft
+      .mockResolvedValueOnce({ invoice_number: 'INV-2026-0020' }); // issued invoice
+
+    await refreshDraftInvoiceForTrip(TID, TRIP_ID);
+
+    expect(mockCreateInvoice).not.toHaveBeenCalled();
+    expect(mockQ).not.toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoice_line_items'),
+      expect.anything(),
+    );
+  });
+
+  it('syncs every draft line linked to the trip and recomputes from all lines', async () => {
+    mockQ1
+      .mockResolvedValueOnce(pricedTrip)
+      .mockResolvedValueOnce({ id: 'inv-20', status: 'draft' })
+      .mockResolvedValueOnce({ net: '5100.00', vat: '765.00' });
+
+    mockQ.mockImplementation((sql: string) => {
+      if (String(sql).includes('FROM invoice_line_items')) {
+        return Promise.resolve([{ id: 'line-1', quantity: '2' }]);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const updated = await syncDraftInvoiceForTrip(TID, 'inv-20', TRIP_ID);
+
+    expect(updated).toBe(true);
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoice_line_items'),
+      [2300, 4600, 15, 690, 'line-1'],
+    );
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE invoices'),
+      [5100, 765, 5865, 'inv-20'],
+    );
+  });
+});
+
+describe('previewTripPrice (B6)', () => {
+  it('prices draft legs with the date-resolved season and vehicle count', async () => {
+    // season lookup by leg date
+    mockQ1.mockResolvedValueOnce({
+      id: 's-ramadan', tenant_id: TID, name_en: 'Ramadan', name_ar: 'رمضان',
+      start_date: '2027-02-15', end_date: '2027-03-15', priority: 10,
+      is_active: true, created_at: '2026-12-01', updated_at: '2026-12-01',
+    });
+    // season rate card
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-ramadan', tenant_id: TID, leg_type: 'arrival', from_city: 'Jeddah',
+      to_city: 'Makkah', vehicle_type: 'Bus', season_id: 's-ramadan', agent_id: null,
+      price_per_vehicle: '1200.00', currency: 'SAR', is_active: true,
+      created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+
+    const result = await previewTripPrice(TID, {
+      legs: [{
+        origin: 'Jeddah', destination: 'Makkah', legDate: '2027-02-20',
+        routeType: 'arrival', vehicleType: 'Bus', requiredVehicleCount: 2,
+      }],
+      agentId: null,
+    });
+
+    expect(result.subtotal).toBe(2400);
+    expect(result.vatAmount).toBe(360);
+    expect(result.total).toBe(2760);
+    expect(result.unpriced).toBe(false);
+    expect(result.legs[0]).toMatchObject({ pricePerVehicle: 1200, vehicleCount: 2, seasonId: 's-ramadan' });
+  });
+
+  it('infers the route type and marks legs without a rate card as unpriced', async () => {
+    mockQ1.mockResolvedValueOnce(null); // no season for the date
+    mockQ1.mockResolvedValueOnce(null); // no rate card
+
+    const result = await previewTripPrice(TID, {
+      legs: [{ origin: 'Jeddah Airport', destination: 'Makkah', legDate: '2027-06-01', vehicleType: 'Bus', paxPlanned: 50 }],
+    });
+
+    expect(result.unpriced).toBe(true);
+    expect(result.total).toBe(0);
+    expect(result.legs[0].legType).toBe('arrival');
+    expect(result.legs[0].vehicleCount).toBe(2); // 50 pax ÷ 45 seats
   });
 });

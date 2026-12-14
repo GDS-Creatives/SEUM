@@ -524,8 +524,19 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               </h3>
               <div className={styles.financeSummary}>
                 <div className={styles.finStat}>
-                  <div className={styles.finLabel}>{t("trips.detail.postedRevenue")}</div>
-                  <div className={styles.finValue}>{formatCurrency(financials.summary.postedRevenue, lang)}</div>
+                  <div className={styles.finLabel}>
+                    {financials.summary.revenueBasis === "expected"
+                      ? t("trips.detail.expectedRevenue")
+                      : t("trips.detail.postedRevenue")}
+                  </div>
+                  <div className={styles.finValue}>
+                    {formatCurrency(
+                      financials.summary.revenueBasis === "expected"
+                        ? financials.summary.expectedRevenue
+                        : financials.summary.postedRevenue,
+                      lang,
+                    )}
+                  </div>
                 </div>
                 <div className={styles.finStat}>
                   <div className={styles.finLabel}>{t("trips.detail.vat")}</div>

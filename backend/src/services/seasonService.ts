@@ -108,8 +108,27 @@ export async function createSeason(tenantId: string, input: SeasonInput) {
   return mapSeason(row!);
 }
 
-export async function listSeasons(tenantId: string, params: { isActive?: boolean; page: number; pageSize: number }) {
-  const conditions: string[] = ['tenant_id = $1'];
+/**
+ * Season that covers a calendar date. Overlapping seasons resolve by priority
+ * (highest first), then by the shortest range, then newest — one deterministic
+ * answer for the rate-card lookup and the trip price preview (B6).
+ */
+export async function findSeasonForDate(tenantId: string, date: string) {
+  if (!date) return null;
+  const row = await queryOne<SeasonRow>(
+    `SELECT * FROM seasons
+      WHERE tenant_id = $1
+        AND is_active = true
+        AND start_date <= $2::date
+        AND end_date >= $2::date
+      ORDER BY priority DESC, (end_date - start_date) ASC, created_at DESC
+      LIMIT 1`,
+    [tenantId, date],
+  );
+  return row ? mapSeason(row) : null;
+}
+
+export async function listSeasons(tenantId: string, params: { isActive?: boolean; page: number; pageSize: number }) {  const conditions: string[] = ['tenant_id = $1'];
   const values: any[] = [tenantId];
   let idx = 2;
 

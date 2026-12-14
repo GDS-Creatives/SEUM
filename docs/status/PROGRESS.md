@@ -393,3 +393,56 @@ Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
 - ✅ #3 Required vehicles calculation — Phase B3 complete
 - ✅ #4 Trip profitability showing profit 0 — Phase B4 complete
 
+---
+
+## Phase B — 13 December 2026 report fixes (B1–B6) ✅ CODE COMPLETE
+
+**Date:** 14 December 2026. **Deployed:** no — awaiting confirmed deployment date.
+**Source:** `docs/status/FIX-PLAN-13-DEC-2026.md` (extracted from the client PDF).
+
+### B1. Changing the number of legs refused (409) — FIXED
+- Root cause: new legs were inserted with leg numbers/codes that collided with existing rows under `uq_trip_legs_trip_no` / `(trip_id, leg_code)` before the old rows were removed.
+- Fix in `tripService.ts`: two-phase renumber — park affected legs at negative `leg_no` first, then write final numbers; leg codes regenerate from the highest existing suffix (`-S4`, `-S5`), matched legs keep their code, cancelled legs keep their status.
+- Tests: `trips.test.ts` 3→5 leg change with a simulated `23505`, monotonic codes, cancelled-leg preservation. **35/35 passed.**
+
+### B5. Editing a driver returns 500 — FIXED
+- Root cause: update map used camelCase keys against snake_case columns; super-admin branch had a malformed `WHERE`.
+- Fix in `driverService.ts`.
+- Tests: 4 new regressions in `drivers.test.ts`. **11/11 passed.**
+
+### B2. Price change does not update draft invoice — FIXED
+- Root cause: `refreshDraftInvoiceForTrip` bailed out on drafts whose notes were not prefixed "Auto-generated", so manual drafts (INV-2026-0020/0021/0017) were never refreshed.
+- Fix: refresh every draft linked to the trip, rewrite only trip-linked lines, recompute totals from all lines, and log a credit-note warning when only an issued invoice exists. Exported `syncDraftInvoiceForTrip` + `recomputeInvoiceTotals`.
+- Backfill: `backend/src/migrate-fix-draft-invoices.ts` (idempotent).
+- Tests: 4 in `trip-pricing.test.ts` + 1 in `trips.test.ts`.
+
+### B3. Trip page profit 0.00 vs list 4,500 — FIXED
+- Root cause: the trip financials endpoint counted posted invoices only; the profitability list fell back to `selling_price`.
+- Fix: one basis in `tripProfitabilityService.ts` — posted revenue wins, otherwise selling price is *expected* revenue (`revenueBasis: posted | expected | none`); allowances limited to pending/approved/paid on both screens. Trip page label switches to "Expected revenue".
+- Tests: 2 new in `trip-profitability.test.ts`. **14/14 passed.**
+
+### B4. Required vehicles: trip 2, leg 1 — FIXED
+- Root cause: `syncVehicleRequirementsForTrip` only updated legs with `source = 'auto'`, leaving manual legs at `required_vehicle_count = null`, `pax_planned = 0`.
+- Fix: write pax, vehicle type and required count to **every** open leg; `getTripById` falls back to the trip's values when a leg column is null.
+- Backfill: `backend/src/migrate-fix-leg-vehicles.ts`.
+- Tests: new `trips.test.ts` case (50 pax → 2 on trip and leg). **35/35 passed.**
+
+### B6. Rate cards not used; season not found from date — FIXED
+- Fix: `seasonService.findSeasonForDate` resolves the season from a date (priority DESC → shortest range → newest); `rateCardService.findRateCard` accepts `date`, resolves the season first, then agent override → season card → base card; `/operations/rate-cards/find` accepts `date`/`legDate`/`tripDate`; new `POST /operations/trips/price-preview` prices unsaved legs.
+- Web: TripForm has "Suggest from rate cards" with an editable suggestion and partial-pricing warning (EN + AR).
+- Tests: `season.service.test.ts` (2), `rateCard.service.test.ts` (1 date-resolved season), `trip-pricing.test.ts` (2 preview cases). Combined **32/32 passed.**
+
+### Full verification gate (14 December 2026)
+- Backend `tsc --noEmit`: **PASS**
+- Web `tsc --noEmit`: **PASS**
+- Web production build: **PASS**
+- Backend Jest: **808/808 passed (76 suites)** — baseline was 791
+- Web Vitest: **224/224 passed (33 files)**
+- i18n keys test: **PASS** (new `trips.new.*` EN + AR keys)
+
+### Not done in this pass
+- B7/B8/B9 need verification on the deployed build before code changes.
+- C1–C5 and D1–D10 unchanged.
+- Graphify CLI unavailable, so `graphify update .` could not run.
+
+
