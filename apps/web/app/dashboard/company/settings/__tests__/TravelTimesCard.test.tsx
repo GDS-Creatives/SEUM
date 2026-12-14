@@ -24,6 +24,7 @@ const locations = [
 const travelRow = {
   id: "tt-1",
   minutes: 90,
+  vehicleType: "Bus",
   fromLocation: { id: "loc-jed", code: "JED", name: "King Abdulaziz International Airport", city: "Jeddah" },
   toLocation: { id: "loc-makkah", code: null, name: "Makkah", city: "Makkah" },
 };
@@ -73,6 +74,32 @@ describe("TravelTimesCard", () => {
       })
     );
     expect(await screen.findByText("90")).toBeInTheDocument();
+  });
+
+  it("adds a vehicle-specific drive time (C3)", async () => {
+    mocks.post.mockImplementation(() => {
+      travelRows = [travelRow];
+      return Promise.resolve({ id: "tt-1" });
+    });
+    render(<TravelTimesCard />);
+
+    await screen.findByLabelText("From");
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "loc-jed" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "loc-makkah" } });
+    fireEvent.change(screen.getByLabelText("Vehicle type"), { target: { value: "Bus" } });
+    fireEvent.change(screen.getByLabelText("Minutes"), { target: { value: "90" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add drive time/i }));
+
+    await waitFor(() =>
+      expect(mocks.post).toHaveBeenCalledWith("/settings/travel-times", {
+        fromLocationId: "loc-jed",
+        toLocationId: "loc-makkah",
+        minutes: 90,
+        vehicleType: "Bus",
+      })
+    );
+    // The table shows which vehicle type the row applies to.
+    expect(await screen.findByRole("cell", { name: "Bus" })).toBeInTheDocument();
   });
 
   it("blocks a same-origin drive time before calling the API", async () => {

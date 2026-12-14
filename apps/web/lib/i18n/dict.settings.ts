@@ -61,6 +61,7 @@ export const settingsEn: Record<string, string> = {
 
   "settings.trip.seller.title": "Seller & ZATCA",
   "settings.trip.seller.hint": "Printed on tax invoices and used in the ZATCA QR and UBL XML.",
+  "settings.trip.seller.adminOnly": "View only — edited by SEUM Super Admin on the company screen.",
   "settings.trip.seller.legalName": "Legal name",
   "settings.trip.seller.vatNumber": "VAT registration number",
   "settings.trip.seller.address": "Address",
@@ -68,6 +69,7 @@ export const settingsEn: Record<string, string> = {
 
   "settings.trip.fatoora.title": "Fatoora (ZATCA) integration",
   "settings.trip.fatoora.hint": "Optional. Leave blank to keep generating the Phase 1 QR and XML locally.",
+  "settings.trip.fatoora.adminOnly": "View only — edited by SEUM Super Admin on the company screen.",
   "settings.trip.fatoora.apiUrl": "Fatoora API URL",
   "settings.trip.fatoora.clientId": "Client ID",
   "settings.trip.fatoora.clientSecret": "Client secret",
@@ -107,6 +109,7 @@ export const settingsEn: Record<string, string> = {
 
   "settings.trip.seasons.title": "Seasons",
   "settings.trip.seasons.hint": "Manage yearly pricing periods. The same season name can be reused with different dates.",
+  "settings.trip.seasons.adminOnly": "View only — season names and dates are managed by the SEUM Super Admin on the company screen. Your rate cards use these seasons.",
   "settings.trip.seasons.nameEn": "Name (English)",
   "settings.trip.seasons.nameAr": "Name (Arabic)",
   "settings.trip.seasons.startDate": "Start date",
@@ -170,9 +173,12 @@ export const settingsEn: Record<string, string> = {
   "settings.trip.rateCards.leg.ziyarah": "Ziyarah",
 
   "settings.trip.travelTimes.title": "Drive times",
-  "settings.trip.travelTimes.hint": "Manual minutes between locations, used for pickup timing and conflict checks. Add both directions when needed.",
+  "settings.trip.travelTimes.hint": "Manual minutes between locations, used for pickup timing and conflict checks. Rows with no saved route fall back to an estimated time from the city distance; add a row to override it.",
   "settings.trip.travelTimes.from": "From",
   "settings.trip.travelTimes.to": "To",
+  "settings.trip.travelTimes.vehicleType": "Vehicle type",
+  "settings.trip.travelTimes.allVehicles": "All vehicles (generic)",
+  "settings.trip.travelTimes.vehicleGeneric": "All vehicles",
   "settings.trip.travelTimes.minutes": "Minutes",
   "settings.trip.travelTimes.add": "Add drive time",
   "settings.trip.travelTimes.adding": "Adding...",
@@ -246,6 +252,7 @@ export const settingsAr: Record<string, string> = {
 
   "settings.trip.seller.title": "البائع والفاتورة الإلكترونية",
   "settings.trip.seller.hint": "تظهر على الفواتير الضريبية وتُستخدم في رمز ZATCA وملف UBL XML.",
+  "settings.trip.seller.adminOnly": "عرض فقط — تُعدّل من مدير النظام في SEUM عبر شاشة الشركة.",
   "settings.trip.seller.legalName": "الاسم القانوني",
   "settings.trip.seller.vatNumber": "الرقم الضريبي",
   "settings.trip.seller.address": "العنوان",
@@ -253,6 +260,7 @@ export const settingsAr: Record<string, string> = {
 
   "settings.trip.fatoora.title": "ربط فاتورة (ZATCA)",
   "settings.trip.fatoora.hint": "اختياري. اتركه فارغاً للاستمرار في إنشاء رمز المرحلة الأولى وملف XML محلياً.",
+  "settings.trip.fatoora.adminOnly": "عرض فقط — تُعدّل من مدير النظام في SEUM عبر شاشة الشركة.",
   "settings.trip.fatoora.apiUrl": "رابط واجهة فاتورة",
   "settings.trip.fatoora.clientId": "معرّف العميل",
   "settings.trip.fatoora.clientSecret": "سر العميل",
@@ -292,6 +300,7 @@ export const settingsAr: Record<string, string> = {
 
   "settings.trip.seasons.title": "المواسم",
   "settings.trip.seasons.hint": "إدارة فترات التسعير السنوية. يمكن استخدام اسم الموسم نفسه بتواريخ مختلفة.",
+  "settings.trip.seasons.adminOnly": "عرض فقط — أسماء وتواريخ المواسم تُدار من مدير النظام في SEUM عبر شاشة الشركة. تستخدم بطاقات الأسعار هذه المواسم.",
   "settings.trip.seasons.nameEn": "الاسم (الإنجليزية)",
   "settings.trip.seasons.nameAr": "الاسم (العربية)",
   "settings.trip.seasons.startDate": "تاريخ البداية",
@@ -355,9 +364,12 @@ export const settingsAr: Record<string, string> = {
   "settings.trip.rateCards.leg.ziyarah": "زيارة",
 
   "settings.trip.travelTimes.title": "أوقات القيادة",
-  "settings.trip.travelTimes.hint": "دقائق يدوية بين المواقع، تُستخدم في توقيت الالتقاط وفحص التعارضات. أضف الاتجاهين عند الحاجة.",
+  "settings.trip.travelTimes.hint": "دقائق يدوية بين المواقع، تُستخدم في توقيت الالتقاط وفحص التعارضات. عند عدم وجود مسار محفوظ يُستخدم وقت تقديري من مسافة المدينة؛ أضف صفًا لتجاوزه.",
   "settings.trip.travelTimes.from": "من",
   "settings.trip.travelTimes.to": "إلى",
+  "settings.trip.travelTimes.vehicleType": "نوع المركبة",
+  "settings.trip.travelTimes.allVehicles": "جميع المركبات (عام)",
+  "settings.trip.travelTimes.vehicleGeneric": "جميع المركبات",
   "settings.trip.travelTimes.minutes": "الدقائق",
   "settings.trip.travelTimes.add": "إضافة وقت قيادة",
   "settings.trip.travelTimes.adding": "جارٍ الإضافة...",

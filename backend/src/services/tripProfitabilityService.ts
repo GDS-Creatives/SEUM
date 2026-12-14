@@ -146,7 +146,7 @@ export async function listTripProfitability(
        FROM driver_allowances da
        JOIN trip_legs allowance_leg ON allowance_leg.id = da.leg_id
        WHERE da.tenant_id = t.tenant_id AND allowance_leg.trip_id = t.id
-         AND da.status IN ('pending', 'approved', 'paid')
+         AND da.status IN ('pending', 'included', 'paid')
      ) allowances ON true
      LEFT JOIN LATERAL (
        SELECT COUNT(*) FROM trip_passengers WHERE trip_id = t.id
@@ -376,9 +376,9 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   const pendingExpenses = expenses.filter((e) => e.status === 'pending').reduce((s, e) => s + e.amount, 0);
   const vatTotal = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
   const totalPaid = invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
-  // Same allowance set as the profitability list: pending, approved and paid.
+  // Same allowance set as the profitability list: pending, included and paid.
   const totalAllowances = allowances
-    .filter((a) => ['pending', 'approved', 'paid'].includes(a.status))
+    .filter((a) => ['pending', 'included', 'paid'].includes(a.status))
     .reduce((s, a) => s + a.amountRaw, 0);
 
   // One revenue basis for both screens: posted invoices win; until then the

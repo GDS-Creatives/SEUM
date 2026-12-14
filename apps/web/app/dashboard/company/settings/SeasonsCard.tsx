@@ -29,8 +29,17 @@ const emptyForm = {
   isActive: true,
 };
 
-export default function SeasonsCard() {
+export default function SeasonsCard({
+  tenantId,
+  readOnly = false,
+}: {
+  /** Super Admin company screen: manage this company's seasons. */
+  tenantId?: string;
+  /** Company Settings: seasons are view-only for company users (C2). */
+  readOnly?: boolean;
+} = {}) {
   const { t } = useLanguage();
+  const basePath = tenantId ? `/tenants/${tenantId}/seasons` : "/operations/seasons";
   const [rows, setRows] = useState<SeasonDto[]>([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -44,14 +53,14 @@ export default function SeasonsCard() {
     if (showLoading) setLoading(true);
     setError("");
     try {
-      const data = await api.get<SeasonDto[]>("/operations/seasons?pageSize=100");
+      const data = await api.get<SeasonDto[]>(`${basePath}?pageSize=100`);
       setRows(Array.isArray(data) ? data : []);
     } catch (err: any) {
       setError(err?.message || t("settings.trip.seasons.loadFailed"));
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [t]);
+  }, [basePath, t]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -93,8 +102,8 @@ export default function SeasonsCard() {
         priority,
         isActive: form.isActive,
       };
-      if (editingId) await api.patch(`/operations/seasons/${editingId}`, body);
-      else await api.post("/operations/seasons", body);
+      if (editingId) await api.patch(`${basePath}/${editingId}`, body);
+      else await api.post(basePath, body);
       reset();
       await load(false);
       setNotice(t("settings.trip.seasons.saved"));
@@ -125,7 +134,7 @@ export default function SeasonsCard() {
     setError("");
     setNotice("");
     try {
-      await api.delete(`/operations/seasons/${row.id}`);
+      await api.delete(`${basePath}/${row.id}`);
       setRows((current) => current.filter((item) => item.id !== row.id));
       if (editingId === row.id) reset();
       setNotice(t("settings.trip.seasons.deleted"));
@@ -146,9 +155,11 @@ export default function SeasonsCard() {
         {notice && <span className={styles.notice} aria-live="polite">{notice}</span>}
       </div>
       <p className={styles.cardHint}>{t("settings.trip.seasons.hint")}</p>
+      {readOnly && <p className={styles.cardHint}>{t("settings.trip.seasons.adminOnly")}</p>}
 
       {error && <div className={styles.error} role="alert"><AlertCircle size={15} /><span>{error}</span></div>}
 
+      {!readOnly && (
       <div className={styles.seasonForm}>
         <div className={styles.field}>
           <label className={styles.label} htmlFor="season-name-en">{t("settings.trip.seasons.nameEn")}</label>
@@ -181,6 +192,7 @@ export default function SeasonsCard() {
           {editingId && <button type="button" className={styles.secondaryBtn} onClick={reset} disabled={saving}>{t("settings.trip.seasons.cancel")}</button>}
         </div>
       </div>
+      )}
 
       {loading ? <div className={styles.loading}>{t("common.loading")}</div> : rows.length === 0 ? (
         <div className={styles.empty}>{t("settings.trip.seasons.empty")}</div>
@@ -193,7 +205,7 @@ export default function SeasonsCard() {
               <th>{t("settings.trip.seasons.dates")}</th>
               <th>{t("settings.trip.seasons.priority")}</th>
               <th>{t("settings.trip.seasons.status")}</th>
-              <th className={styles.actionsCol} aria-label={t("common.actions")}></th>
+              {!readOnly && <th className={styles.actionsCol} aria-label={t("common.actions")}></th>}
             </tr></thead>
             <tbody>{rows.map((row) => (
               <tr key={row.id}>
@@ -202,10 +214,12 @@ export default function SeasonsCard() {
                 <td>{row.startDate} → {row.endDate}</td>
                 <td>{row.priority ?? 0}</td>
                 <td><span className={row.isActive ? styles.activeBadge : styles.inactiveBadge}>{row.isActive ? t("settings.trip.seasons.active") : t("settings.trip.seasons.inactive")}</span></td>
+                {!readOnly && (
                 <td className={styles.actionsCol}>
                   <button type="button" className={styles.iconBtn} onClick={() => edit(row)} aria-label={`${t("settings.trip.seasons.edit")} ${row.nameEn || row.name}`}><Pencil size={14} /></button>
                   <button type="button" className={styles.deleteBtn} onClick={() => remove(row)} disabled={deletingId === row.id} aria-label={`${t("settings.trip.seasons.delete")} ${row.nameEn || row.name}`}><Trash2 size={14} /></button>
                 </td>
+                )}
               </tr>
             ))}</tbody>
           </table>

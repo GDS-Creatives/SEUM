@@ -23,6 +23,8 @@ export const createInvoiceSchema = z.object({
   tax_amount: z.number().min(0).default(0),
   reference_trip_ids: z.array(z.string().uuid()).optional(),
   notes: z.string().max(2000).optional(),
+  /** C4: per-invoice VAT basis; omitted → company setting. */
+  price_includes_vat: z.boolean().optional(),
   line_items: z.array(lineItemSchema).min(1, 'At least 1 line item required'),
 }).refine(d => new Date(d.due_date) >= new Date(d.invoice_date), {
   message: 'Due date must be on or after invoice date',
@@ -36,6 +38,8 @@ export const updateInvoiceSchema = z.object({
   tax_amount: z.number().min(0).optional(),
   reference_trip_ids: z.array(z.string().uuid()).optional(),
   notes: z.string().max(2000).optional(),
+  /** C4: toggle the VAT basis on a draft. */
+  price_includes_vat: z.boolean().optional(),
   line_items: z.array(lineItemSchema).min(1).optional(),
 });
 

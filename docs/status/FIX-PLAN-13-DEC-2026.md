@@ -19,7 +19,11 @@
 | B7 | Trips page lists legs, not trips | Open — verify once deployed | `TripsPage.test.tsx` |
 | B8 | Breakdown form UUID / no affected legs | Open — verify once deployed | `BreakdownsPage.test.tsx` |
 | B9 | Duplicate buffer sections; Arabic-Indic digits | **FIXED** | new settings page test + `format.test.ts` |
-| C1–C5 | Change requests | Open | — |
+| C1 | Seller/ZATCA details editable by company admin | **FIXED** | `company-settings-auth.test.ts`, settings page test |
+| C2 | Seasons managed by Super Admin | **FIXED** | `season-tenant-admin.test.ts`, `SeasonsCard.test.tsx` |
+| C3 | Drive times by vehicle type + estimated defaults | **FIXED** | `travel-times.test.ts`, `travel-time-conflict.test.ts`, `TravelTimesCard.test.tsx` |
+| C4 | VAT inclusive/exclusive on each invoice | **FIXED** | `invoices.test.ts` |
+| C5 | Driver allowances created and paid via payroll | **FIXED** | `payroll.test.ts`, `driver-payroll.test.ts`, `trip-leg-workflow.test.ts` |
 | D1–D10 | New features | Not started | — |
 
 **Fixes applied:** 14 December 2026. **Deployment to `test.seumerp.com`:** pending — waiting on the confirmed deployment date; nothing in this table is deployed yet.
@@ -33,6 +37,11 @@
 - **B4** — the sync only touched legs with `source = 'auto'`, so manual legs kept `required_vehicle_count` and `pax_planned` at null/0. It now writes the trip's pax, vehicle type and required count to every open leg, and the API falls back to the trip's values when a leg column is still null.
 - **B6** — the lookup now resolves the season from the leg date (priority, then shortest range, then newest), honours the agent override, and a new `POST /operations/trips/price-preview` prices unsaved legs for the New/Edit Trip form ("Suggest from rate cards", editable).
 - **B9** — the duplicate "Airport check-in" card is gone (only "Departure buffers", the setting the leg generator reads, remains); every remaining bare `toLocaleString()`/`toLocaleDateString()` (20 sites) now uses the locale-aware formatters, so digits stay Western in both languages.
+- **C1** — seller/Fatoora fields stay visible in Company Settings but are read-only for company users; the API strips them from a company-admin write, so the restriction cannot be bypassed. The Super Admin edits them on the company create/edit screens.
+- **C2** — seasons are read-only in Company Settings and only the Super Admin writes them (per-company card on the company screen); rate cards still read the company's seasons.
+- **C3** — travel times can be stored per vehicle type (generic row = fallback, exact type wins, bus checks pass the bus type); when no row exists the drive time is estimated from the city distance (Haversine × 1.25 road factor, per-type speed) and marked "estimated" on the trip form.
+- **C4** — each invoice can choose "prices include VAT" or "VAT added", defaulting to the company setting; changing the choice on a draft reinterprets its lines, issued invoices stay locked.
+- **C5** — completing a matching leg creates one allowance per assigned driver from the company's rules; payroll now pays those configured allowances (not a flat SAR 25/trip) and tracks them pending → included → paid, returning them to pending if the draft batch is deleted.
 
 ### One-off data corrections (run after deploy)
 
@@ -40,9 +49,12 @@
 cd /var/www/seum/backend
 npx tsx src/migrate-fix-draft-invoices.ts
 npx tsx src/migrate-fix-leg-vehicles.ts
+npx tsx src/migrate-phase14.ts
+npx tsx src/migrate-phase15.ts
+npx tsx src/migrate-phase17.ts
 ```
 
-Both are idempotent and print what they changed.
+All are idempotent and print what they changed.
 
 ---
 
@@ -203,14 +215,17 @@ Both are idempotent and print what they changed.
 
 **Required:** Move them to a Super Admin screen per company. The company admin can view them, not edit them. The invoice PDF, QR and XML read them from there.
 
+**Status:** **FIXED** (14 December 2026).
+
 **Fix:**
-1. Seller details are already on the Super Admin create/edit company pages (done).
-2. Make the Company Settings seller section read-only for company admin.
-3. The invoice PDF, QR and XML already read from `company_settings` (done).
+1. Seller details are on the Super Admin create/edit company pages.
+2. In Company Settings the seller/Fatoora inputs are visible but disabled for company users, with an EN/AR note that they are edited by the SEUM Super Admin.
+3. Defense in depth: the settings API strips seller/Fatoora fields from any write by a non-super-admin, so a crafted request cannot change them either.
+4. The invoice PDF, QR and XML still read from `company_settings`.
 
-**Files:** `apps/web/app/dashboard/company/settings/page.tsx`
+**Files:** `apps/web/app/dashboard/company/settings/page.tsx`, `backend/src/controllers/settingsController.ts`
 
-**Verification:** Confirm company admin can view but not edit seller details.
+**Verification:** `company-settings-auth.test.ts` 5/5 + settings page test; confirm company admin can view but not edit seller details.
 
 ---
 
@@ -220,13 +235,17 @@ Both are idempotent and print what they changed.
 
 **Required:** Season names and dates are created and edited by the Super Admin; companies use them in their rate cards. Remove the sample dates once the real ones are entered.
 
+**Status:** **FIXED** (14 December 2026).
+
 **Fix:**
-1. Move season management to a Super Admin screen (or make seasons global/shared across companies).
-2. Companies use the shared seasons in their rate cards.
+1. Season writes (`POST`/`PATCH`/`DELETE /operations/seasons`) are restricted to the Super Admin role; company users keep read access for their rate cards.
+2. A company's seasons are managed from **Super Admin → Companies → [company]**, which now shows the season card for that company via `/tenants/:id/seasons`.
+3. **Company Settings → Seasons** is view-only for company users, with a note that the Super Admin manages names and dates.
+4. The four sample 2027 rows can be deleted on the company screen and replaced with the real seasons; rate cards linked to a deleted season fall back to the base price.
 
-**Files:** `seasonService.ts`, `seasonController.ts`, `SeasonsCard.tsx`
+**Files:** `backend/src/routes/operations.ts`, `backend/src/routes/tenants.ts`, `backend/src/controllers/seasonController.ts`, `apps/web/app/dashboard/company/settings/SeasonsCard.tsx`, `apps/web/app/dashboard/companies/[id]/page.tsx`
 
-**Verification:** Confirm seasons are managed by Super Admin and companies can use them in rate cards.
+**Verification:** `season-tenant-admin.test.ts` 4/4 + `SeasonsCard.test.tsx` (view-only and Super Admin manage flows); confirm a company admin gets 403 on a season write and rate cards still resolve a season by date.
 
 ---
 
@@ -236,14 +255,18 @@ Both are idempotent and print what they changed.
 
 **Required:** Drive times per vehicle type (bus is slower than GMC/sedan), entered by the company admin. When no entry exists, use an estimated default from the city-to-city distance so pickup still includes drive time.
 
+**Status:** **FIXED** (14 December 2026).
+
 **Fix:**
-1. Add vehicle type to the drive-time table.
-2. Add estimated defaults from city-to-city distance.
-3. Show that the time is estimated when a default is used.
+1. `location_travel_times.vehicle_type` added; a generic (NULL) row applies to every type and an exact vehicle-type row wins. Bus conflict checks now pass the bus's type.
+2. The Company Settings travel-time card has a vehicle-type selector and column (EN/AR).
+3. When no row exists, the drive time is estimated from the city coordinates on the location rows (airports carry them), with a per-vehicle speed: bus ~80 km/h, GMC/SUV ~95, sedan ~100, plus a 1.25 road factor. The result is rounded to 5 minutes and never below 10.
+4. The New/Edit Trip form shows **Hotel → airport drive time** for the departure flight and marks it *estimated from distance (no saved route yet)* when the default is used, so pickup = take-off − check-in buffer − drive time works before anyone configures the route.
+5. Conflict checks use the same estimate, so the first trip already respects travel time.
 
-**Files:** `locationTravelTimeService.ts`, `travelTimeController.ts`, `tripLegService.ts`
+**Files:** `backend/src/migrate-phase15.ts`, `backend/src/services/locationTravelTimeService.ts`, `backend/src/services/tripLegService.ts`, `apps/web/app/dashboard/company/settings/TravelTimesCard.tsx`, `apps/web/app/dashboard/trips/_components/TripForm.tsx`
 
-**Verification:** A Madinah hotel with a JED international flight at 18:00 gives a pickup of about 09:30 (18:00 - 4h check-in - ~4.5h drive), even before anyone enters that route.
+**Verification:** `travel-times.test.ts` (vehicle-type precedence, estimate flag, bus slower than sedan), `travel-time-conflict.test.ts` (estimate used when no row), `TravelTimesCard.test.tsx`. Example check: Madinah hotel + JED international flight at 18:00 → pickup ≈ 09:30 (18:00 − 4 h check-in − ~4.5 h estimated drive).
 
 ---
 
@@ -253,13 +276,17 @@ Both are idempotent and print what they changed.
 
 **Required:** On New Invoice (and on the trip's invoice), a choice: price includes VAT or VAT added, defaulting to the company setting.
 
+**Status:** **FIXED** (14 December 2026).
+
 **Fix:**
-1. Add per-invoice VAT-inclusive/exclusive toggle, defaulting to the company setting.
-2. Show the same on the trip sheet, the invoice and the PDF.
+1. `invoices.price_includes_vat` added and nullable: `NULL` follows the company setting, `true`/`false` is an explicit per-invoice choice.
+2. New Invoice has a **Prices include VAT** checkbox initialised from the company setting; the trip's auto-created draft uses the same rules.
+3. Toggling a **draft** invoice reinterprets the stored line amounts and recomputes net/VAT/total; issued invoices stay locked, so history cannot change.
+4. The invoice API, trip finance and PDF show the basis used.
 
-**Files:** `invoiceService.ts`, `invoices.ts` (validator), invoice create/edit pages
+**Files:** `backend/src/migrate-phase14.ts`, `backend/src/services/invoiceService.ts`, `backend/src/validators/invoices.ts`, `apps/web/app/dashboard/accounting/invoices/page.tsx`
 
-**Verification:** Inclusive: 4,600 → net 4,000 + VAT 600 = 4,600. Exclusive: 4,600 + 690 = 5,290.
+**Verification:** `invoices.test.ts` 27/27, including inclusive 4,600 → net 4,000 + VAT 600, and exclusive 4,600 + 690 = 5,290; combined invoice/trip-pricing suites 74/74.
 
 ---
 
@@ -269,13 +296,18 @@ Both are idempotent and print what they changed.
 
 **Required:** Keep it at company-admin level. Allowances are created when a matching leg is completed and appear on the trip and in driver payroll.
 
+**Status:** **FIXED** (14 December 2026).
+
 **Fix:**
-1. Ensure allowances are auto-created when a matching leg is completed.
-2. Show allowances on the trip and in driver payroll.
+1. Allowance rules stay in **Company Settings**, writable by the Company Admin (and Super Admin), read by operations.
+2. Completing a leg creates one pending allowance per assigned driver from the best matching rule (city pair, overnight, leg type); the `(leg_id, driver_id)` key prevents duplicates.
+3. Both payroll screens now pay the **configured** allowances for completed legs in the period instead of a flat SAR 25/trip. The flat rate remains only as a fallback when the company has no allowance rows.
+4. Allowance status follows payroll: `pending` → `included` when a batch/record includes it → `paid` when paid; deleting a draft batch returns them to `pending` so they can be paid once.
+5. The trip Finance panel already lists allowances and totals; profitability counts pending, included and paid allowances on the same basis.
 
-**Files:** `allowanceRuleService.ts`, `tripLegWorkflowService.ts`, `driverPayrollService.ts`
+**Files:** `backend/src/services/tripLegWorkflowService.ts`, `backend/src/services/payrollService.ts`, `backend/src/services/driverPayrollService.ts`, `backend/src/migrate-phase17.ts`, `backend/src/services/tripProfitabilityService.ts`
 
-**Verification:** Complete a leg and confirm the allowance is created and appears in payroll.
+**Verification:** `trip-leg-workflow.test.ts` (allowance creation on completion, rules and duplicates) + `payroll.test.ts` (configured allowance used instead of SAR 25/trip and marked included) + `driver-payroll.test.ts`; combined 89/89. UI paths: Company Settings → Allowance Rules; trip Finance panel; Accounting → Payroll batch detail and Drivers → Payroll.
 
 ---
 

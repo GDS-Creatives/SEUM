@@ -464,15 +464,16 @@ export async function syncDraftInvoiceForTrip(
   const sellingPrice = trip.selling_price ? Number(trip.selling_price) : null;
   if (sellingPrice === null || sellingPrice <= 0) return false;
 
-  const inv = await queryOne<{ id: string; status: string }>(
-    `SELECT id, status FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+  const inv = await queryOne<{ id: string; status: string; price_includes_vat: boolean | null }>(
+    `SELECT id, status, price_includes_vat FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
     [invoiceId, tenantId]
   );
   if (!inv || inv.status !== 'draft') return false;
 
   const settings = await getTripSettings(tenantId);
   const vatRate = settings.vatRate ?? 15;
-  const priceIncludesVat = settings.priceIncludesVat ?? false;
+  // C4: an explicit per-invoice choice wins over the company default.
+  const priceIncludesVat = inv.price_includes_vat ?? settings.priceIncludesVat ?? false;
   const subtotal = priceIncludesVat
     ? round2(sellingPrice / (1 + vatRate / 100))
     : sellingPrice;

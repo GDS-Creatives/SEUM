@@ -23,6 +23,7 @@ import {
   BarChart3,
 } from "lucide-react";
 import styles from "./page.module.css";
+import SeasonsCard from "@/app/dashboard/company/settings/SeasonsCard";
 
 interface TenantDetail {
   id: string;
@@ -187,6 +188,9 @@ export default function CompanyDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Seasons — C2: created and edited by the Super Admin per company */}
+      <SeasonsCard tenantId={tenant.id} />
 
       {/* Quick Stats */}
       <div className={styles.statsRow}>

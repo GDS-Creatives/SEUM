@@ -34,7 +34,7 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
 
   // Get all active drivers with their base salary
   const drivers = await query<any>(
-    `SELECT d.id, d.employee_code, COALESCE(u.full_name, d.employee_code, 'Unknown') AS employee_name, d.base_salary
+    `SELECT d.id, d.employee_code, COALESCE(u.name, d.employee_code, 'Unknown') AS employee_name, d.base_salary
      FROM drivers d
      LEFT JOIN users u ON u.id = d.user_id
      WHERE d.tenant_id = $1 AND d.deleted_at IS NULL AND d.status IN ('active','on_leave')
@@ -54,13 +54,36 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
   );
   const tripCountByDriver = new Map(tripCounts.map((r) => [r.driver_id, parseInt(r.count, 10)]));
 
+  // C5: payroll must use the company's configured driver allowances — the rows
+  // created when a matching leg is completed — not a hard-coded per-trip rate.
+  const allowanceTotals = await query<{ driver_id: string; total: string; count: string }>(
+    `SELECT da.driver_id, COALESCE(SUM(da.amount), 0)::text AS total, COUNT(*)::text AS count
+       FROM driver_allowances da
+       JOIN trip_legs tl ON tl.id = da.leg_id
+      WHERE da.tenant_id = $1 AND da.deleted_at IS NULL AND da.status = 'pending'
+        AND tl.status = 'completed'
+        AND tl.leg_date >= $2 AND tl.leg_date <= $3
+        AND da.driver_id = ANY($4::uuid[])
+      GROUP BY da.driver_id`,
+    [tenantId, periodStart, periodEnd, drivers.map((d) => d.id)],
+  );
+  const allowanceByDriver = new Map(allowanceTotals.map((r) => [r.driver_id, {
+    total: parseFloat(r.total),
+    count: parseInt(r.count, 10),
+  }]));
+
   // For each driver, calculate trip allowance and overtime
   const items: any[] = [];
   for (const driver of drivers) {
     const baseSalary = parseFloat(driver.base_salary || '3000');
 
     const tripCount = tripCountByDriver.get(driver.id) ?? 0;
-    const tripAllowance = tripCount * 25; // SAR 25 per trip
+    const configuredAllowance = allowanceByDriver.get(driver.id);
+    // Fallback to the legacy SAR 25/trip only when the company has no matching
+    // allowance rule (no allowance rows at all for the period).
+    const tripAllowance = configuredAllowance && configuredAllowance.count > 0
+      ? configuredAllowance.total
+      : tripCount * 25;
 
     // Overtime: trips above 30 threshold
     const overtimeHours = Math.max(0, (tripCount - 30) * 0.5);
@@ -110,6 +133,22 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
        item.overtimePay, item.bonuses, item.deductions, item.netPay],
     );
   }
+
+  // C5: mark the allowances that this batch just paid out as included, so they
+  // cannot be claimed by a second payroll run and show as included on the trip.
+  await query(
+    `UPDATE driver_allowances da
+        SET status = 'included', payroll_batch_id = $2, updated_at = NOW()
+       FROM trip_legs tl
+      WHERE da.leg_id = tl.id
+        AND da.tenant_id = $1
+        AND da.status = 'pending'
+        AND da.deleted_at IS NULL
+        AND tl.status = 'completed'
+        AND tl.leg_date >= $3 AND tl.leg_date <= $4
+        AND da.driver_id = ANY($5::uuid[])`,
+    [tenantId, batchId, periodStart, periodEnd, drivers.map((d) => d.id)],
+  );
 
   return getBatchDetail(tenantId, batchId);
 }
@@ -239,6 +278,14 @@ export async function payBatch(tenantId: string, batchId: string, userId: string
     [userId, batchId],
   );
 
+  // C5: the trip allowances included in this batch are now actually paid.
+  await query(
+    `UPDATE driver_allowances
+        SET status = 'paid', updated_at = NOW()
+      WHERE tenant_id = $1 AND payroll_batch_id = $2 AND status = 'included'`,
+    [tenantId, batchId],
+  );
+
   return getBatchDetail(tenantId, batchId);
 }
 
@@ -256,5 +303,14 @@ export async function deleteBatch(tenantId: string, batchId: string) {
     `UPDATE payroll_batches SET deleted_at = NOW() WHERE id = $1 AND tenant_id = $2`,
     [batchId, tenantId],
   );
+
+  // C5: return its allowances to the pending pool so a later batch can use them.
+  await query(
+    `UPDATE driver_allowances
+        SET status = 'pending', payroll_batch_id = NULL, updated_at = NOW()
+      WHERE tenant_id = $1 AND payroll_batch_id = $2 AND status = 'included'`,
+    [tenantId, batchId],
+  );
+
   return { success: true };
 }

@@ -450,5 +450,60 @@ Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
 - Digits: every remaining bare `toLocaleString()` / `toLocaleDateString()` (20 sites across 11 screens) now uses `formatNumber` / `formatDateTime` / `formatCurrency`, which use `localeOf(lang)` (`en-US`, `ar-SA-u-nu-latn`). `formatNumber` without an explicit digit count keeps up to 2 decimals and drops trailing zeros.
 - Tests: new `company/settings/__tests__/page.test.tsx` (single buffer section, no check-in card) + a `format.test.ts` case for default decimals. Web **226/226 passed (34 files)**; web `tsc` and production build pass.
 
+---
+
+## Phase C — 13 December 2026 change requests (C1–C5) ✅ CODE COMPLETE
+
+**Date:** 14 December 2026. **Deployed:** no — awaiting confirmed deployment date.
+**Source:** `docs/status/FIX-PLAN-13-DEC-2026.md` (client report C items).
+
+### C1. Seller/ZATCA details are Super Admin only — FIXED
+- Company Settings keeps the seller/Fatoora section visible but disabled for company users, with EN/AR notes that the SEUM Super Admin edits it; the Super Admin edits it on the company create/edit screens.
+- Defense in depth: `settingsController.ts` strips `sellerLegalName`, `sellerVatNumber`, `sellerAddress`, `sellerLogoUrl` and all Fatoora fields from any non-super-admin write, so a crafted API call cannot change them.
+- Tests: new `company-settings-auth.test.ts` **5/5** (strip, keep for super admin, empty patch, service-write guard, super-admin write) + settings page read-only test.
+
+### C2. Seasons created and edited by the Super Admin — FIXED
+- `POST`/`PATCH`/`DELETE /operations/seasons` now require `CAP.platformAdmin` (Super Admin); company users keep read access for rate cards.
+- New per-company endpoints `GET/POST/PATCH/DELETE /tenants/:id/seasons` expose a company's season set to the Super Admin; the company detail screen renders the season card for that company.
+- Company Settings → Seasons is view-only (`readOnly` prop), with an EN/AR note. Sample/incorrect rows (including the four 2027 samples) can now be deleted from the Super Admin company screen and replaced with real seasons.
+- Tests: new `season-tenant-admin.test.ts` **4/4** (list/create/update/delete target the company in the URL) + web `SeasonsCard.test.tsx` **view-only and Super Admin manage** cases. Combined season/rate-card/settings suites **29/29**; web seasons + keys **10/10**.
+
+### C3. Drive times by vehicle type + estimated defaults — FIXED
+- `location_travel_times.vehicle_type` (nullable): generic NULL row is the fallback, an exact vehicle-type row wins; unique index is `(tenant_id, from, to, COALESCE(vehicle_type,''))`. Bus conflict checks pass the bus type.
+- `locationTravelTimeService` now computes an estimated drive time from location coordinates (lat/lng on airport rows, city fallback, built-in city table) with a 1.25 road factor and per-type speeds (bus 80, GMC/SUV 95, sedan 100 km/h), rounded to 5 minutes, minimum 10.
+- `getTravelTime` and `/settings/travel-times/lookup` fall back to the estimate; the lookup returns `estimated: true`. The New/Edit Trip form shows "Hotel → airport drive time" on the departure flight and marks it *estimated from distance (no saved route yet)*. Verified example: Madinah hotel + JED international 18:00 → ~09:30 pickup (4 h check-in + ~4.5 h estimated drive).
+- Tests: `travel-times.test.ts` (vehicle-specific CRUD/precedence, estimate flag, bus > sedan), `travel-time-conflict.test.ts` (estimate used when no row), `TravelTimesCard.test.tsx`. C3 backend suites **98/98** across travel-time, conflict, bulk-assign and leg-workflow; web card + keys **15/15**.
+
+### C4. VAT inclusive/exclusive per invoice — FIXED
+- `invoices.price_includes_vat` (nullable): NULL follows the company setting; explicit true/false wins. New Invoice checkbox defaults to the company setting.
+- Changing the basis on a **draft** reinterprets stored line amounts and recomputes net/VAT/total; issued invoices stay locked. Invoice API, trip finance and PDF expose the basis.
+- Tests: `invoices.test.ts` **27/27**, including inclusive 4,600 → net 4,000 + VAT 600 and exclusive 4,600 + 690 = 5,290; combined invoices + trip-pricing + trips **74/74**.
+
+### C5. Driver allowances stay company-admin and reach payroll — FIXED
+- Allowance rules remain in Company Settings (company-admin/Super Admin writes); completing a matching leg creates one pending allowance per assigned driver with duplicate protection.
+- Payroll now pays the **configured** allowances for completed legs in the period (`driver_allowances` joined through `trip_legs`) instead of a flat SAR 25/trip; the flat rate is a fallback only when no allowance rows exist. Status lifecycle: pending → included (batch) → paid; deleting a draft batch returns included rows to pending. `driver_allowances.payroll_batch_id` added (Phase 17) alongside the existing `payroll_id`.
+- Also fixed `payrollService` joining the non-existent `users.full_name` column (the schema has `users.name`), which would have broken batch creation on a real database.
+- Tests: `payroll.test.ts` (configured SAR 60 over 3 trips rather than 3 × 25, and included marking), `driver-payroll.test.ts`, `trip-leg-workflow.test.ts` (creation rules/duplicates). Combined **89/89**.
+
+### Full verification gate (14 December 2026)
+- Backend `tsc --noEmit`: **PASS**
+- Web `tsc --noEmit`: **PASS**
+- Web production build: **PASS**
+- Backend Jest: **827/827 passed (78 suites)**
+- Web Vitest: **230/230 passed (34 files)**
+- New C regression cases: **20 backend + 4 web** (C1 5+1, C2 4+2, C3 9+1, C4 2, C5 1)
+
+### Deployment migrations (run after deploy)
+- `npx tsx src/migrate-phase14.ts` — per-invoice VAT basis.
+- `npx tsx src/migrate-phase15.ts` — travel-time vehicle type + unique index.
+- `npx tsx src/migrate-phase17.ts` — allowance ↔ payroll batch link.
+- Existing: `migrate-fix-draft-invoices.ts`, `migrate-fix-leg-vehicles.ts`.
+
+### Not done in this pass
+- B7/B8 still need verification on the deployed build.
+- D1–D10 new features remain to be scoped.
+- Live Fatoora clearance still needs client OTP/credentials.
+- Graphify CLI unavailable, so `graphify update .` could not run.
+
 
 

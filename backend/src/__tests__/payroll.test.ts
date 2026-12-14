@@ -29,7 +29,9 @@ describe('createBatch', () => {
     mockQuery
       .mockResolvedValueOnce([{ id: DRIVER_ID, employee_code: 'D001', employee_name: 'John Driver', base_salary: '3000' }]) // drivers
       .mockResolvedValueOnce([])                                                             // batched trip count (no completed trips)
+      .mockResolvedValueOnce([])                                                             // pending allowances
       .mockResolvedValueOnce([])                                                             // INSERT items (no return)
+      .mockResolvedValueOnce([])                                                             // mark allowances included
       .mockResolvedValueOnce([{ id: 'item-1', payroll_batch_id: BID, driver_id: DRIVER_ID, employee_name: 'John Driver', net_pay: '3000' }]); // getBatchDetail items
 
     const { createBatch } = require('../services/payrollService');
@@ -38,6 +40,41 @@ describe('createBatch', () => {
     expect(result.period_start).toBe('2025-01-01');
     expect(result.employee_count).toBe(1);
     expect(result.net_payable).toBe('3000');
+  });
+
+  it('uses completed-leg allowances from the company rules (C5)', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce(null) // existing check
+      .mockResolvedValueOnce({ id: BID, tenant_id: TID, period_start: '2025-01-01', period_end: '2025-01-31', total_salaries: '3000', total_allowances: '60', total_deductions: '0', net_payable: '3060', employee_count: 1, status: 'draft', approved_by: null, paid_at: null, created_by: UID, created_at: '2025-01-01', updated_at: '2025-01-01' })
+      .mockResolvedValueOnce({ id: BID, tenant_id: TID, period_start: '2025-01-01', period_end: '2025-01-31', total_salaries: '3000', total_allowances: '60', total_deductions: '0', net_payable: '3060', employee_count: 1, status: 'draft', approved_by: null, paid_at: null, created_by: UID, created_at: '2025-01-01', updated_at: '2025-01-01' });
+
+    const itemInserts: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('FROM drivers d')) {
+        return Promise.resolve([{ id: DRIVER_ID, employee_code: 'D001', employee_name: 'John Driver', base_salary: '3000' }]);
+      }
+      if (String(sql).includes('FROM trips')) {
+        return Promise.resolve([{ driver_id: DRIVER_ID, count: '3' }]);
+      }
+      if (String(sql).includes('FROM driver_allowances')) {
+        // Two completed legs: SAR 40 arrival + SAR 20 intercity.
+        return Promise.resolve([{ driver_id: DRIVER_ID, total: '60', count: '2' }]);
+      }
+      if (String(sql).includes('INSERT INTO payroll_items')) itemInserts.push(params);
+      return Promise.resolve([]);
+    });
+
+    const { createBatch } = require('../services/payrollService');
+    await createBatch(TID, '2025-01-01', '2025-01-31', UID);
+
+    // trip_allowance = configured 60, not 3 trips × SAR 25.
+    expect(itemInserts[0][7]).toBe(60);
+
+    const included = mockQuery.mock.calls.find((c) => String(c[0]).includes("status = 'included'"));
+    expect(included![1][0]).toBe(TID);
+    expect(included![1][2]).toBe('2025-01-01');
+    expect(included![1][3]).toBe('2025-01-31');
+    expect(included![1][4]).toEqual([DRIVER_ID]);
   });
 
   it('throws if batch already exists for period', async () => {

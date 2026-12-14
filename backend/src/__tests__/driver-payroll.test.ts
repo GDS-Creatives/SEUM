@@ -12,6 +12,8 @@ describe('generatePayroll', () => {
   it('generates payroll records', async () => {
     mockQ.mockResolvedValueOnce([{ id: DID, driver_name: 'John', employee_code: 'D001', base_salary: '3000' }]);
     mockQ.mockResolvedValueOnce([{ count: '5' }]);
+    mockQ.mockResolvedValueOnce([]); // pending allowances
+    mockQ.mockResolvedValueOnce([]); // link allowances to payroll
     mockQ1.mockResolvedValueOnce({ id: PID, tenant_id: TID, driver_id: DID, period_start: '2025-01-01', period_end: '2025-01-31', base_salary: '3000', trip_allowance: '125', overtime_hours: '0', overtime_rate: '28.125', overtime_pay: '0', bonuses: '0', deductions: '0', total_payable: '3125', status: 'draft', paid_at: null, payment_reference: null, created_at: '2025-02-01', updated_at: '2025-02-01', deleted_at: null });
     const { generatePayroll } = require('../services/driverPayrollService');
     const p = await generatePayroll(TID, { driverIds: [DID], periodStart: '2025-01-01', periodEnd: '2025-01-31', tripRate: 25 });

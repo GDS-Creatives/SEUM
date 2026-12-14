@@ -17,9 +17,12 @@ interface ApiLocation {
 interface TravelTimeDto {
   id: string;
   minutes: number;
+  vehicleType?: string | null;
   fromLocation: { id: string; code: string | null; name: string; city?: string | null };
   toLocation: { id: string; code: string | null; name: string; city?: string | null };
 }
+
+const VEHICLE_TYPES = ["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"];
 
 function locationLabel(location: ApiLocation | TravelTimeDto["fromLocation"]) {
   const code = location.code ? `[${location.code}] ` : "";
@@ -33,6 +36,7 @@ export default function TravelTimesCard() {
   const [rows, setRows] = useState<TravelTimeDto[]>([]);
   const [fromId, setFromId] = useState("");
   const [toId, setToId] = useState("");
+  const [vehicleType, setVehicleType] = useState("");
   const [minutes, setMinutes] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -91,10 +95,12 @@ export default function TravelTimesCard() {
         fromLocationId: fromId,
         toLocationId: toId,
         minutes: minutesNumber,
+        vehicleType: vehicleType || undefined,
       });
       const travelRows = await api.get<TravelTimeDto[]>("/settings/travel-times?pageSize=200");
       setRows(travelRows);
       setMinutes("");
+      setVehicleType("");
       setNotice(t("settings.trip.travelTimes.added"));
     } catch (err: any) {
       setError(err?.message || t("settings.trip.travelTimes.saveFailed"));
@@ -186,6 +192,24 @@ export default function TravelTimesCard() {
             </div>
 
             <div className={styles.field}>
+              <label className={styles.label} htmlFor="travel-time-vehicle">
+                {t("settings.trip.travelTimes.vehicleType")}
+              </label>
+              <select
+                id="travel-time-vehicle"
+                className={styles.select}
+                value={vehicleType}
+                onChange={(event) => setVehicleType(event.target.value)}
+                disabled={saving}
+              >
+                <option value="">{t("settings.trip.travelTimes.allVehicles")}</option>
+                {VEHICLE_TYPES.map((type) => (
+                  <option key={type} value={type}>{type}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className={styles.field}>
               <label className={styles.label} htmlFor="travel-time-minutes">
                 {t("settings.trip.travelTimes.minutes")}
               </label>
@@ -223,6 +247,7 @@ export default function TravelTimesCard() {
                   <tr>
                     <th>{t("settings.trip.travelTimes.from")}</th>
                     <th>{t("settings.trip.travelTimes.to")}</th>
+                    <th>{t("settings.trip.travelTimes.vehicleType")}</th>
                     <th className={styles.minutesCol}>{t("settings.trip.travelTimes.minutes")}</th>
                     <th className={styles.actionsCol} aria-label={t("common.actions")}></th>
                   </tr>
@@ -232,6 +257,7 @@ export default function TravelTimesCard() {
                     <tr key={row.id}>
                       <td>{locationLabel(row.fromLocation)}</td>
                       <td>{locationLabel(row.toLocation)}</td>
+                      <td>{row.vehicleType || t("settings.trip.travelTimes.vehicleGeneric")}</td>
                       <td className={styles.minutesCol}>{row.minutes}</td>
                       <td className={styles.actionsCol}>
                         <button

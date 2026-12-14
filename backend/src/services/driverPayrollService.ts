@@ -73,13 +73,35 @@ export async function generatePayroll(tenantId: string, input: {
   );
   const tripCountByDriver = new Map(tripCounts.map((r) => [r.driver_id, parseInt(r.count, 10)]));
 
+  // C5: use the company's configured allowances (created when the matching leg
+  // was completed) instead of a flat per-trip amount.
+  const allowanceTotals = await query<{ driver_id: string; total: string; count: string }>(
+    `SELECT da.driver_id, COALESCE(SUM(da.amount), 0)::text AS total, COUNT(*)::text AS count
+       FROM driver_allowances da
+       JOIN trip_legs tl ON tl.id = da.leg_id
+      WHERE da.tenant_id = $1 AND da.deleted_at IS NULL AND da.status = 'pending'
+        AND tl.status = 'completed'
+        AND tl.leg_date >= $2 AND tl.leg_date <= $3
+        AND da.driver_id = ANY($4::uuid[])
+      GROUP BY da.driver_id`,
+    [tenantId, input.periodStart, input.periodEnd, drivers.map((d) => d.id)]
+  );
+  const allowanceByDriver = new Map(allowanceTotals.map((r) => [r.driver_id, {
+    total: parseFloat(r.total),
+    count: parseInt(r.count, 10),
+  }]));
+
   const results: any[] = [];
 
   for (const driver of drivers) {
     const baseSalary = input.baseSalaries?.[driver.id] || parseFloat(driver.base_salary) || 3000;
 
     const tripCount = tripCountByDriver.get(driver.id) ?? 0;
-    const tripAllowance = tripCount * input.tripRate;
+    const configuredAllowance = allowanceByDriver.get(driver.id);
+    // Keep the flat rate as fallback only for companies with no allowance rows.
+    const tripAllowance = configuredAllowance && configuredAllowance.count > 0
+      ? configuredAllowance.total
+      : tripCount * input.tripRate;
 
     const overtimeHours = tripCount > 30 ? (tripCount - 30) * 0.5 : 0;
     const overtimeRate = baseSalary / 160 * 1.5;
@@ -109,6 +131,22 @@ export async function generatePayroll(tenantId: string, input: {
       employeeCode: driver.employee_code,
       tripCount,
     });
+
+    // C5: link the allowance rows paid by this record so they appear in payroll
+    // and are not claimed by a second run.
+    await query(
+      `UPDATE driver_allowances da
+          SET status = 'included', payroll_id = $2, updated_at = NOW()
+         FROM trip_legs tl
+        WHERE da.leg_id = tl.id
+          AND da.tenant_id = $1
+          AND da.status = 'pending'
+          AND da.deleted_at IS NULL
+          AND tl.status = 'completed'
+          AND tl.leg_date >= $3 AND tl.leg_date <= $4
+          AND da.driver_id = $5`,
+      [tenantId, result!.id, input.periodStart, input.periodEnd, driver.id]
+    );
   }
 
   const totals = results.reduce((acc, r) => ({
@@ -194,6 +232,15 @@ export async function payPayroll(tenantId: string, id: string, paymentReference:
     `UPDATE driver_payroll SET status = 'paid', paid_at = NOW(), payment_reference = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
     [paymentReference, id]
   );
+
+  // C5: allowances included in this payroll record are now paid.
+  await query(
+    `UPDATE driver_allowances
+        SET status = 'paid', updated_at = NOW()
+      WHERE tenant_id = $1 AND payroll_id = $2 AND status = 'included'`,
+    [tenantId, id]
+  );
+
   return mapPayroll(result!);
 }
 

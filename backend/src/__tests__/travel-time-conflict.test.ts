@@ -76,6 +76,33 @@ describe('WP 2.1.4 — travel-time-aware conflict detection', () => {
       const m = await getTravelTime(TID, 'loc-unknown', 'loc-unknown');
       expect(m).toBeNull();
     });
+    it('looks up the vehicle-type row first (C3)', async () => {
+      setupStandardMocks();
+      const m = await getTravelTime(TID, 'loc-jeddah', 'loc-makkah', 'Bus');
+      expect(m).toBe(90);
+      const call = mockQ1.mock.calls.find((c) => String(c[0]).includes('location_travel_times'));
+      expect(call![0]).toContain('vehicle_type = $4');
+      expect(call![1]).toEqual([TID, 'loc-jeddah', 'loc-makkah', 'Bus']);
+    });
+
+    it('estimates from city distance when no row is configured (C3)', async () => {
+      jest.resetAllMocks();
+      mockQ1.mockResolvedValue(null); // no configured travel time
+      mockQ.mockImplementation((sql: string) => {
+        if (String(sql).includes('FROM locations')) {
+          return Promise.resolve([
+            { id: 'loc-madinah', city: 'Madinah', lat: null, lng: null },
+            { id: 'loc-jeddah', city: 'Jeddah', lat: null, lng: null },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      const m = await getTravelTime(TID, 'loc-madinah', 'loc-jeddah', 'Bus');
+
+      expect(m).toBeGreaterThanOrEqual(280);
+      expect(m).toBeLessThanOrEqual(360);
+    });
   });
 
   describe('conflictsWithTravel', () => {

@@ -28,7 +28,12 @@ export async function listLocations(req: Request, res: Response, next: NextFunct
 export async function lookup(req: Request, res: Response, next: NextFunction) {
   try {
     const query = lookupTravelTimeQuerySchema.parse(req.query);
-    const result = await travelTimeService.lookupTravelTime(req.user!.tenantId, query.from, query.to);
+    const result = await travelTimeService.lookupTravelTime(
+      req.user!.tenantId,
+      query.from,
+      query.to,
+      query.vehicleType,
+    );
     sendSuccess(res, result, 'Travel time lookup completed');
   } catch (err) { next(err); }
 }

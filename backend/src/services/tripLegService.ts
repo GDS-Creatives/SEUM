@@ -13,6 +13,7 @@ import {
   type StatusLeg,
 } from './tripLegWorkflowService';
 import { getTripSettings, resolveExitBuffer } from './companySettingsService';
+import { estimateTravelMinutes } from './locationTravelTimeService';
 import type {
   BulkLegAssignmentInput,
   BulkTripAssignInput,
@@ -1124,20 +1125,32 @@ export async function getDriverDrivingRestCompliance(
 
 /**
  * Travel time in minutes between two locations for a tenant.
- * Returns null when no travel time is configured.
+ * C3: when a vehicle type is given, a row for that type wins and the generic
+ * row (NULL) is the fallback. Without one only the generic row applies.
+ * When no row exists, fall back to a distance-based estimate.
+ * Returns null when the locations are unknown.
  */
 export async function getTravelTime(
   tenantId: string,
   fromLocationId: string | null,
-  toLocationId: string | null
+  toLocationId: string | null,
+  vehicleType?: string | null,
 ): Promise<number | null> {
   if (!fromLocationId || !toLocationId) return null;
+  const vehicleCondition = vehicleType
+    ? 'AND (vehicle_type = $4 OR vehicle_type IS NULL)'
+    : 'AND vehicle_type IS NULL';
+  const params: any[] = [tenantId, fromLocationId, toLocationId];
+  if (vehicleType) params.push(vehicleType);
   const row = await queryOne<{ minutes: number }>(
     `SELECT minutes FROM location_travel_times
-      WHERE tenant_id = $1 AND from_location_id = $2 AND to_location_id = $3`,
-    [tenantId, fromLocationId, toLocationId]
+      WHERE tenant_id = $1 AND from_location_id = $2 AND to_location_id = $3
+        ${vehicleCondition}
+      ORDER BY (vehicle_type IS NULL) ASC, updated_at DESC
+      LIMIT 1`,
+    params
   );
-  return row?.minutes ?? null;
+  return row?.minutes ?? (await estimateTravelMinutes(tenantId, fromLocationId, toLocationId, vehicleType));
 }
 
 /** Minutes since midnight for an HH:mm[:ss] time, null if missing. */
@@ -1617,7 +1630,7 @@ export async function assignLegSlots(
   if (legWindow) {
     // Get all other legs assigned to any of these buses on the same date.
     const otherLegs = await query<any>(
-      `SELECT a.bus_id, b.plate_number, tl.id AS leg_id, tl.leg_code, tl.leg_date,
+      `SELECT a.bus_id, b.plate_number, b.vehicle_type, tl.id AS leg_id, tl.leg_code, tl.leg_date,
               tl.departure_time, tl.arrival_time,
               tl.origin_location_id, tl.destination_location_id
          FROM trip_leg_assignments a
@@ -1636,7 +1649,8 @@ export async function assignLegSlots(
       const travel = await getTravelTime(
         tenantId,
         other.destination_location_id,
-        leg.origin_location_id
+        leg.origin_location_id,
+        other.vehicle_type,
       );
       const aS = t2m(other.departure_time);
       const aE = t2m(other.arrival_time) ?? (aS ?? 0) + 120;
@@ -1924,6 +1938,7 @@ export async function assignTripLegsBulk(
         tenantId,
         bc.destination_location_id,
         leg.origin_location_id,
+        bus.vehicle_type,
       );
       const aS = t2m(bc.departure_time);
       const aE = t2m(bc.arrival_time) ?? (aS ?? 0) + 120;

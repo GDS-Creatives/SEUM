@@ -98,11 +98,12 @@ router.get('/trips/suggest-vehicles', authenticate, requireRole(...OPS_READ), tr
 router.get('/trips/:id/quotation-pdf', authenticate, requireRole(...OPS_READ), invoiceController.downloadQuotationPdf);
 
 // ─── Seasons ───
+// C2: companies read seasons for rate cards; only the Super Admin writes them.
 router.get('/seasons', authenticate, requireRole(...OPS_READ), seasonController.listSeasons);
-router.post('/seasons', authenticate, requireRole(...OPS_WRITE), seasonController.createSeason);
+router.post('/seasons', authenticate, requireRole(...CAP.platformAdmin), seasonController.createSeason);
 router.get('/seasons/:id', authenticate, requireRole(...OPS_READ), seasonController.getSeason);
-router.patch('/seasons/:id', authenticate, requireRole(...OPS_WRITE), seasonController.updateSeason);
-router.delete('/seasons/:id', authenticate, requireRole(...OPS_WRITE), seasonController.deleteSeason);
+router.patch('/seasons/:id', authenticate, requireRole(...CAP.platformAdmin), seasonController.updateSeason);
+router.delete('/seasons/:id', authenticate, requireRole(...CAP.platformAdmin), seasonController.deleteSeason);
 
 // ─── Rate Cards ───
 router.get('/rate-cards', authenticate, requireRole(...OPS_READ), rateCardController.listRateCards);

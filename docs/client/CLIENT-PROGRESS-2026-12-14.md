@@ -3,24 +3,24 @@
 **Date:** 14 December 2026
 **Prepared for:** SEUM Client Review
 **Source:** *SEUM ERP · Trips & Assignment · technical report · 13 Dec 2026*
-**Scope:** The six defects you asked us to fix first — **B1 and B5**, then **B2, B3, B4 and B6** — with what was wrong, what changed, the automated test evidence, and how to verify each on `test.seumerp.com` after deployment.
+**Scope:** The six defects you asked us to fix first — **B1 and B5**, then **B2, B3, B4 and B6** — plus the five change requests **C1–C5**, with what was wrong, what changed, the automated test evidence, and how to verify each on `test.seumerp.com` after deployment.
 
 ---
 
 ## 1. Headline
 
-All six priority defects from the 13 December report are **fixed at code level** (14 December 2026) and covered by automated regression tests. Full verification gates:
+All six priority defects from the 13 December report — and all five change requests C1–C5 — are **fixed at code level** (14 December 2026) and covered by automated regression tests. Full verification gates:
 
 | Gate | Result |
 |---|---|
 | Backend TypeScript | **PASS** |
 | Web TypeScript | **PASS** |
 | Web production build | **PASS** |
-| Backend full Jest suite | **808/808 passed** (76 suites; baseline 791) |
-| Web full Vitest suite | **226/226 passed** (34 files; baseline 224) |
-| New regression tests | **17 backend + 2 web** across B1–B6 and B9 |
+| Backend full Jest suite | **827/827 passed** (78 suites) |
+| Web full Vitest suite | **230/230 passed** (34 files) |
+| New regression tests | **17 backend + 2 web** across B1–B6 and B9; **20 backend + 4 web** across C1–C5 |
 
-**Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Two one-off data corrections (included in the release) will be run at deployment to bring existing invoices and legs in line.
+**Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Two one-off data corrections and three schema migrations (included in the release) will be run at deployment to bring existing invoices, legs, seasons, travel times and allowances in line.
 
 ---
 
@@ -147,7 +147,7 @@ All six priority defects from the 13 December report are **fixed at code level**
 **Test evidence:** `season.service.test.ts` (2 new cases), `rateCard.service.test.ts` (1 new case for date-resolved season), `trip-pricing.test.ts` (2 new preview cases). Combined **32/32 passed**.
 
 **How to verify on test.seumerp.com:**
-1. Go to **Company Settings → Seasons** and add a Ramadan season, e.g. **15 Feb – 15 Mar 2027**, priority **10**, active.
+1. As **Super Admin**, open **Companies → [your company] → Seasons** and add a Ramadan season, e.g. **15 Feb – 15 Mar 2027**, priority **10**, active. (Seasons are Super Admin-managed from this pass onwards; the company sees them in read-only mode under Company Settings.)
 2. In **Rate Cards**, add a card **Jeddah → Makkah, arrival, Bus, Ramadan season = 1,200 SAR**. Keep the existing non-season card at its base price.
 3. API check: `GET /operations/rate-cards/find?legType=arrival&fromCity=Jeddah&toCity=Makkah&vehicleType=Bus&date=2027-02-20` — with **no `seasonId`** it should return the **1,200** Ramadan card.
 4. In the UI: **Trips → New Trip**, add a leg Jeddah → Makkah on **20 Feb 2027**, vehicle type Bus, 2 vehicles. Click **Suggest from rate cards**.
@@ -156,7 +156,114 @@ All six priority defects from the 13 December report are **fixed at code level**
 
 ---
 
-## 3. Also fixed in this pass
+## 3. Change requests C1–C5 — all fixed
+
+### C1. Seller / ZATCA details are Super Admin only — FIXED
+
+**What you asked:** legal name, VAT number, address, logo and Fatoora settings must move to a Super Admin screen per company; the company admin can view them but not edit them.
+
+**What changed:**
+- **Company Settings** still shows the seller/Fatoora section, but the inputs are disabled for company users with a note that the SEUM Super Admin maintains them.
+- The **Super Admin company create/edit screens** remain the place to change them.
+- The API now also strips these fields from any company-admin save, so the restriction cannot be bypassed with a crafted request.
+- Invoice PDF, QR and XML continue to read the values from the company settings.
+
+**Test evidence:** `company-settings-auth.test.ts` — **5/5 passed**, covering the strip, the Super Admin pass-through, empty patches, the service-write guard and the Super Admin write.
+
+**How to verify on test.seumerp.com:**
+1. Log in as a **Company Admin** → **Company Settings** → seller/ZATCA section: values are visible but greyed out, with the "edited by SEUM Super Admin" note.
+2. Log in as **Super Admin** → **Companies → [company] → Edit**: change the legal name or VAT number and save; the invoice PDF/QR now uses the new value.
+3. As Company Admin, try to save settings via the API with `sellerVatNumber` changed — the response succeeds but the stored value is unchanged.
+
+---
+
+### C2. Season names and dates are managed by the Super Admin — FIXED
+
+**What you asked:** the Super Admin creates and edits seasons; companies only use them in rate cards; remove the sample dates once real ones are entered.
+
+**What changed:**
+- Season **create/edit/delete** is restricted to the **Super Admin** role. Company users keep read-only access, so existing rate cards continue to resolve their season by date.
+- A company's seasons are managed from **Super Admin → Companies → [company] → Seasons**, where the Super Admin can add, rename, re-date or delete rows for that company.
+- **Company Settings → Seasons** is now view-only for company users, with an EN/AR note explaining who manages it.
+- The four sample 2027 rows can be deleted on the company screen and replaced with the real seasons. A rate card whose season is deleted falls back to its base price.
+
+**Test evidence:** `season-tenant-admin.test.ts` — **4/4 passed** (list/create/update/delete target the company in the URL); web `SeasonsCard.test.tsx` covers the view-only company view and the Super Admin manage flow.
+
+**How to verify on test.seumerp.com:**
+1. As **Company Admin** → **Company Settings → Seasons**: rows are visible but there is no add/edit/delete control; the note says the Super Admin manages them.
+2. As **Super Admin** → **Companies → [company] → Seasons**: add **Ramadan 2027 (15 Feb – 15 Mar 2027)** and delete the four sample 2027 rows.
+3. Confirm **Rate Cards** can still select the new season and a Ramadan-dated rate lookup returns the Ramadan price (see B6 step 3).
+4. As Company Admin, call `POST /operations/seasons` directly: it returns **403**.
+
+---
+
+### C3. Drive times by vehicle type, with estimated defaults — FIXED
+
+**What you asked:** drive times per vehicle type (bus slower than GMC/sedan), entered by the company admin; when no entry exists, use an estimated default from the city distance so pickup still includes drive time.
+
+**What changed:**
+- The travel-time table now stores a **vehicle type**. A generic row applies to all vehicles; an exact type row wins. Bus conflict checks use the bus's own type.
+- **Company Settings → Travel Times** has a vehicle-type selector and a Vehicle column (EN/AR).
+- When no row exists, the server estimates the drive from the location coordinates (airports carry coordinates; city fallback and a built-in city table cover hotels), using a 1.25 road factor and per-type speeds: bus ~80 km/h, GMC/SUV ~95, sedan ~100. The estimate is rounded to 5 minutes.
+- The **New/Edit Trip** form shows **Hotel → airport drive time** under the departure flight, and labels it *estimated from distance (no saved route yet)* when the default is used. Pickup is calculated as **take-off − check-in buffer − drive time**, so the estimate immediately affects the generated leg.
+- Conflict checks use the same estimate.
+
+**Test evidence:** `travel-times.test.ts` (vehicle-specific CRUD, precedence, estimate flag, bus slower than sedan), `travel-time-conflict.test.ts` (estimate used when no row), `TravelTimesCard.test.tsx`. Combined C3 suites **98/98 backend**, **15/15 web**.
+
+**How to verify on test.seumerp.com:**
+1. **Company Settings → Travel Times**: add **Madinah (hotel) → JED** with **GMC = 300 min** and **Bus = 360 min**. Confirm both rows appear with their vehicle type.
+2. Set the departure check-in buffer to **4 h** (international) if not already.
+3. **Trips → New Trip**: Madinah hotel, departure flight from **JED at 18:00** (international). The form shows the drive time; with no saved Madinah → JED row, it shows the estimate (~4.5 h for GMC) marked *estimated*.
+4. Confirm the generated departure leg pickup is about **09:30** (18:00 − 4 h − ~4.5 h).
+5. Add the saved **GMC = 300 min** row and regenerate: the pickup moves to **10:00** and the *estimated* label disappears.
+6. Assign a bus to a leg that ends close to another leg's pickup: the conflict message uses the bus row (360 min), not the GMC row.
+
+---
+
+### C4. VAT inclusive or exclusive on each invoice — FIXED
+
+**What you asked:** on New Invoice (and the trip's invoice), choose "price includes VAT" or "VAT added", defaulting to the company setting.
+
+**What changed:**
+- Each invoice now has its own VAT basis: **follow company setting** (default), **includes VAT**, or **VAT added**.
+- **New Invoice** has a "Prices include VAT" checkbox initialised from the company setting. The trip's auto-created draft follows the same rules.
+- Changing the choice on a **draft** invoice reinterprets the stored line amounts and recomputes net, VAT and total. **Issued invoices stay locked**, so posted history cannot change.
+- The invoice screen, trip finance panel and PDF all show which basis was used.
+
+**Test evidence:** `invoices.test.ts` — **27/27 passed**, including inclusive 4,600 → net 4,000 + VAT 600 and exclusive 4,600 + 690 = 5,290; combined invoice/trip-pricing/trips suites **74/74**.
+
+**How to verify on test.seumerp.com:**
+1. **Accounting → Invoices → New Invoice**: the checkbox starts from the company setting. Enter a line of **4,600** with **Prices include VAT ON**: net **4,000**, VAT **600**, total **4,600**.
+2. Turn the checkbox **OFF** on the same draft and confirm the line is reinterpreted: net **4,600**, VAT **690**, total **5,290**.
+3. Save the draft, reopen it, and confirm the chosen basis and totals persist.
+4. Issue the invoice, then try to switch the basis: it is disabled/locked.
+5. Open a trip's auto-created draft invoice and confirm it uses the company default unless it was explicitly set.
+
+---
+
+### C5. Driver allowances stay at company-admin level and reach payroll — FIXED
+
+**What you asked:** keep allowance rules under the company admin; create allowances when a matching leg is completed; show them on the trip and in driver payroll.
+
+**What changed:**
+- **Company Settings → Allowance Rules** remains company-admin level (company admin or Super Admin can edit; operations can read).
+- Completing a leg creates one **pending** allowance per assigned driver from the best matching rule (city pair, overnight, leg type), with duplicate protection.
+- Both payroll screens now pay the **configured** allowance for completed legs in the period instead of a flat **SAR 25 per trip**. The flat rate remains only as a fallback if the company has no allowance rows.
+- Allowance status follows payroll: **pending → included** when a batch includes it → **paid** when the batch is paid. Deleting a draft batch returns included allowances to **pending**, so they are never paid twice.
+- The trip Finance panel lists allowances and totals; the profitability list counts pending, included and paid allowances on the same basis.
+
+**Test evidence:** `trip-leg-workflow.test.ts` (creation, rule matching, duplicates), `payroll.test.ts` (configured SAR 60 over 3 trips rather than 3 × SAR 25, and included marking), `driver-payroll.test.ts`. Combined **89/89 passed**.
+
+**How to verify on test.seumerp.com:**
+1. **Company Settings → Allowance Rules**: add **arrival, Madinah → Jeddah, 40 SAR** and **intercity, 20 SAR**.
+2. Assign a driver to a matching arrival leg and mark the leg **Completed**. Open the trip → **Finance**: the allowance appears, total **40**.
+3. **Accounting → Payroll → New batch** for that month: the driver's **Trip allowance** is **40**, not SAR 25 × trips. Create the batch and confirm the allowance row moves to **included** on the trip.
+4. Approve and pay the batch: the allowance shows **paid**.
+5. Create a draft batch, delete it, and confirm the allowance returns to **pending** and can be included again.
+
+---
+
+## 4. Also fixed in this pass
 
 ### B9. Settings: duplicate buffer sections; Arabic-Indic digits — FIXED
 
@@ -175,25 +282,28 @@ All six priority defects from the 13 December report are **fixed at code level**
 
 ---
 
-## 4. What is NOT included in this pass
+## 5. What is NOT included in this pass
 
 | Item | Status |
 |---|---|
 | **B7** Trips page lists legs, not trips | Verify on the deployed build; the 12 Dec build already renders one row per trip — the 13 Dec report may predate that deploy. |
 | **B8** Breakdown form UUID / affected legs | Verify on the deployed build; the 12 Dec build has the trip dropdown and affected-legs workflow. |
-| **C1–C5** Change requests (seller/ZATCA screen, seasons by Super Admin, drive times by vehicle type, per-invoice VAT toggle, allowances by company admin) | Scheduled after the B items. |
 | **D1–D10** New features | To be scoped and estimated separately. |
 | **Live Fatoora clearance** | Requires client OTP / Fatoora credentials. |
 
 ---
 
-## 5. Deployment checklist (for our team)
+## 6. Deployment checklist (for our team)
 
 1. Deploy the `main` branch build to `test.seumerp.com`.
 2. Run the two idempotent data corrections in `backend/`:
    - `npx tsx src/migrate-fix-draft-invoices.ts` — re-sync existing draft invoices to their trip price (B2).
    - `npx tsx src/migrate-fix-leg-vehicles.ts` — propagate required vehicles and pax to all open legs (B4).
-3. Confirm the deployment date with the client and update this report's "Deployment status" line.
+3. Run the three schema migrations:
+   - `npx tsx src/migrate-phase14.ts` — per-invoice VAT basis (C4).
+   - `npx tsx src/migrate-phase15.ts` — travel-time vehicle type + unique index (C3).
+   - `npx tsx src/migrate-phase17.ts` — allowance ↔ payroll batch link (C5).
+4. Confirm the deployment date with the client and update this report's "Deployment status" line.
 
 ---
 

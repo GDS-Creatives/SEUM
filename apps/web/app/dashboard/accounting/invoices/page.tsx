@@ -76,6 +76,7 @@ function InvoicesPageContent() {
     invoice_date: new Date().toISOString().split("T")[0],
     due_date: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
     notes: "",
+    prices_include_vat: false,
     line_items: [emptyLine()],
   });
 
@@ -139,6 +140,7 @@ function InvoicesPageContent() {
       invoice_date: new Date().toISOString().split("T")[0],
       due_date: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
       notes: "",
+      prices_include_vat: companyVat.includesVat,
       line_items: [emptyLine(companyVat.rate)],
     });
     setCreateOpen(true);
@@ -161,19 +163,19 @@ function InvoicesPageContent() {
 
   function addLine() { setForm({ ...form, line_items: [...form.line_items, emptyLine(companyVat.rate)] }); }
 
-  // Per-line VAT preview. Unit prices are gross when the company prices
-  // include VAT, otherwise net; the server uses the same rule.
+  // Per-line VAT preview. Unit prices are gross when this invoice is set to
+  // VAT-inclusive (default: the company setting); the server uses the same rule.
   const netOf = (line: LineItem) => {
     const entered = line.quantity * line.unit_price;
     const vatRate = Number(line.vat_rate) || 0;
-    return companyVat.includesVat ? entered / (1 + vatRate / 100) : entered;
+    return form.prices_include_vat ? entered / (1 + vatRate / 100) : entered;
   };
   let subtotal = 0;
   let taxTotal = 0;
   for (const line of form.line_items) {
     const net = netOf(line);
     subtotal += net;
-    taxTotal += companyVat.includesVat ? line.quantity * line.unit_price - net : net * (Number(line.vat_rate) || 0) / 100;
+    taxTotal += form.prices_include_vat ? line.quantity * line.unit_price - net : net * (Number(line.vat_rate) || 0) / 100;
   }
   subtotal = Math.round(subtotal * 100) / 100;
   taxTotal = Math.round(taxTotal * 100) / 100;
@@ -194,6 +196,7 @@ function InvoicesPageContent() {
           invoice_date: form.invoice_date,
           due_date: form.due_date,
           notes: form.notes || undefined,
+          price_includes_vat: form.prices_include_vat,
           line_items: form.line_items.map(l => ({
             description: l.description, quantity: l.quantity, unit_price: l.unit_price,
             account_id: l.account_id || undefined,
@@ -254,6 +257,25 @@ function InvoicesPageContent() {
       const d = await res.json();
       if (d.success) {
         setPayModal(null);
+        setDetailTarget(d.data);
+        fetchInvoices();
+      }
+    } catch {}
+    setActionLoading(false);
+  }
+
+  async function toggleVatBasis(invoice: any) {
+    const next = !(invoice.priceIncludesVat ?? companyVat.includesVat);
+    setActionLoading(true);
+    const token = getToken();
+    try {
+      const res = await fetch(`${API}/accounting/invoices/${invoice.id}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ price_includes_vat: next }),
+      });
+      const d = await res.json();
+      if (d.success) {
         setDetailTarget(d.data);
         fetchInvoices();
       }
@@ -380,6 +402,14 @@ function InvoicesPageContent() {
 
               <div className={styles.lineItemsSection}>
                 <h3>{t("finance.invoices.lineItems")}</h3>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: "0.8125rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={form.prices_include_vat}
+                    onChange={e => setForm({ ...form, prices_include_vat: e.target.checked })}
+                  />
+                  <span>{form.prices_include_vat ? t("finance.invoices.vatInclusiveLabel") : t("finance.invoices.vatExclusiveLabel")}</span>
+                </label>
                 <table className={styles.lineTable}>
                   <thead>
                     <tr>
@@ -485,6 +515,24 @@ function InvoicesPageContent() {
             <div className={styles.infoRow}>
               <span className={styles.infoLabel}>{t("finance.invoices.infoDueDate")}</span>
               <span className={styles.infoValue}>{formatDate(detailTarget.dueDate, lang)}</span>
+            </div>
+            <div className={styles.infoRow}>
+              <span className={styles.infoLabel}>{t("finance.invoices.vatBasis")}</span>
+              <span className={styles.infoValue}>
+                {(detailTarget.priceIncludesVat ?? companyVat.includesVat)
+                  ? t("finance.invoices.vatIncluded")
+                  : t("finance.invoices.vatAdded")}
+                {detailTarget.status === "draft" && (
+                  <button
+                    type="button"
+                    onClick={() => toggleVatBasis(detailTarget)}
+                    disabled={actionLoading}
+                    style={{ marginLeft: 10, fontSize: "0.75rem", textDecoration: "underline", background: "none", border: "none", color: "#2563eb", cursor: "pointer" }}
+                  >
+                    {t("finance.invoices.switchVatBasis")}
+                  </button>
+                )}
+              </span>
             </div>
             <div className={styles.infoRow}>
               <span className={styles.infoLabel}>{t("finance.invoices.infoSubtotal")}</span>

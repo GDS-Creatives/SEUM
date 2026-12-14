@@ -76,6 +76,45 @@ describe('createTravelTime', () => {
     );
   });
 
+  it('creates a vehicle-specific travel time (C3)', async () => {
+    const busRow = { ...travelRow, vehicle_type: 'Bus', minutes: 110 };
+    mockQ1
+      .mockResolvedValueOnce({ id: FROM })
+      .mockResolvedValueOnce({ id: TO })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(busRow);
+
+    const result = await createTravelTime(TID, {
+      fromLocationId: FROM,
+      toLocationId: TO,
+      minutes: 110,
+      vehicleType: 'Bus',
+    });
+
+    expect(result.vehicleType).toBe('Bus');
+    expect(result.minutes).toBe(110);
+    expect(mockQ).toHaveBeenCalledWith(
+      expect.stringContaining('vehicle_type'),
+      [expect.any(String), TID, FROM, TO, 110, 'Bus']
+    );
+  });
+
+  it('rejects duplicate location pairs for the same vehicle type only', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ id: FROM })
+      .mockResolvedValueOnce({ id: TO })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...travelRow, vehicle_type: 'Bus' });
+
+    await createTravelTime(TID, {
+      fromLocationId: FROM, toLocationId: TO, minutes: 90, vehicleType: 'Bus',
+    });
+
+    const duplicateCall = mockQ1.mock.calls.find((c) => String(c[0]).includes('COALESCE(vehicle_type'));
+    expect(duplicateCall![0]).toContain('COALESCE(vehicle_type');
+    expect(duplicateCall![1]).toEqual([TID, FROM, TO, 'Bus', null]);
+  });
+
   it('rejects duplicate location pairs', async () => {
     mockQ1
       .mockResolvedValueOnce({ id: FROM })
@@ -135,10 +174,52 @@ describe('lookupTravelTime', () => {
     expect(sql).not.toContain('distance_km');
   });
 
+  it('prefers a vehicle-specific row and keeps the generic row as fallback (C3)', async () => {
+    mockQ1.mockResolvedValueOnce({ minutes: 110 });
+    const result = await lookupTravelTime(TID, 'Jeddah', 'JED', 'Bus');
+    expect(result.minutes).toBe(110);
+    expect(result.vehicleType).toBe('Bus');
+    expect(mockQ1).toHaveBeenCalledWith(
+      expect.stringContaining('tt.vehicle_type = $4 OR tt.vehicle_type IS NULL'),
+      [TID, 'Jeddah', 'JED', 'Bus']
+    );
+  });
+
   it('returns null when no travel time is configured', async () => {
     mockQ1.mockResolvedValueOnce(null);
     const result = await lookupTravelTime(TID, 'JED', 'Unknown');
     expect(result.minutes).toBeNull();
+    expect(result.estimated).toBe(false);
+  });
+
+  it('falls back to a distance-based estimate and flags it (C3)', async () => {
+    mockQ1
+      .mockResolvedValueOnce(null) // no configured row
+      .mockResolvedValueOnce({ id: FROM, city: 'Madinah', lat: null, lng: null }) // from location by text
+      .mockResolvedValueOnce({ id: TO, city: 'Jeddah', lat: null, lng: null }); // to location by text
+
+    const result = await lookupTravelTime(TID, 'Madinah', 'Jeddah');
+
+    // ~340 km straight-line × road factor 1.25 at 90 km/h ≈ 285 min.
+    expect(result.minutes).toBeGreaterThanOrEqual(260);
+    expect(result.minutes).toBeLessThanOrEqual(300);
+    expect(result.estimated).toBe(true);
+  });
+
+  it('estimates a slower drive for a bus than for a sedan (C3)', async () => {
+    mockQ1
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: FROM, city: 'Madinah', lat: null, lng: null })
+      .mockResolvedValueOnce({ id: TO, city: 'Jeddah', lat: null, lng: null });
+    const bus = await lookupTravelTime(TID, 'Madinah', 'Jeddah', 'Bus');
+
+    mockQ1
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: FROM, city: 'Madinah', lat: null, lng: null })
+      .mockResolvedValueOnce({ id: TO, city: 'Jeddah', lat: null, lng: null });
+    const sedan = await lookupTravelTime(TID, 'Madinah', 'Jeddah', 'Sedan');
+
+    expect(bus.minutes!).toBeGreaterThan(sedan.minutes!);
   });
 });
 

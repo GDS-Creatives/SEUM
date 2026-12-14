@@ -13,6 +13,8 @@ interface InvoiceRow {
   status: string; reference_trip_ids: string[] | null; notes: string | null;
   paid_amount: string; paid_at: string | null;
   payment_method: string | null; payment_reference: string | null;
+  /** C4: null = follow the company setting, true/false = explicit per invoice. */
+  price_includes_vat?: boolean | null;
   created_by: string | null;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
@@ -34,6 +36,8 @@ function mapInvoice(r: InvoiceRow) {
     status: r.status,
     referenceTripIds: r.reference_trip_ids || [],
     notes: r.notes,
+    /** C4: null means "follow the company setting". */
+    priceIncludesVat: r.price_includes_vat ?? null,
     paidAmount: parseFloat(r.paid_amount || '0'),
     paidAt: r.paid_at, paymentMethod: r.payment_method,
     paymentReference: r.payment_reference,
@@ -117,6 +121,21 @@ function computeInvoiceAmounts(
   return { lines: computed, subtotal, taxAmount, total: round2(subtotal + taxAmount) };
 }
 
+type ComputedInvoiceLine = ReturnType<typeof computeInvoiceAmounts>['lines'][number];
+
+async function replaceInvoiceLines(invoiceId: string, lines: ComputedInvoiceLine[]): Promise<void> {
+  await query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [invoiceId]);
+  for (const line of lines) {
+    await query(
+      `INSERT INTO invoice_line_items
+         (invoice_id, description, quantity, unit_price, total, account_id, trip_id, vat_rate, vat_amount, vat_reason)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [invoiceId, line.description, line.quantity, line.unit_price, line.net,
+       line.account_id || null, line.trip_id || null, line.vatRate, line.vat, line.vat_reason || null],
+    );
+  }
+}
+
 const VALID_TRANSITIONS: Record<string, string[]> = {
   draft: ['issued', 'cancelled'],
   issued: ['paid', 'overdue', 'cancelled'],
@@ -139,6 +158,8 @@ export async function createInvoice(
     customer_name: string; customer_contact?: string;
     invoice_date: string; due_date: string;
     tax_amount?: number; reference_trip_ids?: string[]; notes?: string;
+    /** C4: per-invoice VAT basis; omitted → company setting. */
+    price_includes_vat?: boolean;
     line_items: InvoiceLineInput[];
   },
   createdBy?: string,
@@ -146,18 +167,18 @@ export async function createInvoice(
   const invoiceNumber = await nextInvoiceNumber(tenantId);
   const settings = await getTripSettings(tenantId);
   const vatRate = settings.vatRate ?? 15;
-  const priceIncludesVat = settings.priceIncludesVat ?? false;
+  const priceIncludesVat = input.price_includes_vat ?? settings.priceIncludesVat ?? false;
 
   // VAT is derived per line; the legacy invoice-level tax_amount is ignored.
   const amounts = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
 
   const invoice = await queryOne<InvoiceRow>(
-    `INSERT INTO invoices (tenant_id, invoice_number, customer_name, customer_contact, invoice_date, due_date, subtotal, tax_amount, total, reference_trip_ids, notes, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    `INSERT INTO invoices (tenant_id, invoice_number, customer_name, customer_contact, invoice_date, due_date, subtotal, tax_amount, total, reference_trip_ids, notes, created_by, price_includes_vat)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
     [tenantId, invoiceNumber, input.customer_name, input.customer_contact || null,
      input.invoice_date, input.due_date, amounts.subtotal, amounts.taxAmount, amounts.total,
      input.reference_trip_ids ? `{${input.reference_trip_ids.join(',')}}` : null,
-     input.notes || null, createdBy || null],
+     input.notes || null, createdBy || null, priceIncludesVat],
   );
 
   for (const line of amounts.lines) {
@@ -246,10 +267,12 @@ export async function updateInvoice(tenantId: string, id: string, input: {
   customer_name?: string; customer_contact?: string;
   invoice_date?: string; due_date?: string;
   tax_amount?: number; reference_trip_ids?: string[]; notes?: string;
+  /** C4: toggle the VAT basis on this draft; omitted → keep the stored value. */
+  price_includes_vat?: boolean;
   line_items?: InvoiceLineInput[];
 }) {
   const existing = await queryOne<InvoiceRow>(
-    'SELECT id, status FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    'SELECT id, status, price_includes_vat FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [id, tenantId],
   );
   if (!existing) throw new NotFoundError('Invoice not found');
@@ -270,26 +293,54 @@ export async function updateInvoice(tenantId: string, id: string, input: {
     idx++;
   }
 
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  // Explicit per-invoice choice → stored choice → company default.
+  const priceIncludesVat = input.price_includes_vat
+    ?? existing.price_includes_vat
+    ?? settings.priceIncludesVat
+    ?? false;
+
+  if (input.price_includes_vat !== undefined) {
+    fields.push(`price_includes_vat = $${idx}`);
+    values.push(input.price_includes_vat);
+    idx++;
+  }
+
+  let lineTotals: ReturnType<typeof computeInvoiceAmounts> | null = null;
+
   if (input.line_items) {
-    const settings = await getTripSettings(tenantId);
-    const vatRate = settings.vatRate ?? 15;
-    const priceIncludesVat = settings.priceIncludesVat ?? false;
-    const amounts = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
-
-    await query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [id]);
-    for (const line of amounts.lines) {
-      await query(
-        `INSERT INTO invoice_line_items
-           (invoice_id, description, quantity, unit_price, total, account_id, trip_id, vat_rate, vat_amount, vat_reason)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-        [id, line.description, line.quantity, line.unit_price, line.net,
-         line.account_id || null, line.trip_id || null, line.vatRate, line.vat, line.vat_reason || null],
-      );
+    lineTotals = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
+    await replaceInvoiceLines(id, lineTotals.lines);
+  } else if (
+    input.price_includes_vat !== undefined
+    && existing.price_includes_vat !== input.price_includes_vat
+  ) {
+    // Toggling the basis reinterprets the prices already entered on the draft,
+    // so the net/VAT split is recalculated from the stored unit prices.
+    const rows = await query<any>(
+      'SELECT * FROM invoice_line_items WHERE invoice_id = $1 ORDER BY created_at',
+      [id],
+    );
+    if (rows.length > 0) {
+      const asInput: InvoiceLineInput[] = rows.map((row) => ({
+        description: row.description,
+        quantity: Number(row.quantity),
+        unit_price: Number(row.unit_price),
+        account_id: row.account_id || undefined,
+        trip_id: row.trip_id || undefined,
+        vat_rate: row.vat_rate != null ? Number(row.vat_rate) : undefined,
+        vat_reason: row.vat_reason || undefined,
+      }));
+      lineTotals = computeInvoiceAmounts(asInput, vatRate, priceIncludesVat);
+      await replaceInvoiceLines(id, lineTotals.lines);
     }
+  }
 
-    fields.push(`subtotal = $${idx}`); values.push(amounts.subtotal); idx++;
-    fields.push(`tax_amount = $${idx}`); values.push(amounts.taxAmount); idx++;
-    fields.push(`total = $${idx}`); values.push(amounts.total); idx++;
+  if (lineTotals) {
+    fields.push(`subtotal = $${idx}`); values.push(lineTotals.subtotal); idx++;
+    fields.push(`tax_amount = $${idx}`); values.push(lineTotals.taxAmount); idx++;
+    fields.push(`total = $${idx}`); values.push(lineTotals.total); idx++;
   }
 
   if (fields.length > 0) {
@@ -464,6 +515,8 @@ export async function generateInvoicePdf(tenantId: string, id: string, companyNa
       doc.text(`Date: ${invoice.invoiceDate}`, { align: 'right' });
       doc.text(`Due Date: ${invoice.dueDate}`, { align: 'right' });
       doc.text(`Status: ${invoice.status.toUpperCase()}`, { align: 'right' });
+      const pdfIncludesVat = invoice.priceIncludesVat ?? settings.priceIncludesVat ?? false;
+      doc.text(`VAT: ${pdfIncludesVat ? 'included in prices' : 'added on top'}`, { align: 'right' });
       topY += 50;
 
       doc.fillColor('#000').fontSize(10).font('Helvetica-Bold');

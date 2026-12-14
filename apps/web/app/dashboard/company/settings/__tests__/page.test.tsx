@@ -58,4 +58,15 @@ describe("CompanySettingsPage — B9 no duplicate buffer sections", () => {
     expect(document.querySelector("#departure-international")).not.toBeNull();
     expect(document.querySelector("#departure-domestic")).not.toBeNull();
   });
+
+  it("shows seller and Fatoora details read-only (C1)", async () => {
+    render(<CompanySettingsPage />);
+
+    expect(await screen.findByLabelText("Legal name")).toBeDisabled();
+    expect(screen.getByLabelText("VAT registration number")).toBeDisabled();
+    expect(screen.getByLabelText("Address")).toBeDisabled();
+    expect(screen.getByLabelText("Client ID")).toBeDisabled();
+    expect(screen.getByLabelText("Environment")).toBeDisabled();
+    expect(screen.getAllByText(/edited by SEUM Super Admin/).length).toBeGreaterThanOrEqual(2);
+  });
 });

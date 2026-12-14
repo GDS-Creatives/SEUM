@@ -75,4 +75,30 @@ describe("SeasonsCard", () => {
     await waitFor(() => expect(mocks.delete).toHaveBeenCalledWith("/operations/seasons/s-1"));
     await waitFor(() => expect(screen.queryByRole("cell", { name: "Normal" })).not.toBeInTheDocument());
   });
+
+  it("is view-only in Company Settings (C2)", async () => {
+    render(<SeasonsCard readOnly />);
+    expect(await screen.findByRole("cell", { name: "Normal" })).toBeInTheDocument();
+    expect(screen.getByText(/managed by the SEUM Super Admin/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add season" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit Normal" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete Normal" })).not.toBeInTheDocument();
+  });
+
+  it("manages a company's seasons from the Super Admin company screen (C2)", async () => {
+    render(<SeasonsCard tenantId="company-42" />);
+    await screen.findByRole("cell", { name: "Normal" });
+
+    expect(mocks.get).toHaveBeenCalledWith("/tenants/company-42/seasons?pageSize=100");
+
+    fireEvent.change(screen.getByLabelText("Name (English)"), { target: { value: "Ramadan" } });
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2027-02-10" } });
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2027-03-12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add season" }));
+
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(
+      "/tenants/company-42/seasons",
+      expect.objectContaining({ nameEn: "Ramadan", startDate: "2027-02-10", endDate: "2027-03-12" }),
+    ));
+  });
 });

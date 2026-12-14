@@ -12,6 +12,7 @@ export async function create(req: Request, res: Response, next: NextFunction) {
       invoice_date: input.invoice_date, due_date: input.due_date,
       tax_amount: input.tax_amount, reference_trip_ids: input.reference_trip_ids,
       notes: input.notes, line_items: input.line_items,
+      price_includes_vat: input.price_includes_vat,
     }, req.user!.id);
     sendSuccess(res, result, 'Invoice created', undefined, 201);
   } catch (err) { next(err); }

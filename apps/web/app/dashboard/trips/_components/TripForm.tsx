@@ -120,6 +120,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [arrivalBuffers, setArrivalBuffers] = useState<Record<string, number> | undefined>(undefined);
   const [departureBuffers, setDepartureBuffers] = useState<{ international?: number; domestic?: number } | undefined>(undefined);
   const [departureTravelMin, setDepartureTravelMin] = useState<number | undefined>(undefined);
+  const [departureTravelEstimated, setDepartureTravelEstimated] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [priceSuggestion, setPriceSuggestion] = useState<
@@ -351,20 +352,25 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     const lastHotel = (form.hotels || []).filter((hotel: any) => hotel.city || hotel.hotel).slice(-1)[0];
     if (!departure?.from || !lastHotel?.city) {
       setDepartureTravelMin(undefined);
+      setDepartureTravelEstimated(false);
       return;
     }
 
     let cancelled = false;
     const params = new URLSearchParams({ from: lastHotel.city, to: departure.from });
     api
-      .get<{ from: string; to: string; minutes: number | null }>(`/settings/travel-times/lookup?${params}`)
+      .get<{ from: string; to: string; minutes: number | null; estimated?: boolean }>(`/settings/travel-times/lookup?${params}`)
       .then((result) => {
         if (!cancelled) {
           setDepartureTravelMin(result.minutes != null ? Number(result.minutes) : undefined);
+          setDepartureTravelEstimated(!!result.estimated);
         }
       })
       .catch(() => {
-        if (!cancelled) setDepartureTravelMin(undefined);
+        if (!cancelled) {
+          setDepartureTravelMin(undefined);
+          setDepartureTravelEstimated(false);
+        }
       });
 
     return () => { cancelled = true; };
@@ -793,6 +799,12 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
               {fl.flightType && (
                 <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
                   {fl.flightType === "arrival" ? t("trips.new.arrivalHint") : t("trips.new.departureHint")}
+                </div>
+              )}
+              {fl.flightType === "departure" && departureTravelMin != null && (
+                <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
+                  {t("trips.new.driveTime")}: {departureTravelMin} {t("trips.reports.min")}
+                  {departureTravelEstimated ? ` — ${t("trips.new.driveTimeEstimated")}` : ""}
                 </div>
               )}
               <button type="button" className={styles.removeBtn} onClick={() => setForm((f: any) => ({ ...f, flights: f.flights.filter((_: any, i: number) => i !== idx) }))}>

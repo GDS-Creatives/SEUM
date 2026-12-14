@@ -427,19 +427,20 @@ export default function CompanySettingsPage() {
           <section className={styles.card}>
             <h2 className={styles.cardTitle}>{t("settings.trip.seller.title")}</h2>
             <p className={styles.cardHint}>{t("settings.trip.seller.hint")}</p>
+            <p className={styles.cardHint}>{t("settings.trip.seller.adminOnly")}</p>
             <div className={styles.grid}>
               <TextField
                 id="seller-legal-name"
                 label={t("settings.trip.seller.legalName")}
                 value={form.sellerLegalName}
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ sellerLegalName: value })}
               />
               <TextField
                 id="seller-vat-number"
                 label={t("settings.trip.seller.vatNumber")}
                 value={form.sellerVatNumber}
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ sellerVatNumber: value })}
               />
               <TextField
@@ -447,7 +448,7 @@ export default function CompanySettingsPage() {
                 label={t("settings.trip.seller.logoUrl")}
                 value={form.sellerLogoUrl}
                 type="url"
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ sellerLogoUrl: value })}
               />
               <div className={styles.fieldWide}>
@@ -459,7 +460,7 @@ export default function CompanySettingsPage() {
                   className={styles.input}
                   rows={2}
                   value={form.sellerAddress ?? ""}
-                  disabled={saving}
+                  disabled
                   onChange={(e) => update({ sellerAddress: e.target.value })}
                 />
               </div>
@@ -469,20 +470,21 @@ export default function CompanySettingsPage() {
           <section className={styles.card}>
             <h2 className={styles.cardTitle}>{t("settings.trip.fatoora.title")}</h2>
             <p className={styles.cardHint}>{t("settings.trip.fatoora.hint")}</p>
+            <p className={styles.cardHint}>{t("settings.trip.fatoora.adminOnly")}</p>
             <div className={styles.grid}>
               <TextField
                 id="fatoora-api-url"
                 label={t("settings.trip.fatoora.apiUrl")}
                 value={form.fatooraApiUrl}
                 type="url"
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ fatooraApiUrl: value })}
               />
               <TextField
                 id="fatoora-client-id"
                 label={t("settings.trip.fatoora.clientId")}
                 value={form.fatooraClientId}
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ fatooraClientId: value })}
               />
               <TextField
@@ -490,7 +492,7 @@ export default function CompanySettingsPage() {
                 label={t("settings.trip.fatoora.clientSecret")}
                 value={form.fatooraClientSecret}
                 type="password"
-                disabled={saving}
+                disabled
                 onChange={(value) => update({ fatooraClientSecret: value })}
               />
               <div className={styles.field}>
@@ -501,7 +503,7 @@ export default function CompanySettingsPage() {
                   id="fatoora-environment"
                   className={styles.input}
                   value={form.fatooraEnvironment}
-                  disabled={saving}
+                  disabled
                   onChange={(e) =>
                     update({ fatooraEnvironment: e.target.value as "sandbox" | "production" })
                   }
@@ -513,7 +515,7 @@ export default function CompanySettingsPage() {
             </div>
           </section>
 
-          <SeasonsCard />
+          <SeasonsCard readOnly />
           <RateCardsCard />
           <AllowanceRulesCard />
           <TravelTimesCard />

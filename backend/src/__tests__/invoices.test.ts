@@ -140,6 +140,35 @@ describe('createInvoice', () => {
     expect(result.total).toBe(4600);
   });
 
+  it('uses a per-invoice VAT basis over the company setting (C4)', async () => {
+    // Company default is exclusive, but this invoice is entered gross.
+    mockQueryOne
+      .mockResolvedValueOnce(null) // invoice number
+      .mockResolvedValueOnce(makeInvoiceRow({
+        subtotal: '1000.00', tax_amount: '150.00', total: '1150.00', price_includes_vat: true,
+      }));
+    const inserted: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('INSERT INTO invoice_line_items')) inserted.push(params);
+      return Promise.resolve([]);
+    });
+    mockQueryOne.mockResolvedValueOnce(makeInvoiceRow({
+      subtotal: '1000.00', tax_amount: '150.00', total: '1150.00', price_includes_vat: true,
+    }));
+
+    const result = await createInvoice(TID, {
+      customer_name: 'Acme', invoice_date: '2026-07-01', due_date: '2026-07-15',
+      price_includes_vat: true,
+      line_items: [{ description: 'Transport', quantity: 1, unit_price: 1150 }],
+    }, 'user-1');
+
+    expect(inserted[0][4]).toBe(1000); // net line total
+    expect(inserted[0][8]).toBe(150); // VAT backed out
+    const invoiceInsert = mockQueryOne.mock.calls.find((c) => String(c[0]).includes('INSERT INTO invoices'));
+    expect(invoiceInsert![1][12]).toBe(true); // stored per-invoice basis
+    expect(result.priceIncludesVat).toBe(true);
+  });
+
   it('increments invoice number when previous exists', async () => {
     mockQueryOne
       .mockResolvedValueOnce({ invoice_number: 'INV-2026-0003' }) // last
@@ -241,6 +270,36 @@ describe('updateInvoice', () => {
       line_items: [{ description: 'New item', quantity: 3, unit_price: 100 }],
     });
     expect(result.lineItems[0].description).toBe('New item');
+  });
+
+  it('toggles the VAT basis on a draft and reprices its lines (C4)', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce(makeInvoiceRow({ status: 'draft', price_includes_vat: false }))
+      .mockResolvedValueOnce(makeInvoiceRow({
+        subtotal: '869.57', tax_amount: '130.43', total: '1000.00', price_includes_vat: true,
+      }));
+
+    const rewritten: any[][] = [];
+    mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('SELECT * FROM invoice_line_items')) {
+        return Promise.resolve([makeLineRow({
+          quantity: '1', unit_price: '1000.00', total: '1000.00',
+          vat_rate: '15', vat_amount: '150.00', vat_reason: null,
+        })]);
+      }
+      if (String(sql).includes('INSERT INTO invoice_line_items')) rewritten.push(params);
+      return Promise.resolve([]);
+    });
+
+    const result = await updateInvoice(TID, INVOICE_ID, { price_includes_vat: true });
+
+    // 1,000 entered is now treated as gross: net 869.57 + VAT 130.43.
+    expect(rewritten[0][4]).toBe(869.57);
+    expect(rewritten[0][8]).toBe(130.43);
+
+    const invoiceUpdate = mockQuery.mock.calls.find((c) => String(c[0]).includes('UPDATE invoices'));
+    expect(invoiceUpdate![1]).toEqual([true, 869.57, 130.43, 1000, INVOICE_ID, TID]);
+    expect(result.priceIncludesVat).toBe(true);
   });
 
   it('throws NotFoundError on missing invoice', async () => {
