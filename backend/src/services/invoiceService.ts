@@ -1,4 +1,4 @@
-import { query, queryOne } from '../db';
+import { query, queryOne, transaction } from '../db';
 import { NotFoundError, ConflictError, CodedError } from '../utils/errors';
 import PDFDocument from 'pdfkit';
 import { getTripSettings } from './companySettingsService';
@@ -123,10 +123,10 @@ function computeInvoiceAmounts(
 
 type ComputedInvoiceLine = ReturnType<typeof computeInvoiceAmounts>['lines'][number];
 
-async function replaceInvoiceLines(invoiceId: string, lines: ComputedInvoiceLine[]): Promise<void> {
-  await query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [invoiceId]);
+async function replaceInvoiceLines(client: any, invoiceId: string, lines: ComputedInvoiceLine[]): Promise<void> {
+  await client.query('DELETE FROM invoice_line_items WHERE invoice_id = $1', [invoiceId]);
   for (const line of lines) {
-    await query(
+    await client.query(
       `INSERT INTO invoice_line_items
          (invoice_id, description, quantity, unit_price, total, account_id, trip_id, vat_rate, vat_amount, vat_reason)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -178,7 +178,7 @@ export async function createInvoice(
     [tenantId, invoiceNumber, input.customer_name, input.customer_contact || null,
      input.invoice_date, input.due_date, amounts.subtotal, amounts.taxAmount, amounts.total,
      input.reference_trip_ids ? `{${input.reference_trip_ids.join(',')}}` : null,
-     input.notes || null, createdBy || null, priceIncludesVat],
+     input.notes || null, createdBy || null, input.price_includes_vat ?? null],
   );
 
   for (const line of amounts.lines) {
@@ -271,86 +271,96 @@ export async function updateInvoice(tenantId: string, id: string, input: {
   price_includes_vat?: boolean;
   line_items?: InvoiceLineInput[];
 }) {
-  const existing = await queryOne<InvoiceRow>(
-    'SELECT id, status, price_includes_vat FROM invoices WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
-    [id, tenantId],
-  );
-  if (!existing) throw new NotFoundError('Invoice not found');
-  if (existing.status !== 'draft') throw new ConflictError('Only draft invoices can be updated');
-
-  const fields: string[] = [];
-  const values: any[] = [];
-  let idx = 1;
-
-  if (input.customer_name !== undefined) { fields.push(`customer_name = $${idx}`); values.push(input.customer_name); idx++; }
-  if (input.customer_contact !== undefined) { fields.push(`customer_contact = $${idx}`); values.push(input.customer_contact); idx++; }
-  if (input.invoice_date !== undefined) { fields.push(`invoice_date = $${idx}`); values.push(input.invoice_date); idx++; }
-  if (input.due_date !== undefined) { fields.push(`due_date = $${idx}`); values.push(input.due_date); idx++; }
-  if (input.notes !== undefined) { fields.push(`notes = $${idx}`); values.push(input.notes); idx++; }
-  if (input.reference_trip_ids !== undefined) {
-    fields.push(`reference_trip_ids = $${idx}`);
-    values.push(`{${input.reference_trip_ids.join(',')}}`);
-    idx++;
-  }
-
-  const settings = await getTripSettings(tenantId);
-  const vatRate = settings.vatRate ?? 15;
-  // Explicit per-invoice choice → stored choice → company default.
-  const priceIncludesVat = input.price_includes_vat
-    ?? existing.price_includes_vat
-    ?? settings.priceIncludesVat
-    ?? false;
-
-  if (input.price_includes_vat !== undefined) {
-    fields.push(`price_includes_vat = $${idx}`);
-    values.push(input.price_includes_vat);
-    idx++;
-  }
-
-  let lineTotals: ReturnType<typeof computeInvoiceAmounts> | null = null;
-
-  if (input.line_items) {
-    lineTotals = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
-    await replaceInvoiceLines(id, lineTotals.lines);
-  } else if (
-    input.price_includes_vat !== undefined
-    && existing.price_includes_vat !== input.price_includes_vat
-  ) {
-    // Toggling the basis reinterprets the prices already entered on the draft,
-    // so the net/VAT split is recalculated from the stored unit prices.
-    const rows = await query<any>(
-      'SELECT * FROM invoice_line_items WHERE invoice_id = $1 ORDER BY created_at',
-      [id],
+  await transaction(async (client) => {
+    // Serialize with issue/status changes and recheck after acquiring the lock.
+    const locked = await client.query(
+      `SELECT id, status, price_includes_vat FROM invoices
+       WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+       FOR UPDATE`,
+      [id, tenantId],
     );
-    if (rows.length > 0) {
-      const asInput: InvoiceLineInput[] = rows.map((row) => ({
-        description: row.description,
-        quantity: Number(row.quantity),
-        unit_price: Number(row.unit_price),
-        account_id: row.account_id || undefined,
-        trip_id: row.trip_id || undefined,
-        vat_rate: row.vat_rate != null ? Number(row.vat_rate) : undefined,
-        vat_reason: row.vat_reason || undefined,
-      }));
-      lineTotals = computeInvoiceAmounts(asInput, vatRate, priceIncludesVat);
-      await replaceInvoiceLines(id, lineTotals.lines);
+    const existing = locked.rows[0] as InvoiceRow | undefined;
+    if (!existing) throw new NotFoundError('Invoice not found');
+    if (existing.status !== 'draft') throw new ConflictError('Only draft invoices can be updated');
+
+    const fields: string[] = [];
+    const values: any[] = [];
+    let idx = 1;
+
+    if (input.customer_name !== undefined) { fields.push(`customer_name = $${idx}`); values.push(input.customer_name); idx++; }
+    if (input.customer_contact !== undefined) { fields.push(`customer_contact = $${idx}`); values.push(input.customer_contact); idx++; }
+    if (input.invoice_date !== undefined) { fields.push(`invoice_date = $${idx}`); values.push(input.invoice_date); idx++; }
+    if (input.due_date !== undefined) { fields.push(`due_date = $${idx}`); values.push(input.due_date); idx++; }
+    if (input.notes !== undefined) { fields.push(`notes = $${idx}`); values.push(input.notes); idx++; }
+    if (input.reference_trip_ids !== undefined) {
+      fields.push(`reference_trip_ids = $${idx}`);
+      values.push(`{${input.reference_trip_ids.join(',')}}`);
+      idx++;
     }
-  }
 
-  if (lineTotals) {
-    fields.push(`subtotal = $${idx}`); values.push(lineTotals.subtotal); idx++;
-    fields.push(`tax_amount = $${idx}`); values.push(lineTotals.taxAmount); idx++;
-    fields.push(`total = $${idx}`); values.push(lineTotals.total); idx++;
-  }
+    const settings = await getTripSettings(tenantId);
+    const vatRate = settings.vatRate ?? 15;
+    // Explicit per-invoice choice → stored choice → company default.
+    const priceIncludesVat = input.price_includes_vat
+      ?? existing.price_includes_vat
+      ?? settings.priceIncludesVat
+      ?? false;
 
-  if (fields.length > 0) {
-    fields.push('updated_at = NOW()');
-    values.push(id, tenantId);
-    await query(
-      `UPDATE invoices SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1}`,
-      values,
-    );
-  }
+    if (input.price_includes_vat !== undefined) {
+      fields.push(`price_includes_vat = $${idx}`);
+      values.push(input.price_includes_vat);
+      idx++;
+    }
+
+    let lineTotals: ReturnType<typeof computeInvoiceAmounts> | null = null;
+
+    if (input.line_items) {
+      lineTotals = computeInvoiceAmounts(input.line_items, vatRate, priceIncludesVat);
+      await replaceInvoiceLines(client, id, lineTotals.lines);
+    } else if (
+      input.price_includes_vat !== undefined
+      && existing.price_includes_vat !== input.price_includes_vat
+    ) {
+      // Toggling the basis reinterprets the prices already entered on the draft,
+      // so the net/VAT split is recalculated from the stored unit prices.
+      const lineResult = await client.query(
+        'SELECT * FROM invoice_line_items WHERE invoice_id = $1 ORDER BY created_at',
+        [id],
+      );
+      const rows = lineResult.rows;
+      if (rows.length > 0) {
+        const asInput: InvoiceLineInput[] = rows.map((row: any) => ({
+          description: row.description,
+          quantity: Number(row.quantity),
+          unit_price: Number(row.unit_price),
+          account_id: row.account_id || undefined,
+          trip_id: row.trip_id || undefined,
+          vat_rate: row.vat_rate != null ? Number(row.vat_rate) : undefined,
+          vat_reason: row.vat_reason || undefined,
+        }));
+        lineTotals = computeInvoiceAmounts(asInput, vatRate, priceIncludesVat);
+        await replaceInvoiceLines(client, id, lineTotals.lines);
+      }
+    }
+
+    if (lineTotals) {
+      fields.push(`subtotal = $${idx}`); values.push(lineTotals.subtotal); idx++;
+      fields.push(`tax_amount = $${idx}`); values.push(lineTotals.taxAmount); idx++;
+      fields.push(`total = $${idx}`); values.push(lineTotals.total); idx++;
+    }
+
+    if (fields.length > 0) {
+      fields.push('updated_at = NOW()');
+      values.push(id, tenantId);
+      const updated = await client.query(
+        `UPDATE invoices SET ${fields.join(', ')}
+         WHERE id = $${idx} AND tenant_id = $${idx + 1}
+           AND status = 'draft' AND deleted_at IS NULL`,
+        values,
+      );
+      if (updated.rowCount === 0) throw new ConflictError('Only draft invoices can be updated');
+    }
+  });
 
   return getInvoiceDetail(tenantId, id);
 }

@@ -1,26 +1,27 @@
 # SEUM ERP — 13 December Technical Report: Fixes & Test Guide
 
-**Date:** 14 December 2026
+**Date:** 15 December 2026
 **Prepared for:** SEUM Client Review
 **Source:** *SEUM ERP · Trips & Assignment · technical report · 13 Dec 2026*
-**Scope:** The six defects you asked us to fix first — **B1 and B5**, then **B2, B3, B4 and B6** — plus the five change requests **C1–C5**, with what was wrong, what changed, the automated test evidence, and how to verify each on `test.seumerp.com` after deployment.
+**Scope:** The six defects you asked us to fix first — **B1 and B5**, then **B2, B3, B4 and B6** — plus the five change requests **C1–C5**, with what was wrong, what changed, the automated test evidence, and how to verify each on `test.seumerp.com` after deployment. This revision also incorporates the independent review findings and adds the Fatoora fields to the Super Admin company screens.
 
 ---
 
 ## 1. Headline
 
-All six priority defects from the 13 December report — and all five change requests C1–C5 — are **fixed at code level** (14 December 2026) and covered by automated regression tests. Full verification gates:
+All six priority defects from the 13 December report — and all five change requests C1–C5 — are **fixed at code level** (15 December 2026) and covered by automated regression tests. Full verification gates:
 
 | Gate | Result |
 |---|---|
 | Backend TypeScript | **PASS** |
 | Web TypeScript | **PASS** |
 | Web production build | **PASS** |
-| Backend full Jest suite | **827/827 passed** (78 suites) |
-| Web full Vitest suite | **230/230 passed** (34 files) |
-| New regression tests | **17 backend + 2 web** across B1–B6 and B9; **20 backend + 4 web** across C1–C5 |
+| Backend full Jest suite | **843/843 passed** (78 suites) |
+| Web full Vitest suite | **233/233 passed** (35 files) |
+| Combined automated tests | **1,076 passed / 0 failed** |
+| New regression tests | Added in every fix section below: B1–B6 and B9, C1–C5, plus the review follow-ups (C1 Fatoora fields and write-only secret, C3 vehicle-type conflict check, C4 NULL basis and atomic draft repricing, C5 payroll locking and regeneration guards) |
 
-**Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Two one-off data corrections and three schema migrations (included in the release) will be run at deployment to bring existing invoices, legs, seasons, travel times and allowances in line.
+**Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Three schema migrations must run **before** the new code, and two one-off data corrections run **after** it (see section 6), to bring existing invoices, legs, travel times and allowances in line.
 
 ---
 
@@ -103,7 +104,7 @@ All six priority defects from the 13 December report — and all five change req
 - If a posted invoice exists it is used as revenue; otherwise the selling price is shown as **expected revenue**. The trip page labels it "Expected revenue" so the basis is clear.
 - Driver allowances are counted on the same basis on both screens (only pending, approved or paid allowances).
 
-**Test evidence:** `trip-profitability.test.ts` — **14/14 passed**, with new cases for draft-only trips (expected basis) and posted-invoice trips (posted basis).
+**Test evidence:** `trip-profitability.test.ts` — **15/15 passed**, including draft-only trips (expected basis), posted-invoice trips (posted basis) and the invoice VAT basis exposed without collapsing `NULL`.
 
 **How to verify on test.seumerp.com:**
 1. Open **TR-2026-0034** (draft invoice only).
@@ -164,16 +165,18 @@ All six priority defects from the 13 December report — and all five change req
 
 **What changed:**
 - **Company Settings** still shows the seller/Fatoora section, but the inputs are disabled for company users with a note that the SEUM Super Admin maintains them.
-- The **Super Admin company create/edit screens** remain the place to change them.
-- The API now also strips these fields from any company-admin save, so the restriction cannot be bypassed with a crafted request.
+- The **Super Admin company create/edit screens** now include all seller fields **and all Fatoora/ZATCA fields**: API URL, client ID, client secret and environment (sandbox/production).
+- The client secret is **write-only**: it is never sent back to the browser, and leaving the field blank keeps the stored secret; entering a value sets or replaces it.
+- The API also strips these fields from any company-admin save, so the restriction cannot be bypassed with a crafted request.
 - Invoice PDF, QR and XML continue to read the values from the company settings.
 
-**Test evidence:** `company-settings-auth.test.ts` — **5/5 passed**, covering the strip, the Super Admin pass-through, empty patches, the service-write guard and the Super Admin write.
+**Test evidence:** `tenant-seller-details.test.ts` (create/edit seller and Fatoora fields, redacted secret, blank secret keeps value), `company-settings-auth.test.ts` — **5/5 passed**, `EditCompanyPage.test.tsx` / `NewCompanyPage.test.tsx` (all fields render, secret never pre-filled, replacement secret sent).
 
 **How to verify on test.seumerp.com:**
 1. Log in as a **Company Admin** → **Company Settings** → seller/ZATCA section: values are visible but greyed out, with the "edited by SEUM Super Admin" note.
 2. Log in as **Super Admin** → **Companies → [company] → Edit**: change the legal name or VAT number and save; the invoice PDF/QR now uses the new value.
-3. As Company Admin, try to save settings via the API with `sellerVatNumber` changed — the response succeeds but the stored value is unchanged.
+3. On the same screen, set the Fatoora API URL, client ID and environment, enter a secret once and save; reopen the company: the secret field is blank (write-only) but the other values persist.
+4. As Company Admin, try to save settings via the API with `sellerVatNumber` changed — the response succeeds but the stored value is unchanged.
 
 ---
 
@@ -205,10 +208,10 @@ All six priority defects from the 13 December report — and all five change req
 - The travel-time table now stores a **vehicle type**. A generic row applies to all vehicles; an exact type row wins. Bus conflict checks use the bus's own type.
 - **Company Settings → Travel Times** has a vehicle-type selector and a Vehicle column (EN/AR).
 - When no row exists, the server estimates the drive from the location coordinates (airports carry coordinates; city fallback and a built-in city table cover hotels), using a 1.25 road factor and per-type speeds: bus ~80 km/h, GMC/SUV ~95, sedan ~100. The estimate is rounded to 5 minutes.
-- The **New/Edit Trip** form shows **Hotel → airport drive time** under the departure flight, and labels it *estimated from distance (no saved route yet)* when the default is used. Pickup is calculated as **take-off − check-in buffer − drive time**, so the estimate immediately affects the generated leg.
-- Conflict checks use the same estimate.
+- The **New/Edit Trip** form sends the selected vehicle type to the lookup and shows **Hotel → airport drive time** under the departure flight, and labels it *estimated from distance (no saved route yet)* when the default is used. Pickup is calculated as **take-off − check-in buffer − drive time**, so the estimate immediately affects the generated leg.
+- Conflict checks use the same estimate **and the assigned bus's vehicle type**, so a bus is checked with bus travel time rather than the generic row.
 
-**Test evidence:** `travel-times.test.ts` (vehicle-specific CRUD, precedence, estimate flag, bus slower than sedan), `travel-time-conflict.test.ts` (estimate used when no row), `TravelTimesCard.test.tsx`. Combined C3 suites **98/98 backend**, **15/15 web**.
+**Test evidence:** `travel-times.test.ts` (vehicle-specific CRUD, precedence, estimate flag, bus slower than sedan), `travel-time-conflict.test.ts` (estimate used when no row; driver-conflict lookup receives the bus type). Combined backend **35/35 passed**; `TravelTimesCard.test.tsx` **5/5 passed**.
 
 **How to verify on test.seumerp.com:**
 1. **Company Settings → Travel Times**: add **Madinah (hotel) → JED** with **GMC = 300 min** and **Bus = 360 min**. Confirm both rows appear with their vehicle type.
@@ -226,18 +229,19 @@ All six priority defects from the 13 December report — and all five change req
 
 **What changed:**
 - Each invoice now has its own VAT basis: **follow company setting** (default), **includes VAT**, or **VAT added**.
+- Creating an invoice without choosing a basis stores no override, so it **keeps following the company setting** if that setting later changes. An explicit choice is stored as-is.
 - **New Invoice** has a "Prices include VAT" checkbox initialised from the company setting. The trip's auto-created draft follows the same rules.
-- Changing the choice on a **draft** invoice reinterprets the stored line amounts and recomputes net, VAT and total. **Issued invoices stay locked**, so posted history cannot change.
-- The invoice screen, trip finance panel and PDF all show which basis was used.
+- Changing the choice on a **draft** invoice reinterprets the stored line amounts and recomputes net, VAT and total **in one locked transaction**. **Issued invoices stay locked**, so posted history cannot change.
+- The invoice screen, trip finance invoice table and PDF all show which basis was used.
 
-**Test evidence:** `invoices.test.ts` — **27/27 passed**, including inclusive 4,600 → net 4,000 + VAT 600 and exclusive 4,600 + 690 = 5,290; combined invoice/trip-pricing/trips suites **74/74**.
+**Test evidence:** `invoices.test.ts` (NULL default preserved and still follows the company setting, explicit false stored, atomic line/total update, issued invoices locked, inclusive 4,600 → net 4,000 + VAT 600 and exclusive 4,600 + 690 = 5,290), `trip-pricing.test.ts`, `trip-profitability.test.ts`. Combined related suites **56/56 passed**.
 
 **How to verify on test.seumerp.com:**
 1. **Accounting → Invoices → New Invoice**: the checkbox starts from the company setting. Enter a line of **4,600** with **Prices include VAT ON**: net **4,000**, VAT **600**, total **4,600**.
 2. Turn the checkbox **OFF** on the same draft and confirm the line is reinterpreted: net **4,600**, VAT **690**, total **5,290**.
 3. Save the draft, reopen it, and confirm the chosen basis and totals persist.
 4. Issue the invoice, then try to switch the basis: it is disabled/locked.
-5. Open a trip's auto-created draft invoice and confirm it uses the company default unless it was explicitly set.
+5. Open a trip's auto-created draft invoice and confirm it uses the company default unless it was explicitly set; its row in the trip Finance table shows **Company default**, **Prices include VAT**, or **VAT added**.
 
 ---
 
@@ -248,11 +252,14 @@ All six priority defects from the 13 December report — and all five change req
 **What changed:**
 - **Company Settings → Allowance Rules** remains company-admin level (company admin or Super Admin can edit; operations can read).
 - Completing a leg creates one **pending** allowance per assigned driver from the best matching rule (city pair, overnight, leg type), with duplicate protection.
-- Both payroll screens now pay the **configured** allowance for completed legs in the period instead of a flat **SAR 25 per trip**. The flat rate remains only as a fallback if the company has no allowance rows.
+- Both payroll screens now pay the **configured** allowance for completed legs in the period instead of a flat **SAR 25 per trip**. The flat rate remains only as a fallback when the company has **no allowance rows at all** in the period; allowances already included or paid can never trigger it again.
+- Trip counts used for overtime and the fallback now correctly match a trip's driver user to the driver profile; before this correction they silently counted zero trips.
+- Both payroll screens lock the period and the allowance rows before calculating, so two concurrent runs cannot pay the same allowance twice.
 - Allowance status follows payroll: **pending → included** when a batch includes it → **paid** when the batch is paid. Deleting a draft batch returns included allowances to **pending**, so they are never paid twice.
+- Regenerating a driver payroll keeps allowances already linked to that same draft; an approved or paid payroll is refused instead of being reset to draft.
 - The trip Finance panel lists allowances and totals; the profitability list counts pending, included and paid allowances on the same basis.
 
-**Test evidence:** `trip-leg-workflow.test.ts` (creation, rule matching, duplicates), `payroll.test.ts` (configured SAR 60 over 3 trips rather than 3 × SAR 25, and included marking), `driver-payroll.test.ts`. Combined **89/89 passed**.
+**Test evidence:** `trip-leg-workflow.test.ts` (creation, rule matching, duplicates), `payroll.test.ts` (configured SAR 60 over 3 trips rather than 3 × SAR 25, included marking, fallback not revived, correct driver join), `driver-payroll.test.ts` (draft regeneration, approved/paid refusal, locking). Combined related suites **80/80 passed**.
 
 **How to verify on test.seumerp.com:**
 1. **Company Settings → Allowance Rules**: add **arrival, Madinah → Jeddah, 40 SAR** and **intercity, 20 SAR**.
@@ -273,7 +280,7 @@ All six priority defects from the 13 December report — and all five change req
 - The duplicate **"Airport check-in"** card is removed. Only **"Departure buffers"** remains — that is the setting the trip-leg generator actually uses to work backwards from a flight time.
 - Every remaining screen that used the browser's default number/date formatting (20 places across 11 screens, including fuel logs, fleet analytics, maintenance, plans and notifications) now uses the app's locale-aware formatters. English always shows Western digits; Arabic shows Arabic labels with Western digits (the Saudi business standard).
 
-**Test evidence:** new settings-page test (one buffer section, no check-in card) + a formatting test. Web suite **226/226 passed (34 files)**; web type-check and production build pass.
+**Test evidence:** new settings-page test (one buffer section, no check-in card) + a formatting test. Web suite **233/233 passed (35 files)**; web type-check and production build pass.
 
 **How to verify on test.seumerp.com:**
 1. Open **Company Settings** and scroll to the buffer sections: confirm **one** section ("Departure buffers"), no "Airport check-in" duplicate.
@@ -282,30 +289,39 @@ All six priority defects from the 13 December report — and all five change req
 
 ---
 
-## 5. What is NOT included in this pass
+## 5. What is still open after this pass
 
 | Item | Status |
 |---|---|
-| **B7** Trips page lists legs, not trips | Verify on the deployed build; the 12 Dec build already renders one row per trip — the 13 Dec report may predate that deploy. |
-| **B8** Breakdown form UUID / affected legs | Verify on the deployed build; the 12 Dec build has the trip dropdown and affected-legs workflow. |
-| **D1–D10** New features | To be scoped and estimated separately. |
+| **B7** Trips page lists legs, not trips | **Partial in code** — the page now loads one row per trip with search, status/type filters and pagination. Date-range and agent filters are still to add. |
+| **B8** Breakdown form UUID / affected legs | **Partial in code** — the form now has a trip dropdown, an affected-legs list, "take bus out of dispatch" and free-bus suggestions. A maintenance order link and per-leg reassignment are still to add. |
+| **D1** Driver mobile flow | **Partial in code** — a driver can see today/tomorrow legs and advance the status with actual pax, delay reason and an expense. Receipt-photo upload and the full group-leader/office confirmation checks still need work. |
+| **D2** Close trip with checklist and lock | **Implemented in code** — close is blocked until legs are completed/cancelled, expenses cleared and an invoice issued; closed trips are locked and reopening is finance-role only. Needs a run on the deployed build. |
+| **D3** Payments on invoices | **Implemented in code** — record a payment (amount, method, reference) and see the balance; needs a screen-level run on the deployed build. |
+| **D4** Driving hours and rest enforcement | **Implemented in code** — assignment checks daily driving, continuous driving and minimum rest against the company policy, with a written override reason. Needs a run on the deployed build. |
+| **D5** Flight delay handling | **Not built** — changing a flight time does not yet move the linked legs automatically. |
+| **D6** Split a group across vehicles | **Not built** — a trip manifest prints, but there is no per-vehicle passenger split or per-vehicle manifest. |
+| **D7** AI dispatch | **Not built** — assignment is manual. |
+| **D8** Partner (rented) vehicles | **Not built** — only the company's own fleet can be assigned. |
+| **D9** Agent portal | **Not built** — agents do not have their own login. |
+| **D10** Operations reports | **Partial** — the trips report has on-time %, delays by route/driver, bus/driver utilisation and CSV export. Empty kilometres, profit per agent/trip and Excel/PDF export are still missing. |
 | **Live Fatoora clearance** | Requires client OTP / Fatoora credentials. |
 
 ---
 
 ## 6. Deployment checklist (for our team)
 
-1. Deploy the `main` branch build to `test.seumerp.com`.
-2. Run the two idempotent data corrections in `backend/`:
-   - `npx tsx src/migrate-fix-draft-invoices.ts` — re-sync existing draft invoices to their trip price (B2).
-   - `npx tsx src/migrate-fix-leg-vehicles.ts` — propagate required vehicles and pax to all open legs (B4).
-3. Run the three schema migrations:
+1. **Schema first** — run the three idempotent migrations in `backend/`:
    - `npx tsx src/migrate-phase14.ts` — per-invoice VAT basis (C4).
    - `npx tsx src/migrate-phase15.ts` — travel-time vehicle type + unique index (C3).
    - `npx tsx src/migrate-phase17.ts` — allowance ↔ payroll batch link (C5).
+2. **Deploy the `main` branch build** to `test.seumerp.com` and restart the backend.
+3. **Data corrections after the code is live**:
+   - `npx tsx src/migrate-fix-draft-invoices.ts` — re-sync existing draft invoices to their trip price (B2).
+   - `npx tsx src/migrate-fix-leg-vehicles.ts` — propagate required vehicles and pax to all open legs (B4).
 4. Confirm the deployment date with the client and update this report's "Deployment status" line.
 
 ---
 
 **Prepared by:** SEUM Development Team
-**Report date:** 14 December 2026
+**Report date:** 15 December 2026

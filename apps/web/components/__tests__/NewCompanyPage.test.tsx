@@ -37,6 +37,11 @@ describe("NewCompanyPage — seller details", () => {
     expect(screen.getByText("VAT number")).toBeDefined();
     expect(screen.getByText("Registered address")).toBeDefined();
     expect(screen.getByText("Invoice logo URL")).toBeDefined();
+    expect(screen.getByText("Fatoora / ZATCA integration")).toBeDefined();
+    expect(screen.getByText("Fatoora API URL")).toBeDefined();
+    expect(screen.getByText("Client ID")).toBeDefined();
+    expect(screen.getByText("Client secret")).toBeDefined();
+    expect(screen.getByText("Environment")).toBeDefined();
   });
 
   it("includes seller fields in POST request on create", async () => {
@@ -46,6 +51,10 @@ describe("NewCompanyPage — seller details", () => {
     fireEvent.change(document.querySelector('input[name="sellerLegalName"]')!, { target: { value: "New Co Ltd" } });
     fireEvent.change(document.querySelector('input[name="sellerVatNumber"]')!, { target: { value: "300111111100003" } });
     fireEvent.change(document.querySelector('textarea[name="sellerAddress"]')!, { target: { value: "Riyadh" } });
+    fireEvent.change(document.querySelector('input[name="fatooraApiUrl"]')!, { target: { value: "https://fatoora.example/api" } });
+    fireEvent.change(document.querySelector('input[name="fatooraClientId"]')!, { target: { value: "client-1" } });
+    fireEvent.change(document.querySelector('input[name="fatooraClientSecret"]')!, { target: { value: "new-secret" } });
+    fireEvent.change(document.querySelector('select[name="fatooraEnvironment"]')!, { target: { value: "production" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Create Company" }));
     await waitFor(() => {
@@ -57,6 +66,10 @@ describe("NewCompanyPage — seller details", () => {
           sellerLegalName: "New Co Ltd",
           sellerVatNumber: "300111111100003",
           sellerAddress: "Riyadh",
+          fatooraApiUrl: "https://fatoora.example/api",
+          fatooraClientId: "client-1",
+          fatooraClientSecret: "new-secret",
+          fatooraEnvironment: "production",
         }),
       );
     });
@@ -76,8 +89,12 @@ describe("NewCompanyPage — seller details", () => {
           sellerVatNumber: "",
           sellerAddress: "",
           sellerLogoUrl: "",
+          fatooraApiUrl: "",
+          fatooraClientId: "",
+          fatooraEnvironment: "sandbox",
         }),
       );
+      expect(mockApiPost.mock.calls[0][1]).not.toHaveProperty("fatooraClientSecret");
     });
   });
 

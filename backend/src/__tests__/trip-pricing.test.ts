@@ -117,6 +117,8 @@ describe('setTripPrice', () => {
       reference_trip_ids: [TRIP_ID],
       line_items: [expect.objectContaining({ unit_price: 5000, vat_rate: 15, trip_id: TRIP_ID })],
     }));
+    // Auto-created trip drafts omit an override so they keep following company settings.
+    expect(mockCreateInvoice.mock.calls[0][1]).not.toHaveProperty('price_includes_vat');
   });
 
   it('rejects non-finance role', async () => {

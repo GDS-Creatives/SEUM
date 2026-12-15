@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import { query, queryOne } from '../db';
+import { query, queryOne, transaction } from '../db';
 
 interface PayrollBatch {
   id: string; tenant_id: string; period_start: string; period_end: string;
@@ -25,6 +25,22 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
     throw new Error('period_start must be before period_end');
   }
 
+  const createdBatchId = await transaction(async (client) => {
+    const query = async <T = any>(text: string, params?: any[]): Promise<T[]> => {
+      const result = await client.query(text, params);
+      return result.rows as T[];
+    };
+    const queryOne = async <T = any>(text: string, params?: any[]): Promise<T | null> => {
+      const result = await client.query(text, params);
+      return (result.rows[0] as T) || null;
+    };
+
+    // Serialize batches for the same tenant/period. Together with the allowance
+    // row locks below, concurrent runs cannot read and pay the same rows twice.
+    await query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [
+      `payroll_batches:${tenantId}:${periodStart}:${periodEnd}`,
+    ]);
+
   // Check for existing batch in same period
   const existing = await queryOne<PayrollBatch>(
     `SELECT id FROM payroll_batches WHERE tenant_id = $1 AND period_start = $2 AND period_end = $3 AND deleted_at IS NULL`,
@@ -45,32 +61,46 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
   if (drivers.length === 0) throw new Error('No active drivers found to include in payroll');
 
   const tripCounts = await query<{ driver_id: string; count: string }>(
-    `SELECT driver_id, COUNT(*)::text AS count FROM trips
-     WHERE tenant_id = $1 AND status = 'completed'
-       AND scheduled_date >= $2 AND scheduled_date <= $3 AND deleted_at IS NULL
-       AND driver_id = ANY($4::uuid[])
-     GROUP BY driver_id`,
+    `SELECT d.id AS driver_id, COUNT(*)::text AS count
+       FROM trips t
+       JOIN drivers d ON d.user_id = t.driver_id AND d.tenant_id = t.tenant_id
+      WHERE t.tenant_id = $1 AND t.status = 'completed'
+        AND t.scheduled_date >= $2 AND t.scheduled_date <= $3 AND t.deleted_at IS NULL
+        AND d.id = ANY($4::uuid[])
+      GROUP BY d.id`,
     [tenantId, periodStart, periodEnd, drivers.map((d) => d.id)],
   );
   const tripCountByDriver = new Map(tripCounts.map((r) => [r.driver_id, parseInt(r.count, 10)]));
 
   // C5: payroll must use the company's configured driver allowances — the rows
   // created when a matching leg is completed — not a hard-coded per-trip rate.
-  const allowanceTotals = await query<{ driver_id: string; total: string; count: string }>(
-    `SELECT da.driver_id, COALESCE(SUM(da.amount), 0)::text AS total, COUNT(*)::text AS count
-       FROM driver_allowances da
-       JOIN trip_legs tl ON tl.id = da.leg_id
-      WHERE da.tenant_id = $1 AND da.deleted_at IS NULL AND da.status = 'pending'
-        AND tl.status = 'completed'
-        AND tl.leg_date >= $2 AND tl.leg_date <= $3
-        AND da.driver_id = ANY($4::uuid[])
-      GROUP BY da.driver_id`,
+  const allowanceTotals = await query<{ driver_id: string; total: string; count: string; period_count: string }>(
+    `WITH locked_allowances AS (
+       SELECT da.id, da.driver_id, da.amount, da.status
+         FROM driver_allowances da
+         JOIN trip_legs tl ON tl.id = da.leg_id
+        WHERE da.tenant_id = $1 AND da.deleted_at IS NULL
+          AND da.status IN ('pending', 'included', 'paid')
+          AND tl.status = 'completed'
+          AND tl.leg_date >= $2 AND tl.leg_date <= $3
+          AND da.driver_id = ANY($4::uuid[])
+        FOR UPDATE OF da
+     )
+     SELECT driver_id,
+            COALESCE(SUM(amount) FILTER (WHERE status = 'pending'), 0)::text AS total,
+            COUNT(*) FILTER (WHERE status = 'pending')::text AS count,
+            COUNT(*)::text AS period_count
+       FROM locked_allowances
+      GROUP BY driver_id`,
     [tenantId, periodStart, periodEnd, drivers.map((d) => d.id)],
   );
   const allowanceByDriver = new Map(allowanceTotals.map((r) => [r.driver_id, {
     total: parseFloat(r.total),
     count: parseInt(r.count, 10),
   }]));
+  // The legacy flat rate is only for a company with no configured allowance
+  // rows in this period. Already-claimed rows must never re-enable that fallback.
+  const hasConfiguredAllowances = allowanceTotals.some((r) => parseInt(r.period_count, 10) > 0);
 
   // For each driver, calculate trip allowance and overtime
   const items: any[] = [];
@@ -79,10 +109,8 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
 
     const tripCount = tripCountByDriver.get(driver.id) ?? 0;
     const configuredAllowance = allowanceByDriver.get(driver.id);
-    // Fallback to the legacy SAR 25/trip only when the company has no matching
-    // allowance rule (no allowance rows at all for the period).
-    const tripAllowance = configuredAllowance && configuredAllowance.count > 0
-      ? configuredAllowance.total
+    const tripAllowance = hasConfiguredAllowances
+      ? (configuredAllowance?.total ?? 0)
       : tripCount * 25;
 
     // Overtime: trips above 30 threshold
@@ -117,7 +145,7 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
 
   // Insert batch
   const batchId = uuid();
-  const batch = await queryOne<PayrollBatch>(
+  await queryOne<PayrollBatch>(
     `INSERT INTO payroll_batches (id, tenant_id, period_start, period_end, total_salaries, total_allowances, total_deductions, net_payable, employee_count, status, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'draft',$10) RETURNING *`,
     [batchId, tenantId, periodStart, periodEnd, totalSalaries, totalAllowances, totalDeductions, netPayable, employeeCount, createdBy || null],
@@ -150,7 +178,10 @@ export async function createBatch(tenantId: string, periodStart: string, periodE
     [tenantId, batchId, periodStart, periodEnd, drivers.map((d) => d.id)],
   );
 
-  return getBatchDetail(tenantId, batchId);
+    return batchId;
+  });
+
+  return getBatchDetail(tenantId, createdBatchId);
 }
 
 // ─── List batches ───

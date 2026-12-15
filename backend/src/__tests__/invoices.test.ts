@@ -2,10 +2,12 @@ import { NotFoundError, ConflictError } from '../utils/errors';
 
 const mockQuery = jest.fn();
 const mockQueryOne = jest.fn();
+const mockTransaction = jest.fn();
 
 jest.mock('../db', () => ({
   query: (...args: any[]) => mockQuery(...args),
   queryOne: (...args: any[]) => mockQueryOne(...args),
+  transaction: (...args: any[]) => mockTransaction(...args),
 }));
 
 jest.mock('uuid', () => ({ v4: () => 'mock-uuid' }));
@@ -51,6 +53,15 @@ function makeLineRow(overrides: Record<string, any> = {}) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockTransaction.mockImplementation(async (fn: any) => fn({
+    query: async (sql: string, params?: any[]) => {
+      const rows = await mockQuery(sql, params);
+      return {
+        rows: Array.isArray(rows) ? rows : [],
+        rowCount: Array.isArray(rows) ? rows.length : 1,
+      };
+    },
+  }));
   jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: false } as any);
 });
 
@@ -135,9 +146,12 @@ describe('createInvoice', () => {
 
     expect(inserted[0][4]).toBe(4000); // net line total
     expect(inserted[0][8]).toBe(600); // VAT portion
+    const invoiceInsert = mockQueryOne.mock.calls.find((c) => String(c[0]).includes('INSERT INTO invoices'));
+    expect(invoiceInsert![1][12]).toBeNull(); // omitted basis keeps following the company setting
     expect(result.subtotal).toBe(4000);
     expect(result.taxAmount).toBe(600);
     expect(result.total).toBe(4600);
+    expect(result.priceIncludesVat).toBeNull();
   });
 
   it('uses a per-invoice VAT basis over the company setting (C4)', async () => {
@@ -167,6 +181,24 @@ describe('createInvoice', () => {
     const invoiceInsert = mockQueryOne.mock.calls.find((c) => String(c[0]).includes('INSERT INTO invoices'));
     expect(invoiceInsert![1][12]).toBe(true); // stored per-invoice basis
     expect(result.priceIncludesVat).toBe(true);
+  });
+
+  it('stores an explicit false VAT basis instead of converting it to NULL', async () => {
+    jest.mocked(getTripSettings).mockResolvedValueOnce({ vatRate: 15, priceIncludesVat: true } as any);
+    mockQueryOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeInvoiceRow({ price_includes_vat: false }))
+      .mockResolvedValueOnce(makeInvoiceRow({ price_includes_vat: false }));
+    mockQuery.mockResolvedValue([]);
+
+    await createInvoice(TID, {
+      customer_name: 'Acme', invoice_date: '2026-07-01', due_date: '2026-07-15',
+      price_includes_vat: false,
+      line_items: [{ description: 'Transport', quantity: 1, unit_price: 1000 }],
+    });
+
+    const invoiceInsert = mockQueryOne.mock.calls.find((c) => String(c[0]).includes('INSERT INTO invoices'));
+    expect(invoiceInsert![1][12]).toBe(false);
   });
 
   it('increments invoice number when previous exists', async () => {
@@ -235,52 +267,60 @@ describe('getInvoiceDetail', () => {
 });
 
 describe('updateInvoice', () => {
-  it('updates draft invoice fields', async () => {
-    mockQueryOne
-      .mockResolvedValueOnce(makeInvoiceRow()) // existing check
-      .mockResolvedValueOnce(makeInvoiceRow({ customer_name: 'Updated Corp' })); // after update
-
-    mockQuery.mockResolvedValueOnce(undefined);
+  it('updates draft invoice fields inside a locked transaction', async () => {
+    mockQuery
+      .mockResolvedValueOnce([makeInvoiceRow()]) // SELECT ... FOR UPDATE
+      .mockResolvedValueOnce(undefined); // UPDATE invoice
     mockQueryOne.mockResolvedValueOnce(makeInvoiceRow({ customer_name: 'Updated Corp' }));
     mockQuery.mockResolvedValueOnce([makeLineRow()]);
 
     const result = await updateInvoice(TID, INVOICE_ID, { customer_name: 'Updated Corp' });
+
     expect(result.customerName).toBe('Updated Corp');
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockQuery.mock.calls[0][0]).toContain('FOR UPDATE');
   });
 
-  it('rejects update on non-draft invoice', async () => {
-    mockQueryOne.mockResolvedValueOnce(makeInvoiceRow({ status: 'issued' }));
+  it('rejects a non-draft invoice after locking it inside the transaction', async () => {
+    mockQuery.mockResolvedValueOnce([makeInvoiceRow({ status: 'issued' })]);
+
     await expect(updateInvoice(TID, INVOICE_ID, { customer_name: 'Nope' })).rejects.toThrow(ConflictError);
+
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockQuery.mock.calls[0][0]).toContain('FOR UPDATE');
+    expect(mockQuery).toHaveBeenCalledTimes(1);
   });
 
-  it('replaces line items when provided', async () => {
-    mockQueryOne
-      .mockResolvedValueOnce(makeInvoiceRow())
-      .mockResolvedValueOnce(makeInvoiceRow());
-
-    mockQuery.mockResolvedValueOnce(undefined); // DELETE lines
-    mockQuery.mockResolvedValueOnce(undefined); // INSERT line 1
-    mockQuery.mockResolvedValueOnce(undefined); // UPDATE invoice totals
-
-    // getInvoiceDetail calls inside updateInvoice
+  it('replaces line items and header totals in the same transaction', async () => {
+    mockQuery
+      .mockResolvedValueOnce([makeInvoiceRow()]) // SELECT ... FOR UPDATE
+      .mockResolvedValueOnce(undefined) // DELETE lines
+      .mockResolvedValueOnce(undefined) // INSERT line 1
+      .mockResolvedValueOnce(undefined); // UPDATE invoice totals
     mockQueryOne.mockResolvedValueOnce(makeInvoiceRow());
     mockQuery.mockResolvedValueOnce([makeLineRow({ description: 'New item', total: '300.00' })]);
 
     const result = await updateInvoice(TID, INVOICE_ID, {
       line_items: [{ description: 'New item', quantity: 3, unit_price: 100 }],
     });
+
     expect(result.lineItems[0].description).toBe('New item');
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    const operations = mockQuery.mock.calls.map((c) => String(c[0]));
+    expect(operations.findIndex((sql) => sql.includes('DELETE FROM invoice_line_items')))
+      .toBeLessThan(operations.findIndex((sql) => sql.includes('UPDATE invoices')));
   });
 
   it('toggles the VAT basis on a draft and reprices its lines (C4)', async () => {
-    mockQueryOne
-      .mockResolvedValueOnce(makeInvoiceRow({ status: 'draft', price_includes_vat: false }))
-      .mockResolvedValueOnce(makeInvoiceRow({
-        subtotal: '869.57', tax_amount: '130.43', total: '1000.00', price_includes_vat: true,
-      }));
+    mockQueryOne.mockResolvedValueOnce(makeInvoiceRow({
+      subtotal: '869.57', tax_amount: '130.43', total: '1000.00', price_includes_vat: true,
+    }));
 
     const rewritten: any[][] = [];
     mockQuery.mockImplementation((sql: string, params: any[]) => {
+      if (String(sql).includes('FOR UPDATE')) {
+        return Promise.resolve([makeInvoiceRow({ status: 'draft', price_includes_vat: false })]);
+      }
       if (String(sql).includes('SELECT * FROM invoice_line_items')) {
         return Promise.resolve([makeLineRow({
           quantity: '1', unit_price: '1000.00', total: '1000.00',
@@ -288,7 +328,8 @@ describe('updateInvoice', () => {
         })]);
       }
       if (String(sql).includes('INSERT INTO invoice_line_items')) rewritten.push(params);
-      return Promise.resolve([]);
+      if (String(sql).includes('FROM invoice_line_items li')) return Promise.resolve([]);
+      return Promise.resolve(undefined);
     });
 
     const result = await updateInvoice(TID, INVOICE_ID, { price_includes_vat: true });
@@ -298,12 +339,31 @@ describe('updateInvoice', () => {
     expect(rewritten[0][8]).toBe(130.43);
 
     const invoiceUpdate = mockQuery.mock.calls.find((c) => String(c[0]).includes('UPDATE invoices'));
+    expect(invoiceUpdate![0]).toContain("AND status = 'draft'");
     expect(invoiceUpdate![1]).toEqual([true, 869.57, 130.43, 1000, INVOICE_ID, TID]);
     expect(result.priceIncludesVat).toBe(true);
   });
 
+  it('does not update header totals when line replacement fails', async () => {
+    mockQuery.mockImplementation((sql: string) => {
+      if (String(sql).includes('FOR UPDATE')) return Promise.resolve([makeInvoiceRow()]);
+      if (String(sql).includes('INSERT INTO invoice_line_items')) {
+        return Promise.reject(new Error('line insert failed'));
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await expect(updateInvoice(TID, INVOICE_ID, {
+      line_items: [{ description: 'New item', quantity: 1, unit_price: 100 }],
+    })).rejects.toThrow('line insert failed');
+
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE invoices'))).toBe(false);
+    expect(mockQueryOne).not.toHaveBeenCalled();
+  });
+
   it('throws NotFoundError on missing invoice', async () => {
-    mockQueryOne.mockResolvedValueOnce(null);
+    mockQuery.mockResolvedValueOnce([]);
     await expect(updateInvoice(TID, 'bad-id', { customer_name: 'Nope' })).rejects.toThrow(NotFoundError);
   });
 });

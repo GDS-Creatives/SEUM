@@ -38,6 +38,10 @@ const settings = {
   sellerVatNumber: '300123456700003',
   sellerAddress: 'Riyadh',
   sellerLogoUrl: null,
+  fatooraApiUrl: 'https://fatoora.example/api',
+  fatooraClientId: 'client-1',
+  fatooraClientSecret: 'stored-secret-must-not-leak',
+  fatooraEnvironment: 'production',
 };
 
 beforeEach(() => {
@@ -62,6 +66,13 @@ describe('super-admin company seller details', () => {
       address: 'Riyadh',
       logoUrl: null,
     });
+    expect(res.json.mock.calls[0][0].data.fatoora).toEqual({
+      apiUrl: 'https://fatoora.example/api',
+      clientId: 'client-1',
+      hasClientSecret: true,
+      environment: 'production',
+    });
+    expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain('stored-secret-must-not-leak');
     expect(next).not.toHaveBeenCalled();
   });
 
@@ -76,6 +87,10 @@ describe('super-admin company seller details', () => {
         sellerLegalName: 'Demo Transport Co',
         sellerVatNumber: '300123456700003',
         sellerAddress: 'Riyadh',
+        fatooraApiUrl: 'https://fatoora.example/api',
+        fatooraClientId: 'client-1',
+        fatooraClientSecret: 'replacement-secret',
+        fatooraEnvironment: 'production',
       },
       user: { id: 'super-1' },
     } as any, res, next);
@@ -87,6 +102,10 @@ describe('super-admin company seller details', () => {
         sellerLegalName: 'Demo Transport Co',
         sellerVatNumber: '300123456700003',
         sellerAddress: 'Riyadh',
+        fatooraApiUrl: 'https://fatoora.example/api',
+        fatooraClientId: 'client-1',
+        fatooraClientSecret: 'replacement-secret',
+        fatooraEnvironment: 'production',
       },
       'super-1',
     );
@@ -112,6 +131,40 @@ describe('super-admin company seller details', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it('keeps the stored Fatoora secret when the edit payload is blank', async () => {
+    const res = resMock();
+    const next = jest.fn();
+
+    await updateTenant({
+      params: { id: TID },
+      body: { fatooraClientSecret: '', fatooraEnvironment: 'sandbox' },
+      user: { id: 'super-1' },
+    } as any, res, next);
+
+    expect(mockUpdateTenant).toHaveBeenCalledWith(TID, {});
+    expect(mockUpdateSettings).toHaveBeenCalledWith(
+      TID,
+      { fatooraEnvironment: 'sandbox' },
+      'super-1',
+    );
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid Fatoora environment', async () => {
+    const res = resMock();
+    const next = jest.fn();
+
+    await updateTenant({
+      params: { id: TID },
+      body: { fatooraEnvironment: 'staging' },
+      user: { id: 'super-1' },
+    } as any, res, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(mockUpdateTenant).not.toHaveBeenCalled();
+    expect(mockUpdateSettings).not.toHaveBeenCalled();
+  });
+
   it('saves seller details on create when provided', async () => {
     const mockCreateTenant = authService.createTenant as jest.Mock;
     mockCreateTenant.mockResolvedValue({ id: 'new-tenant', name: 'New Co', contactEmail: 'a@b.com', contactPhone: null, isActive: true });
@@ -124,6 +177,10 @@ describe('super-admin company seller details', () => {
         contactEmail: 'a@b.com',
         sellerLegalName: 'New Co Ltd',
         sellerVatNumber: '300111111100003',
+        fatooraApiUrl: 'https://fatoora.example/api',
+        fatooraClientId: 'new-client',
+        fatooraClientSecret: 'new-secret',
+        fatooraEnvironment: 'sandbox',
       },
       user: { id: 'super-1' },
     } as any, res, next);
@@ -131,7 +188,14 @@ describe('super-admin company seller details', () => {
     expect(mockCreateTenant).toHaveBeenCalledWith('New Co', 'a@b.com', undefined);
     expect(mockUpdateSettings).toHaveBeenCalledWith(
       'new-tenant',
-      { sellerLegalName: 'New Co Ltd', sellerVatNumber: '300111111100003' },
+      {
+        sellerLegalName: 'New Co Ltd',
+        sellerVatNumber: '300111111100003',
+        fatooraApiUrl: 'https://fatoora.example/api',
+        fatooraClientId: 'new-client',
+        fatooraClientSecret: 'new-secret',
+        fatooraEnvironment: 'sandbox',
+      },
       'super-1',
     );
     expect(next).not.toHaveBeenCalled();
@@ -160,7 +224,15 @@ describe('super-admin company seller details', () => {
     const next = jest.fn();
 
     await createTenant({
-      body: { name: 'New Co', contactEmail: 'a@b.com', sellerLegalName: '', sellerVatNumber: '' },
+      body: {
+        name: 'New Co',
+        contactEmail: 'a@b.com',
+        sellerLegalName: '',
+        sellerVatNumber: '',
+        fatooraApiUrl: '',
+        fatooraClientId: '',
+        fatooraClientSecret: '',
+      },
       user: { id: 'super-1' },
     } as any, res, next);
 

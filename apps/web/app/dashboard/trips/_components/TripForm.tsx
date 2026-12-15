@@ -358,6 +358,9 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
 
     let cancelled = false;
     const params = new URLSearchParams({ from: lastHotel.city, to: departure.from });
+    // C3: a saved bus/GMC/sedan row — and the estimated speed — must follow the
+    // vehicle selected on the trip, not just the generic travel-time row.
+    if (form.vehicleType) params.set("vehicleType", form.vehicleType);
     api
       .get<{ from: string; to: string; minutes: number | null; estimated?: boolean }>(`/settings/travel-times/lookup?${params}`)
       .then((result) => {
@@ -374,7 +377,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       });
 
     return () => { cancelled = true; };
-  }, [form.flights, form.hotels]);
+  }, [form.flights, form.hotels, form.vehicleType]);
 
   // Track if this is the initial mount to avoid re-running mergeAutoLegs on load.
   // mergeAutoLegs only runs when flights/hotels change after mount.

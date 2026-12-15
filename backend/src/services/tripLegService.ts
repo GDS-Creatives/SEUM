@@ -1308,10 +1308,11 @@ async function assertDriverAssignable(
   const existingAssignments = await query<any>(
     `SELECT tl.id, tl.departure_time, tl.arrival_time,
             tl.origin_location_id, tl.destination_location_id,
-            tl.leg_date, t.trip_number, t.trip_title
+            tl.leg_date, t.trip_number, t.trip_title, b.vehicle_type
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN buses b ON b.id = a.bus_id
       WHERE a.driver_id = $1 AND tl.tenant_id = $2
         AND tl.leg_date = $3
         AND tl.status NOT IN ('completed', 'cancelled')
@@ -1322,7 +1323,8 @@ async function assertDriverAssignable(
     const travel = await getTravelTime(
       tenantId,
       other.destination_location_id,
-      leg.origin_location_id
+      leg.origin_location_id,
+      other.vehicle_type || leg.vehicle_type
     );
     if (
       conflictsWithTravel(

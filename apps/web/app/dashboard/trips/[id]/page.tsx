@@ -25,6 +25,13 @@ const LEG_STATUS_KEY: Record<string, string> = {
   delayed: "trips.dispatch.statusDelayed",
 };
 
+function invoiceVatBasisKey(priceIncludesVat: boolean | null | undefined): string {
+  if (priceIncludesVat === null || priceIncludesVat === undefined) {
+    return "trips.detail.vatCompanyDefault";
+  }
+  return priceIncludesVat ? "trips.detail.vatIncluded" : "trips.detail.vatAdded";
+}
+
 export default function TripDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
@@ -574,6 +581,7 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                       <tr>
                         <th>{t("trips.detail.colInvoice")}</th>
                         <th>{t("trips.detail.colStatus")}</th>
+                        <th>{t("trips.detail.colVatBasis")}</th>
                         <th>{t("trips.detail.colRevenueExVat")}</th>
                       </tr>
                     </thead>
@@ -588,6 +596,7 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                                 {inv.posted ? t("trips.detail.posted") : inv.status}
                               </span>
                             </td>
+                            <td className={styles.muted}>{t(invoiceVatBasisKey(inv.priceIncludesVat))}</td>
                             <td className={styles.mono}>{formatCurrency(inv.revenueExVat, lang)}</td>
                           </tr>
                         );

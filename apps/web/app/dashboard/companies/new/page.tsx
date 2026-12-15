@@ -25,6 +25,10 @@ export default function NewCompanyPage() {
     sellerVatNumber: "",
     sellerAddress: "",
     sellerLogoUrl: "",
+    fatooraApiUrl: "",
+    fatooraClientId: "",
+    fatooraClientSecret: "",
+    fatooraEnvironment: "sandbox",
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -56,7 +60,9 @@ export default function NewCompanyPage() {
     setSubmitting(true);
     setError("");
     try {
-      const tenant: any = await api.post("/tenants", form);
+      const payload: Record<string, unknown> = { ...form };
+      if (!form.fatooraClientSecret) delete payload.fatooraClientSecret;
+      const tenant: any = await api.post("/tenants", payload);
       router.push(`/dashboard/companies/${tenant.id}`);
     } catch (err: any) {
       setError(err.message || t("companies.new.createFailed"));
@@ -198,6 +204,59 @@ export default function NewCompanyPage() {
             placeholder="https://…/logo.png"
           />
           <span className={styles.fieldHint}>{t("companies.edit.sellerLogoHint")}</span>
+        </div>
+
+        <div className={styles.sectionTitle}>{t("companies.edit.fatooraTitle")}</div>
+        <p className={styles.sectionHint}>{t("companies.edit.fatooraHint")}</p>
+
+        <div className={styles.row}>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraApiUrl")}</label>
+            <input
+              className={styles.input}
+              name="fatooraApiUrl"
+              type="url"
+              value={form.fatooraApiUrl}
+              onChange={handleChange}
+              placeholder="https://…"
+            />
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraClientId")}</label>
+            <input
+              className={styles.input}
+              name="fatooraClientId"
+              value={form.fatooraClientId}
+              onChange={handleChange}
+            />
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraClientSecret")}</label>
+            <input
+              className={styles.input}
+              name="fatooraClientSecret"
+              type="password"
+              autoComplete="new-password"
+              value={form.fatooraClientSecret}
+              onChange={handleChange}
+            />
+            <span className={styles.fieldHint}>{t("companies.edit.fatooraClientSecretHint")}</span>
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraEnvironment")}</label>
+            <select
+              className={styles.select}
+              name="fatooraEnvironment"
+              value={form.fatooraEnvironment}
+              onChange={handleChange}
+            >
+              <option value="sandbox">{t("companies.edit.fatooraSandbox")}</option>
+              <option value="production">{t("companies.edit.fatooraProduction")}</option>
+            </select>
+          </div>
         </div>
 
         <div className={styles.actions}>

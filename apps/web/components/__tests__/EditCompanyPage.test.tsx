@@ -36,6 +36,14 @@ const MOCK_TENANT = {
     address: "Riyadh, Saudi Arabia",
     logoUrl: "https://cdn.example.com/logo.png",
   },
+  fatoora: {
+    apiUrl: "https://fatoora.example/api",
+    clientId: "client-1",
+    hasClientSecret: true,
+    environment: "production",
+    // Legacy responses must not cause the secret to be rendered either.
+    clientSecret: "stored-secret-must-not-leak",
+  },
 };
 
 beforeEach(() => {
@@ -56,6 +64,11 @@ describe("EditCompanyPage — seller details", () => {
       expect(screen.getByText("VAT number")).toBeDefined();
       expect(screen.getByText("Registered address")).toBeDefined();
       expect(screen.getByText("Invoice logo URL")).toBeDefined();
+      expect(screen.getByText("Fatoora / ZATCA integration")).toBeDefined();
+      expect(screen.getByText("Fatoora API URL")).toBeDefined();
+      expect(screen.getByText("Client ID")).toBeDefined();
+      expect(screen.getByText("Client secret")).toBeDefined();
+      expect(screen.getByText("Environment")).toBeDefined();
     });
   });
 
@@ -66,18 +79,26 @@ describe("EditCompanyPage — seller details", () => {
       const vatInput = document.querySelector('input[name="sellerVatNumber"]') as HTMLInputElement;
       const addressInput = document.querySelector('textarea[name="sellerAddress"]') as HTMLTextAreaElement;
       const logoInput = document.querySelector('input[name="sellerLogoUrl"]') as HTMLInputElement;
+      const apiUrlInput = document.querySelector('input[name="fatooraApiUrl"]') as HTMLInputElement;
+      const clientIdInput = document.querySelector('input[name="fatooraClientId"]') as HTMLInputElement;
+      const secretInput = document.querySelector('input[name="fatooraClientSecret"]') as HTMLInputElement;
+      const environmentInput = document.querySelector('select[name="fatooraEnvironment"]') as HTMLSelectElement;
 
       expect(legalNameInput?.value).toBe("Demo Transport Co Ltd");
       expect(vatInput?.value).toBe("300123456700003");
       expect(addressInput?.value).toBe("Riyadh, Saudi Arabia");
       expect(logoInput?.value).toBe("https://cdn.example.com/logo.png");
+      expect(apiUrlInput?.value).toBe("https://fatoora.example/api");
+      expect(clientIdInput?.value).toBe("client-1");
+      expect(secretInput?.value).toBe("");
+      expect(environmentInput?.value).toBe("production");
     });
   });
 
   it("includes seller fields in PATCH request on save", async () => {
     render(<EditCompanyPage />);
     await waitFor(() => {
-      expect(document.querySelector('input[name="sellerLegalName"]')).toBeDefined();
+      expect((document.querySelector('input[name="sellerLegalName"]') as HTMLInputElement | null)?.value).toBe("Demo Transport Co Ltd");
     });
     const saveButton = screen.getByText("Save Changes");
     fireEvent.click(saveButton);
@@ -89,7 +110,30 @@ describe("EditCompanyPage — seller details", () => {
           sellerVatNumber: "300123456700003",
           sellerAddress: "Riyadh, Saudi Arabia",
           sellerLogoUrl: "https://cdn.example.com/logo.png",
+          fatooraApiUrl: "https://fatoora.example/api",
+          fatooraClientId: "client-1",
+          fatooraEnvironment: "production",
         }),
+      );
+      expect(mockApiPatch.mock.calls[0][1]).not.toHaveProperty("fatooraClientSecret");
+    });
+  });
+
+  it("sends a non-empty replacement Fatoora secret", async () => {
+    render(<EditCompanyPage />);
+    await waitFor(() => {
+      expect((document.querySelector('input[name="fatooraClientId"]') as HTMLInputElement | null)?.value).toBe("client-1");
+    });
+
+    fireEvent.change(document.querySelector('input[name="fatooraClientSecret"]')!, {
+      target: { value: "replacement-secret" },
+    });
+    fireEvent.click(screen.getByText("Save Changes"));
+
+    await waitFor(() => {
+      expect(mockApiPatch).toHaveBeenCalledWith(
+        "/tenants/tenant-1",
+        expect.objectContaining({ fatooraClientSecret: "replacement-secret" }),
       );
     });
   });

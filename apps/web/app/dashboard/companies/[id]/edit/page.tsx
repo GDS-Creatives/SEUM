@@ -29,6 +29,12 @@ interface TenantData {
     address: string | null;
     logoUrl: string | null;
   };
+  fatoora?: {
+    apiUrl: string | null;
+    clientId: string | null;
+    hasClientSecret: boolean;
+    environment: "sandbox" | "production";
+  };
 }
 
 export default function EditCompanyPage() {
@@ -53,6 +59,10 @@ export default function EditCompanyPage() {
     sellerVatNumber: "",
     sellerAddress: "",
     sellerLogoUrl: "",
+    fatooraApiUrl: "",
+    fatooraClientId: "",
+    fatooraClientSecret: "",
+    fatooraEnvironment: "sandbox",
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -99,6 +109,12 @@ export default function EditCompanyPage() {
         sellerVatNumber: data.seller?.vatNumber || "",
         sellerAddress: data.seller?.address || "",
         sellerLogoUrl: data.seller?.logoUrl || "",
+        fatooraApiUrl: data.fatoora?.apiUrl || "",
+        fatooraClientId: data.fatoora?.clientId || "",
+        // Existing secrets are write-only: a blank field keeps the stored
+        // value, while entering a new value replaces it on save.
+        fatooraClientSecret: "",
+        fatooraEnvironment: data.fatoora?.environment || "sandbox",
       });
     } catch (err: any) {
       setFetchError(err.message || t("companies.edit.loadFailed"));
@@ -117,7 +133,9 @@ export default function EditCompanyPage() {
     setSubmitting(true);
     setSubmitError("");
     try {
-      await api.patch(`/tenants/${tenantId}`, form);
+      const payload: Record<string, unknown> = { ...form };
+      if (!form.fatooraClientSecret) delete payload.fatooraClientSecret;
+      await api.patch(`/tenants/${tenantId}`, payload);
       router.push(`/dashboard/companies/${tenantId}`);
     } catch (err: any) {
       setSubmitError(err.message || t("companies.edit.updateFailed"));
@@ -289,6 +307,59 @@ export default function EditCompanyPage() {
             placeholder="https://…/logo.png"
           />
           <span className={styles.fieldHint}>{t("companies.edit.sellerLogoHint")}</span>
+        </div>
+
+        <div className={styles.sectionTitle}>{t("companies.edit.fatooraTitle")}</div>
+        <p className={styles.sectionHint}>{t("companies.edit.fatooraHint")}</p>
+
+        <div className={styles.row}>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraApiUrl")}</label>
+            <input
+              className={styles.input}
+              name="fatooraApiUrl"
+              type="url"
+              value={form.fatooraApiUrl}
+              onChange={handleChange}
+              placeholder="https://…"
+            />
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraClientId")}</label>
+            <input
+              className={styles.input}
+              name="fatooraClientId"
+              value={form.fatooraClientId}
+              onChange={handleChange}
+            />
+          </div>
+        </div>
+
+        <div className={styles.row}>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraClientSecret")}</label>
+            <input
+              className={styles.input}
+              name="fatooraClientSecret"
+              type="password"
+              autoComplete="new-password"
+              value={form.fatooraClientSecret}
+              onChange={handleChange}
+            />
+            <span className={styles.fieldHint}>{t("companies.edit.fatooraClientSecretHint")}</span>
+          </div>
+          <div className={styles.field}>
+            <label className={styles.label}>{t("companies.edit.fatooraEnvironment")}</label>
+            <select
+              className={styles.select}
+              name="fatooraEnvironment"
+              value={form.fatooraEnvironment}
+              onChange={handleChange}
+            >
+              <option value="sandbox">{t("companies.edit.fatooraSandbox")}</option>
+              <option value="production">{t("companies.edit.fatooraProduction")}</option>
+            </select>
+          </div>
         </div>
 
         <div className={styles.toggleRow}>

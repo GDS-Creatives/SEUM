@@ -1,0 +1,75 @@
+# PDF Report Audit — 15 December 2026
+
+**Source:** `phase2pdfs/SEUM-Trips-Technical-Report-13-Dec-2026.pdf`
+**Code base:** `main` at `62c11dd` + the 15 December review-fix batch
+**Verification date:** 15 December 2026
+
+## How this audit was done
+
+- Every item in the PDF was traced to the current code and, where one exists, to a named automated test.
+- The full suites were run on 15 December 2026:
+  - Backend Jest: **843/843 passed** (78 suites)
+  - Web Vitest: **233/233 passed** (35 files)
+  - Backend and web `tsc --noEmit`: **PASS**
+  - Web production build: **PASS**
+- **Live verification is still pending.** `test.seumerp.com` runs the old build; the fixes are not deployed yet. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
+
+## A. Items the report marked FIXED
+
+| Item | Code status | Evidence |
+|---|---|---|
+| Uploads need login | **Confirmed** | `/uploads` uses the authenticated router; `uploads-security.test.ts` asserts 401 without a login and no `express.static` mount. |
+| Invalid IDs return 404, not 500 | **Confirmed** | `error-handler.test.ts` maps PostgreSQL `22P02` to 404 without leaking the DB message; `operations-route-order.test.ts` registers `/rate-cards/find` before `/rate-cards/:id`. |
+| Retired bus label | **Confirmed** | `bus-availability.test.ts` — MNO 1234 returns `retired`, not `in_maintenance`. |
+| Manual invoice VAT % per line; account 2200 | **Confirmed** | `invoice_line_items.vat_rate/vat_amount` (phase 12), line VAT shown in the invoice screen, and `accountingPostingService` resolves account `2200 VAT Payable`. |
+| Dispatch Day / Week / Month, Today / Today +2, overdue | **Confirmed** | `dispatch/__tests__/page.test.tsx` (shortcuts) and `viewUtils.test.ts` (Monday–Sunday week, full month); overdue label in `dispatch/page.tsx`. |
+| Departure pickup 4 h for international flight | **Confirmed + improved** | 4 h buffer is used; C3 now adds the drive time to the same calculation. `tripLegs.test.ts` covers the buffer and drive-time subtraction. |
+| Company Settings sections + ZATCA endpoints refuse until seller details | **Confirmed** | Settings cards exist; `zatca.test.ts` asserts `ZATCA_SELLER_CONFIG_REQUIRED` before QR/XML/clearance. |
+| Profitability list shows revenue/profit/margin/agent | **Confirmed** | `trip-profitability.test.ts` covers the list basis and agent columns. |
+
+## B. Open defects from the report
+
+| # | Status | What is actually true now |
+|---|---|---|
+| **B1** Leg count change refused | **Fixed** | Two-phase leg renumbering, stable matching, monotonic leg codes. `trips.test.ts` covers 3 → 5 legs and cancelled-leg preservation. |
+| **B2** Price change does not update draft invoice | **Fixed** | `updateTrip` refreshes every linked draft (manual or auto), rewrites only trip lines and recomputes totals; issued invoice logs a credit-note warning. `trip-pricing.test.ts`, `trips.test.ts`. |
+| **B3** Trip page profit 0.00 | **Fixed** | Trip financials and profitability list share one basis: posted invoice wins, otherwise selling price is expected revenue. `trip-profitability.test.ts`. |
+| **B4** Required vehicles mismatch | **Fixed** | Pax, vehicle type and required count are written to every open leg and fall back to the trip values in the API. `trips.test.ts`, `vehicle-requirements.test.ts`. |
+| **B5** Editing a driver returns 500 | **Fixed** | Camel-case → snake-case update map corrected; super-admin branch fixed; expiry alerts shown. `drivers.test.ts` (11/11). |
+| **B6** Rate cards not used / season not found | **Fixed** | Season resolves from the date by priority; agent override then season then base; New/Edit Trip has "Suggest from rate cards". `season.service.test.ts`, `rate-card.service.test.ts`, `trip-pricing.test.ts`. |
+| **B7** Trips page lists legs, not trips | **Partial** | One row per trip, search, status/type filters and pagination are in place (`trips/page.tsx` calls `/operations/trips`). **Missing:** date-range and agent filters. |
+| **B8** Breakdown form UUID / no affected legs | **Partial** | Trip dropdown, affected-legs list, "take bus out of dispatch" and free-bus suggestions are in place (`breakdowns/page.tsx`). **Missing:** maintenance-order link and per-leg reassignment. |
+| **B9** Duplicate buffer sections; Arabic-Indic digits | **Fixed** | One "Departure buffers" card; locale-aware formatting across the remaining screens. Settings page test + `format.test.ts`. |
+
+## C. Required changes
+
+| # | Status | Notes |
+|---|---|---|
+| **C1** Seller/ZATCA details in a Super Admin screen | **Fixed** | All seller and Fatoora fields are on the Super Admin company create/edit screens; Company Settings is read-only for company users; API strips the fields for non-super-admin writes; the Fatoora secret is write-only. `tenant-seller-details.test.ts`, `company-settings-auth.test.ts`, company page tests. **Live "Done when" (PDF shows seller + QR) still needs a run on the deployed build.** |
+| **C2** Seasons managed by Super Admin | **Fixed** | Season writes are Super Admin only; per-company CRUD at `/tenants/:id/seasons`; Company Settings seasons are view-only. `season-tenant-admin.test.ts` (4/4), `SeasonsCard.test.tsx`. |
+| **C3** Drive times by vehicle type + estimated defaults | **Fixed** | Per-type rows with generic fallback; distance estimate with 1.25 road factor and per-type speeds; form sends the vehicle type; driver conflicts use the assigned bus type. `travel-times.test.ts`, `travel-time-conflict.test.ts`, `TravelTimesCard.test.tsx`. **Live "Done when" (Madinah → JED 18:00 ≈ 09:30) still needs a run on the deployed build.** |
+| **C4** VAT inclusive/exclusive per invoice | **Fixed** | Explicit per-invoice basis, `NULL` follows company setting, draft toggle is a locked transaction, issued invoices locked, trip finance table and PDF show the basis. `invoices.test.ts` (NULL default, explicit false, atomic update), `trip-pricing.test.ts`, `trip-profitability.test.ts`, trip page VAT-basis test. |
+| **C5** Driver allowances at company-admin level | **Fixed** | Rules stay in Company Settings; completed legs create pending allowances; both payroll paths pay configured amounts, lock the period and allowance rows, join the correct driver ID, and refuse to regenerate approved/paid payroll. `trip-leg-workflow.test.ts`, `payroll.test.ts`, `driver-payroll.test.ts`. |
+
+## D. Missing functionality
+
+| # | Status | What exists / what is missing |
+|---|---|---|
+| **D1** Driver mobile flow | **Partial** | Driver sees today/tomorrow legs and can start → at pickup → picked up (actual pax) → complete, report a delay, and add an expense. **Missing:** receipt-photo upload and the group-leader contact/office confirmation detail. `schedules/__tests__/page.test.tsx` covers the status flow and pax prompt. |
+| **D2** Close trip checklist + lock | **Implemented, untested** | Close checks open legs, pending expenses and an issued invoice; closed trips are locked and reopen is finance-role only. No dedicated close/reopen test yet; needs a live run. |
+| **D3** Payments on invoices | **Implemented, backend tested** | `recordPayment` handles full/partial payments and rejects drafts; the invoice screen has the payment modal and balance. `invoices.test.ts`, `payment-posting.test.ts`. |
+| **D4** Driving hours and rest enforcement | **Implemented, tested** | Assignment checks daily driving, continuous driving and minimum rest against the company policy, with override reasons. `driver-driving-rest.test.ts`, `driving-rest-policy.test.ts`, assignment tests. |
+| **D5** Flight delay handling | **Not built** | No automatic leg recalculation when a flight time changes. |
+| **D6** Split a group across vehicles | **Not built** | A full-trip manifest prints, but no per-vehicle passenger split or per-vehicle manifest. |
+| **D7** AI dispatch | **Not built** | Assignment is manual. |
+| **D8** Partner (rented) vehicles | **Not built** | Only own fleet vehicles can be assigned. |
+| **D9** Agent portal | **Not built** | Agents have no login of their own. |
+| **D10** Operations reports | **Partial** | On-time %, delays by route/driver, bus/driver utilisation and CSV export exist in the trips report. **Missing:** empty kilometres, profit per agent/trip and Excel/PDF export. |
+
+## Bottom line
+
+- **Fixed and covered by automated tests:** A, B1–B6, B9, C1–C5.
+- **Partially fixed:** B7, B8, D1, D10.
+- **Implemented but still needs a live/automated run:** D2, D3, D4.
+- **Not built:** D5, D6, D7, D8, D9.
+- **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

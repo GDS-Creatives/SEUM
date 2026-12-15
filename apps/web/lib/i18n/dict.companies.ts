@@ -174,6 +174,15 @@ export const companiesEn: Record<string, string> = {
   "companies.edit.sellerAddressPh": "Street, city, postal code, country",
   "companies.edit.sellerLogoUrl": "Invoice logo URL",
   "companies.edit.sellerLogoHint": "Shown on the invoice PDF. Leave empty to use the company name.",
+  "companies.edit.fatooraTitle": "Fatoora / ZATCA integration",
+  "companies.edit.fatooraHint": "Optional credentials used to submit this company's invoices through Fatoora.",
+  "companies.edit.fatooraApiUrl": "Fatoora API URL",
+  "companies.edit.fatooraClientId": "Client ID",
+  "companies.edit.fatooraClientSecret": "Client secret",
+  "companies.edit.fatooraClientSecretHint": "Leave blank to keep the current secret. Enter a new value to set or replace it.",
+  "companies.edit.fatooraEnvironment": "Environment",
+  "companies.edit.fatooraSandbox": "Sandbox",
+  "companies.edit.fatooraProduction": "Production",
 
   // ─── Plans (dashboard/plans) ───
   "companies.plans.loading": "Loading plans...",
@@ -411,6 +420,15 @@ export const companiesAr: Record<string, string> = {
   "companies.edit.sellerAddressPh": "الشارع، المدينة، الرمز البريدي، الدولة",
   "companies.edit.sellerLogoUrl": "رابط شعار الفاتورة",
   "companies.edit.sellerLogoHint": "يظهر في ملف الفاتورة PDF. اتركه فارغاً لاستخدام اسم الشركة.",
+  "companies.edit.fatooraTitle": "ربط فاتورة / الزكاة والضريبة والجمارك",
+  "companies.edit.fatooraHint": "بيانات اعتماد اختيارية تُستخدم لإرسال فواتير هذه الشركة عبر فاتورة.",
+  "companies.edit.fatooraApiUrl": "رابط واجهة فاتورة",
+  "companies.edit.fatooraClientId": "معرّف العميل",
+  "companies.edit.fatooraClientSecret": "سر العميل",
+  "companies.edit.fatooraClientSecretHint": "اتركه فارغاً للاحتفاظ بالسر الحالي. أدخل قيمة جديدة لتعيينه أو استبداله.",
+  "companies.edit.fatooraEnvironment": "البيئة",
+  "companies.edit.fatooraSandbox": "تجريبي",
+  "companies.edit.fatooraProduction": "إنتاج",
 
   // ─── Plans (dashboard/plans) ───
   "companies.plans.loading": "جارٍ تحميل الباقات...",

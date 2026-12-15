@@ -118,7 +118,12 @@ export function mergeTripSettings(
     sellerLogoUrl: typeof patch.sellerLogoUrl === 'string' ? patch.sellerLogoUrl : base.sellerLogoUrl,
     fatooraApiUrl: typeof patch.fatooraApiUrl === 'string' ? patch.fatooraApiUrl : base.fatooraApiUrl,
     fatooraClientId: typeof patch.fatooraClientId === 'string' ? patch.fatooraClientId : base.fatooraClientId,
-    fatooraClientSecret: typeof patch.fatooraClientSecret === 'string' ? patch.fatooraClientSecret : base.fatooraClientSecret,
+    // Blank/null secret fields mean "unchanged" so redacted API responses and
+    // blank edit forms cannot accidentally erase the configured credential.
+    fatooraClientSecret:
+      typeof patch.fatooraClientSecret === 'string' && patch.fatooraClientSecret.length > 0
+        ? patch.fatooraClientSecret
+        : base.fatooraClientSecret,
     fatooraEnvironment: patch.fatooraEnvironment === 'production' || patch.fatooraEnvironment === 'sandbox'
       ? patch.fatooraEnvironment
       : base.fatooraEnvironment,

@@ -272,7 +272,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
 
   const invoiceRows = await query<any>(
     `SELECT i.id, i.invoice_number, i.customer_name, i.invoice_date, i.due_date,
-            i.status, i.subtotal, i.tax_amount, i.total, i.paid_amount,
+            i.status, i.subtotal, i.tax_amount, i.total, i.paid_amount, i.price_includes_vat,
             COALESCE((
               SELECT SUM(li.total) FROM invoice_line_items li
                WHERE li.invoice_id = i.id
@@ -333,6 +333,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
       taxAmount: money(r.tax_amount),
       total: money(r.total),
       paidAmount: money(r.paid_amount),
+      priceIncludesVat: r.price_includes_vat ?? null,
       revenueExVat: money(r.trip_revenue),
       tripSerialNumber: trip.trip_number,
     };

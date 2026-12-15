@@ -1,4 +1,4 @@
-import { query, queryOne } from '../db';
+import { query, queryOne, transaction } from '../db';
 import { NotFoundError, ConflictError } from '../utils/errors';
 
 interface PayrollRow {
@@ -51,6 +51,22 @@ export async function generatePayroll(tenantId: string, input: {
   driverIds?: string[]; baseSalaries?: Record<string, number>;
   tripRate: number;
 }) {
+  return transaction(async (client) => {
+    const query = async <T = any>(text: string, params?: any[]): Promise<T[]> => {
+      const result = await client.query(text, params);
+      return result.rows as T[];
+    };
+    const queryOne = async <T = any>(text: string, params?: any[]): Promise<T | null> => {
+      const result = await client.query(text, params);
+      return (result.rows[0] as T) || null;
+    };
+
+    // Serialize generation for this period and lock the allowance rows below so
+    // Accounting Payroll and Driver Payroll cannot claim the same allowance.
+    await query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [
+      `driver_payroll:${tenantId}:${input.periodStart}:${input.periodEnd}`,
+    ]);
+
   const drivers = await query<any>(
     `SELECT d.id, d.employee_code, u.name AS driver_name,
             COALESCE(d.base_salary, 3000) AS base_salary
@@ -62,34 +78,69 @@ export async function generatePayroll(tenantId: string, input: {
     input.driverIds ? [tenantId, input.driverIds] : [tenantId]
   );
 
+  // C5: a draft payroll may be regenerated with its own included allowances,
+  // but an approved/paid record must never be reset or used to claim them again.
+  const existingPayroll = await query<{ id: string; driver_id: string; status: string }>(
+    `SELECT id, driver_id, status
+       FROM driver_payroll
+      WHERE tenant_id = $1 AND period_start = $2 AND period_end = $3
+        AND deleted_at IS NULL AND driver_id = ANY($4::uuid[])
+       FOR UPDATE`,
+    [tenantId, input.periodStart, input.periodEnd, drivers.map((d) => d.id)]
+  );
+  const lockedPayroll = existingPayroll.find((row) => row.status === 'approved' || row.status === 'paid');
+  if (lockedPayroll) {
+    throw new ConflictError('Approved or paid payroll cannot be regenerated');
+  }
+  const existingPayrollIds = existingPayroll.map((row) => row.id);
+
   const tripCounts = await query<{ driver_id: string; count: string }>(
-    `SELECT driver_id, COUNT(*)::text AS count
-     FROM trips
-     WHERE tenant_id = $1 AND deleted_at IS NULL
-       AND status = 'completed' AND scheduled_date >= $2 AND scheduled_date <= $3
-       AND driver_id = ANY($4::uuid[])
-     GROUP BY driver_id`,
+    `SELECT d.id AS driver_id, COUNT(*)::text AS count
+       FROM trips t
+       JOIN drivers d ON d.user_id = t.driver_id AND d.tenant_id = t.tenant_id
+      WHERE t.tenant_id = $1 AND t.deleted_at IS NULL
+        AND t.status = 'completed' AND t.scheduled_date >= $2 AND t.scheduled_date <= $3
+        AND d.id = ANY($4::uuid[])
+      GROUP BY d.id`,
     [tenantId, input.periodStart, input.periodEnd, drivers.map((d) => d.id)]
   );
   const tripCountByDriver = new Map(tripCounts.map((r) => [r.driver_id, parseInt(r.count, 10)]));
 
   // C5: use the company's configured allowances (created when the matching leg
   // was completed) instead of a flat per-trip amount.
-  const allowanceTotals = await query<{ driver_id: string; total: string; count: string }>(
-    `SELECT da.driver_id, COALESCE(SUM(da.amount), 0)::text AS total, COUNT(*)::text AS count
-       FROM driver_allowances da
-       JOIN trip_legs tl ON tl.id = da.leg_id
-      WHERE da.tenant_id = $1 AND da.deleted_at IS NULL AND da.status = 'pending'
-        AND tl.status = 'completed'
-        AND tl.leg_date >= $2 AND tl.leg_date <= $3
-        AND da.driver_id = ANY($4::uuid[])
-      GROUP BY da.driver_id`,
-    [tenantId, input.periodStart, input.periodEnd, drivers.map((d) => d.id)]
+  const allowanceTotals = await query<{ driver_id: string; total: string; count: string; period_count: string }>(
+    `WITH locked_allowances AS (
+       SELECT da.id, da.driver_id, da.amount, da.status, da.payroll_id
+         FROM driver_allowances da
+         JOIN trip_legs tl ON tl.id = da.leg_id
+        WHERE da.tenant_id = $1 AND da.deleted_at IS NULL
+          AND da.status IN ('pending', 'included', 'paid')
+          AND tl.status = 'completed'
+          AND tl.leg_date >= $2 AND tl.leg_date <= $3
+          AND da.driver_id = ANY($4::uuid[])
+        FOR UPDATE OF da
+     )
+     SELECT driver_id,
+            COALESCE(SUM(amount) FILTER (
+              WHERE status = 'pending'
+                 OR (status = 'included' AND payroll_id = ANY($5::uuid[]))
+            ), 0)::text AS total,
+            COUNT(*) FILTER (
+              WHERE status = 'pending'
+                 OR (status = 'included' AND payroll_id = ANY($5::uuid[]))
+            )::text AS count,
+            COUNT(*)::text AS period_count
+       FROM locked_allowances
+      GROUP BY driver_id`,
+    [tenantId, input.periodStart, input.periodEnd, drivers.map((d) => d.id), existingPayrollIds]
   );
   const allowanceByDriver = new Map(allowanceTotals.map((r) => [r.driver_id, {
     total: parseFloat(r.total),
     count: parseInt(r.count, 10),
   }]));
+  // Only a period with no configured allowance rows at all uses the legacy
+  // per-trip rate. Included/paid rows cannot silently re-enable that fallback.
+  const hasConfiguredAllowances = allowanceTotals.some((r) => parseInt(r.period_count, 10) > 0);
 
   const results: any[] = [];
 
@@ -98,9 +149,8 @@ export async function generatePayroll(tenantId: string, input: {
 
     const tripCount = tripCountByDriver.get(driver.id) ?? 0;
     const configuredAllowance = allowanceByDriver.get(driver.id);
-    // Keep the flat rate as fallback only for companies with no allowance rows.
-    const tripAllowance = configuredAllowance && configuredAllowance.count > 0
-      ? configuredAllowance.total
+    const tripAllowance = hasConfiguredAllowances
+      ? (configuredAllowance?.total ?? 0)
       : tripCount * input.tripRate;
 
     const overtimeHours = tripCount > 30 ? (tripCount - 30) * 0.5 : 0;
@@ -160,6 +210,7 @@ export async function generatePayroll(tenantId: string, input: {
   }), { driverCount: 0, totalBaseSalary: 0, totalTripAllowance: 0, totalOvertimePay: 0, totalBonuses: 0, totalDeductions: 0, totalPayable: 0 });
 
   return { records: results, totals };
+  });
 }
 
 export async function listPayroll(tenantId: string, params: {

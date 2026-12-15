@@ -131,6 +131,30 @@ describe('WP 2.1.4 — travel-time-aware conflict detection', () => {
       expect(mockTx).toHaveBeenCalled();
     });
 
+    it('uses the assigned bus vehicle type for driver travel conflicts (C3)', async () => {
+      setupStandardMocks();
+      const baseQuery = mockQ.getMockImplementation()!;
+      mockQ.mockImplementation((sql: string, params: any[]) => {
+        const s = String(sql);
+        if (s.includes('a.driver_id = $1') && s.includes('LEFT JOIN buses b')) {
+          return Promise.resolve([{
+            id: 'other-leg', departure_time: '08:00', arrival_time: '09:00',
+            destination_location_id: 'loc-makkah', origin_location_id: 'loc-jeddah',
+            leg_date: '2027-01-15', trip_number: 'TR-0', trip_title: 'Earlier leg',
+            vehicle_type: 'Bus',
+          }]);
+        }
+        return baseQuery(sql, params);
+      });
+
+      await expect(
+        assignLegSlots(TID, 'leg-1', { slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }] }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      const travelLookup = mockQ1.mock.calls.find((c) => String(c[0]).includes('location_travel_times'));
+      expect(travelLookup![1]).toEqual([TID, 'loc-makkah', 'loc-jeddah', 'Bus']);
+    });
+
     it('rejects partial slots without override reason', async () => {
       setupStandardMocks();
       mockQ1.mockImplementation((sql: string) => {

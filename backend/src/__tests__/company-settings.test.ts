@@ -65,6 +65,19 @@ describe('updateCompanySettings', () => {
   });
 });
 
+describe('Fatoora secret merging', () => {
+  it('keeps an existing secret for blank or redacted null patches', () => {
+    const current = { ...service.DEFAULT_TRIP_SETTINGS, fatooraClientSecret: 'existing-secret' };
+    expect(service.mergeTripSettings(current, { fatooraClientSecret: '' }).fatooraClientSecret).toBe('existing-secret');
+    expect(service.mergeTripSettings(current, { fatooraClientSecret: null }).fatooraClientSecret).toBe('existing-secret');
+  });
+
+  it('sets or replaces a secret when a non-empty value is provided', () => {
+    const current = { ...service.DEFAULT_TRIP_SETTINGS, fatooraClientSecret: 'existing-secret' };
+    expect(service.mergeTripSettings(current, { fatooraClientSecret: 'replacement' }).fatooraClientSecret).toBe('replacement');
+  });
+});
+
 describe('settings validation', () => {
   it('accepts a partial trip patch', () => {
     expect(tripSettingsPatchSchema.parse({ legStartWindowMin: 120 })).toEqual({ legStartWindowMin: 120 });
@@ -86,6 +99,18 @@ describe('settings validation', () => {
     expect(tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'block' })).toEqual({ drivingRestOverridePolicy: 'block' });
     expect(tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'allow_with_reason' })).toEqual({ drivingRestOverridePolicy: 'allow_with_reason' });
     expect(() => tripSettingsPatchSchema.parse({ drivingRestOverridePolicy: 'always_allow' })).toThrow();
+  });
+
+  it('accepts all Fatoora fields and validates the environment', () => {
+    const patch = {
+      fatooraApiUrl: 'https://fatoora.example/api',
+      fatooraClientId: 'client-1',
+      fatooraClientSecret: 'secret',
+      fatooraEnvironment: 'production',
+    };
+    expect(tripSettingsPatchSchema.parse(patch)).toEqual(patch);
+    expect(tripSettingsPatchSchema.parse({ fatooraEnvironment: 'sandbox' })).toEqual({ fatooraEnvironment: 'sandbox' });
+    expect(() => tripSettingsPatchSchema.parse({ fatooraEnvironment: 'staging' })).toThrow();
   });
 
   it('rejects unknown keys', () => {

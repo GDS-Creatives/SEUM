@@ -490,7 +490,7 @@ export default function CompanySettingsPage() {
               <TextField
                 id="fatoora-client-secret"
                 label={t("settings.trip.fatoora.clientSecret")}
-                value={form.fatooraClientSecret}
+                value={null}
                 type="password"
                 disabled
                 onChange={(value) => update({ fatooraClientSecret: value })}

@@ -33,10 +33,17 @@ export function stripSuperAdminOnlyFields<T extends Record<string, unknown>>(
   return cleaned as T;
 }
 
+function redactFatooraClientSecret(settings: { trip: companySettingsService.TripSettings }) {
+  return {
+    ...settings,
+    trip: { ...settings.trip, fatooraClientSecret: null },
+  };
+}
+
 export async function getCompanySettings(req: Request, res: Response, next: NextFunction) {
   try {
     const settings = await companySettingsService.getCompanySettings(req.user!.tenantId);
-    return sendSuccess(res, settings);
+    return sendSuccess(res, redactFatooraClientSecret(settings));
   } catch (err) {
     return next(err);
   }
@@ -51,7 +58,7 @@ export async function updateCompanySettings(req: Request, res: Response, next: N
       trip,
       req.user!.userId
     );
-    return sendSuccess(res, settings, 'Company settings updated');
+    return sendSuccess(res, redactFatooraClientSecret(settings), 'Company settings updated');
   } catch (err) {
     return next(err);
   }

@@ -158,6 +158,25 @@ describe('getTripFinancials (B3)', () => {
     expect(result.summary.profit).toBe(3400); // 4000 - 500 - 100
     expect(result.summary.marginPercent).toBe(85);
   });
+
+  it('exposes each invoice VAT basis and preserves NULL company defaults (C4)', async () => {
+    mockQueryOne.mockResolvedValueOnce(tripRow());
+    const invoice = (id: string, basis: boolean | null) => ({
+      id, invoice_number: `INV-${id}`, customer_name: 'Al Noor',
+      invoice_date: '2026-12-01', due_date: '2026-12-16', status: 'draft',
+      subtotal: '4000.00', tax_amount: '600.00', total: '4600.00', paid_amount: '0',
+      trip_revenue: '4000.00', price_includes_vat: basis,
+    });
+    mockQuery
+      .mockResolvedValueOnce([invoice('inclusive', true), invoice('exclusive', false), invoice('default', null)])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.invoices.map((inv) => inv.priceIncludesVat)).toEqual([true, false, null]);
+    expect(mockQuery.mock.calls[0][0]).toContain('i.price_includes_vat');
+  });
 });
 
 describe('getProfitAnalytics', () => {

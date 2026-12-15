@@ -1,4 +1,8 @@
-import { updateCompanySettings as handler, stripSuperAdminOnlyFields } from '../controllers/settingsController';
+import {
+  getCompanySettings as getHandler,
+  updateCompanySettings as handler,
+  stripSuperAdminOnlyFields,
+} from '../controllers/settingsController';
 import * as companySettingsService from '../services/companySettingsService';
 
 jest.mock('../services/companySettingsService', () => ({
@@ -6,6 +10,7 @@ jest.mock('../services/companySettingsService', () => ({
   updateCompanySettings: jest.fn(),
 }));
 
+const mockGet = companySettingsService.getCompanySettings as jest.Mock;
 const mockUpdate = companySettingsService.updateCompanySettings as jest.Mock;
 
 function fakeRes() {
@@ -24,10 +29,48 @@ function fakeReq(body: any, roles: string[]) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockGet.mockResolvedValue({ trip: {} });
   mockUpdate.mockResolvedValue({ trip: {} });
 });
 
 describe('C1 — seller and ZATCA details are Super Admin only', () => {
+  it('never returns the stored Fatoora secret from settings reads', async () => {
+    mockGet.mockResolvedValue({
+      trip: {
+        fatooraApiUrl: 'https://fatoora.example/api',
+        fatooraClientId: 'client-1',
+        fatooraClientSecret: 'stored-secret-must-not-leak',
+        fatooraEnvironment: 'production',
+      },
+    });
+    const res = fakeRes();
+    const next = jest.fn();
+
+    await getHandler(fakeReq({}, ['company_admin']), res, next);
+
+    const response = res.json.mock.calls[0][0];
+    expect(response.data.trip).toEqual({
+      fatooraApiUrl: 'https://fatoora.example/api',
+      fatooraClientId: 'client-1',
+      fatooraClientSecret: null,
+      fatooraEnvironment: 'production',
+    });
+    expect(JSON.stringify(response)).not.toContain('stored-secret-must-not-leak');
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('redacts the Fatoora secret from settings update responses', async () => {
+    mockUpdate.mockResolvedValue({ trip: { fatooraClientSecret: 'stored-secret-must-not-leak' } });
+    const res = fakeRes();
+    const next = jest.fn();
+
+    await handler(fakeReq({ trip: { vatRate: 15 } }, ['company_admin']), res, next);
+
+    expect(res.json.mock.calls[0][0].data.trip.fatooraClientSecret).toBeNull();
+    expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain('stored-secret-must-not-leak');
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('strips seller and Fatoora fields for a company admin', () => {
     const stripped = stripSuperAdminOnlyFields(
       {
