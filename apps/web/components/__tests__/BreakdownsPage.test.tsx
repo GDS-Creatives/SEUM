@@ -164,6 +164,30 @@ describe("BreakdownsPage", () => {
   });
 
   it("calls suggest-vehicles API when 'Suggest Replacement' is clicked", async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/operations/trips/t1")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: {
+              legs: [{
+                id: "l2", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah",
+                status: "scheduled", legDate: "2026-12-20", departureTime: "08:00",
+                arrivalTime: "10:00", passengerCount: 10, vehicleType: "Coaster",
+              }],
+            },
+          }),
+        });
+      }
+      if (url.includes("/maintenance/breakdowns")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BREAKDOWNS, meta: { total: 2 } }) });
+      }
+      if (url.includes("/fleet/buses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BUSES }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
     render(<BreakdownsPage />);
     await waitFor(() => {
       expect(screen.getAllByText("Suggest Replacement").length).toBeGreaterThanOrEqual(1);
@@ -174,6 +198,121 @@ describe("BreakdownsPage", () => {
         expect.stringContaining("/operations/trips/suggest-vehicles"),
         expect.any(Object),
       );
+    });
+    const call = mockFetch.mock.calls.find((c) => String(c[0]).includes("/operations/trips/suggest-vehicles"));
+    expect(String(call![0])).toContain("pax=10");
+    expect(String(call![0])).toContain("legDate=2026-12-20");
+    expect(String(call![0])).toContain("excludeLegId=l2");
+  });
+
+  it("creates a linked maintenance order from a breakdown", async () => {
+    render(<BreakdownsPage />);
+    await waitFor(() => {
+      expect(screen.getAllByText("Create Maintenance Order").length).toBeGreaterThanOrEqual(1);
+    });
+    fireEvent.click(screen.getAllByText("Create Maintenance Order")[0]);
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/maintenance/breakdowns/bd1/maintenance-order"),
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("links the breakdown row to its maintenance order", async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/maintenance/breakdowns")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: [{
+              ...MOCK_BREAKDOWNS[0],
+              maintenanceTaskId: "mt1",
+              maintenanceTask: { id: "mt1", status: "scheduled" },
+            }],
+            meta: { total: 1 },
+          }),
+        });
+      }
+      if (url.includes("/fleet/buses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BUSES }) });
+      }
+      if (url.includes("/operations/trips")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_TRIPS }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+    render(<BreakdownsPage />);
+    await waitFor(() => {
+      const link = screen.getByText(/Maintenance Order/).closest("a");
+      expect(link?.getAttribute("href")).toBe("/dashboard/maintenance/mt1");
+    });
+  });
+
+  it("reassigns a replacement bus on an affected leg", async () => {
+    const legs = [
+      { id: "l1", legCode: "TR-2026-0001-S1", origin: "Makkah", destination: "Madinah", status: "completed" },
+      {
+        id: "l2", tripId: "t1", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah",
+        status: "scheduled", legDate: "2026-12-20", departureTime: "08:00", arrivalTime: "10:00",
+        requiredVehicleCount: 1, passengerCount: 10, vehicleType: "Coaster",
+        assignments: [{ id: "a1", busId: "b1", driverId: "drv1", plateNumber: "ABC 1234" }],
+      },
+    ];
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/operations/trips/t1")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { legs } }) });
+      }
+      if (url.includes("/operations/buses/availability")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: [
+              { id: "b1", plateNumber: "ABC 1234", make: "Toyota", model: "Coaster", vehicleType: "Coaster", capacitySeated: 29, is_active: true, status: "in_maintenance" },
+              { id: "b2", plateNumber: "XYZ 5678", make: "Hino", model: "RK", vehicleType: "Coaster", capacitySeated: 45, is_active: true, status: "available" },
+            ],
+          }),
+        });
+      }
+      if (url.includes("/operations/drivers/availability")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: { drivers: [{ id: "drv1", name: "Salem", availability: "available", licenseStatus: "valid" }] },
+          }),
+        });
+      }
+      if (url.includes("/operations/trip-legs/l2/assign-slots")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: {} }) });
+      }
+      if (url.includes("/maintenance/breakdowns")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BREAKDOWNS, meta: { total: 2 } }) });
+      }
+      if (url.includes("/fleet/buses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BUSES }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<BreakdownsPage />);
+    await waitFor(() => expect(screen.getByText("Show Legs")).toBeDefined());
+    fireEvent.click(screen.getByText("Show Legs"));
+    await waitFor(() => expect(screen.getByText("TR-2026-0001-S2")).toBeDefined());
+
+    fireEvent.click(screen.getByText("Reassign"));
+    await waitFor(() => expect(screen.getByText("Edit Leg Assignment")).toBeDefined());
+    const dialog = screen.getByRole("dialog");
+    const selects = dialog.querySelectorAll("select");
+    fireEvent.change(selects[0], { target: { value: "b2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
+
+    await waitFor(() => {
+      const call = mockFetch.mock.calls.find((c) => String(c[0]).includes("/operations/trip-legs/l2/assign-slots"));
+      expect(call).toBeDefined();
+      expect(call![1]).toEqual(expect.objectContaining({ method: "POST" }));
+      expect(JSON.parse(call![1].body)).toEqual({
+        slots: [{ slotIndex: 0, busId: "b2", driverId: "drv1" }],
+      });
     });
   });
 

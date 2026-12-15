@@ -52,6 +52,17 @@ export async function resolveBreakdown(req: Request, res: Response, next: NextFu
   } catch (err) { next(err); }
 }
 
+export async function createMaintenanceOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await breakdownService.createMaintenanceOrder(
+      req.user!.tenantId,
+      req.params.id,
+      req.user!.id
+    );
+    sendSuccess(res, result, 'Maintenance order linked');
+  } catch (err) { next(err); }
+}
+
 export async function heatmap(req: Request, res: Response, next: NextFunction) {
   try {
     const result = await breakdownService.getHeatmap(req.user!.tenantId);

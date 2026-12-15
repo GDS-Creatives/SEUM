@@ -970,6 +970,11 @@ export const maintenanceEn: Record<string, string> = {
   "maintenance.breakdowns.replacementBuses": "Replacement Buses",
   "maintenance.breakdowns.noLegs": "No legs found",
   "maintenance.breakdowns.seats": "seats",
+  "maintenance.breakdowns.createOrder": "Create Maintenance Order",
+  "maintenance.breakdowns.creatingOrder": "Creating Order...",
+  "maintenance.breakdowns.maintenanceOrder": "Maintenance Order",
+  "maintenance.breakdowns.orderFailed": "Failed to create maintenance order",
+  "maintenance.breakdowns.reassignLeg": "Reassign",
 
   // ─── Maintenance costs (dashboard/maintenance/costs) ───
   "maintenance.costs.st.pending": "Pending",
@@ -1192,6 +1197,11 @@ export const maintenanceAr: Record<string, string> = {
   "maintenance.breakdowns.replacementBuses": "الحافلات البديلة",
   "maintenance.breakdowns.noLegs": "لا توجد مراحل",
   "maintenance.breakdowns.seats": "مقعد",
+  "maintenance.breakdowns.createOrder": "إنشاء أمر صيانة",
+  "maintenance.breakdowns.creatingOrder": "جارٍ إنشاء أمر الصيانة…",
+  "maintenance.breakdowns.maintenanceOrder": "أمر الصيانة",
+  "maintenance.breakdowns.orderFailed": "تعذر إنشاء أمر الصيانة",
+  "maintenance.breakdowns.reassignLeg": "إعادة التعيين",
 
   // ─── تكاليف الصيانة ───
   "maintenance.costs.st.pending": "قيد الانتظار",

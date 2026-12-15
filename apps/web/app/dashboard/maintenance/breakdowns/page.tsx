@@ -1,7 +1,9 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
-import { List, Plus, Map as MapIcon, AlertTriangle, Wrench, MapPin, Truck, User2, DollarSign, CheckCircle2, Send } from "lucide-react";
+import Link from "next/link";
+import { List, Plus, Map as MapIcon, AlertTriangle, Wrench, MapPin, Truck, User2, DollarSign, CheckCircle2, Send, ClipboardList } from "lucide-react";
 import { useLanguage, formatNumber, localeOf } from "@/lib/i18n";
+import LegAssignModal from "@/components/LegAssignModal";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -23,6 +25,9 @@ const STATUS_COLORS: Record<string, string> = {
 };
 const STATUS_KEYS: Record<string, string> = {
   reported: "maintenance.breakdowns.st.reported", dispatched: "maintenance.breakdowns.st.dispatched", in_progress: "maintenance.status.inProgress", resolved: "maintenance.breakdowns.st.resolved",
+};
+const TASK_STATUS_KEYS: Record<string, string> = {
+  scheduled: "maintenance.status.scheduled", in_progress: "maintenance.status.inProgress", completed: "maintenance.status.completed", cancelled: "maintenance.status.cancelled",
 };
 
 function getToken() {
@@ -72,6 +77,11 @@ export default function BreakdownsPage() {
   const [replacementSuggestions, setReplacementSuggestions] = useState<any[]>([]);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [busOutOfDispatchId, setBusOutOfDispatchId] = useState<string | null>(null);
+
+  // B8 workflow: linked maintenance order + per-leg reassignment
+  const [creatingOrderId, setCreatingOrderId] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState("");
+  const [reassignLeg, setReassignLeg] = useState<any>(null);
 
   // Heatmap state
   const [heatmap, setHeatmap] = useState<any>({ locations: [] });
@@ -217,18 +227,44 @@ export default function BreakdownsPage() {
 
   // ── Workflow enhancements (10 Dec report) ──
 
+  async function fetchTripLegs(tripId: string) {
+    const token = getToken();
+    const res = await fetch(`${API}/operations/trips/${tripId}`, { headers: { Authorization: `Bearer ${token}` } });
+    const data = await res.json();
+    return data.success ? (data.data?.legs || []) : [];
+  }
+
   async function toggleLegs(row: any) {
     if (expandedId === row.id) { setExpandedId(null); return; }
     setExpandedId(row.id);
     if (!row.tripId) { setAffectedLegs([]); return; }
     setLegsLoading(true);
+    try { setAffectedLegs(await fetchTripLegs(row.tripId)); } catch { setAffectedLegs([]); }
+    setLegsLoading(false);
+  }
+
+  async function createMaintenanceOrder(row: any) {
+    setCreatingOrderId(row.id);
+    setOrderError("");
     const token = getToken();
     try {
-      const res = await fetch(`${API}/operations/trips/${row.tripId}`, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await fetch(`${API}/maintenance/breakdowns/${row.id}/maintenance-order`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const data = await res.json();
-      if (data.success) setAffectedLegs(data.data?.legs || []);
-    } catch { setAffectedLegs([]); }
-    setLegsLoading(false);
+      if (!data.success) { setOrderError(data.error?.message || t("maintenance.breakdowns.orderFailed")); return; }
+      fetchBreakdowns();
+    } catch { setOrderError(t("maintenance.common.networkError")); }
+    setCreatingOrderId(null);
+  }
+
+  async function handleLegReassigned() {
+    const tripId = reassignLeg?.tripId || breakdowns.find((b: any) => b.id === expandedId)?.tripId;
+    if (tripId) {
+      try { setAffectedLegs(await fetchTripLegs(tripId)); } catch {}
+    }
+    fetchBreakdowns();
   }
 
   async function takeBusOutOfDispatch(row: any) {
@@ -249,9 +285,31 @@ export default function BreakdownsPage() {
     setSuggestLoading(true);
     const token = getToken();
     try {
-      const res = await fetch(`${API}/operations/trips/suggest-vehicles?trip_id=${row.tripId || ""}&pageSize=5`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!row.tripId) { setReplacementSuggestions([]); return; }
+      let legs = expandedId === row.id ? affectedLegs : [];
+      if (legs.length === 0) {
+        legs = await fetchTripLegs(row.tripId);
+        setExpandedId(row.id);
+        setAffectedLegs(legs);
+      }
+      const leg = legs.find((l: any) => !["completed", "cancelled"].includes(l.status)) || legs[0];
+      if (!leg) { setReplacementSuggestions([]); return; }
+      const params = new URLSearchParams({
+        pax: String(leg.passengerCount || 0),
+        legDate: leg.legDate || new Date().toISOString().slice(0, 10),
+        excludeLegId: leg.id,
+      });
+      if (leg.vehicleType) params.set("vehicleType", leg.vehicleType);
+      if (leg.departureTime) params.set("departureTime", String(leg.departureTime).slice(0, 5));
+      if (leg.arrivalTime) params.set("arrivalTime", String(leg.arrivalTime).slice(0, 5));
+      const res = await fetch(`${API}/operations/trips/suggest-vehicles?${params}`, { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
-      if (data.success) setReplacementSuggestions(data.data || []);
+      if (data.success) {
+        const payload = data.data;
+        setReplacementSuggestions(Array.isArray(payload) ? payload : (payload?.suggestedVehicles || []));
+      } else {
+        setReplacementSuggestions([]);
+      }
     } catch { setReplacementSuggestions([]); }
     setSuggestLoading(false);
   }
@@ -291,6 +349,8 @@ export default function BreakdownsPage() {
               {Object.keys(SEVERITY_COLORS).map((s) => <option key={s} value={s}>{t(SEVERITY_KEYS[s] || s)}</option>)}
             </select>
           </div>
+
+          {orderError && <div className={styles.error}>{orderError}</div>}
 
           {loading ? <div className={styles.loading}>{t("maintenance.breakdowns.loading")}</div> : (
             <div className={styles.tableWrap}>
@@ -357,6 +417,16 @@ export default function BreakdownsPage() {
                           <button className={styles.workflowBtn} onClick={() => suggestReplacement(b)} disabled={suggestLoading}>
                             <Wrench size={10} /> {t("maintenance.breakdowns.suggestReplacement")}
                           </button>
+                          {b.maintenanceTaskId ? (
+                            <Link href={`/dashboard/maintenance/${b.maintenanceTaskId}`} className={styles.workflowBtn}>
+                              <ClipboardList size={10} /> {t("maintenance.breakdowns.maintenanceOrder")}
+                              {b.maintenanceTask?.status ? ` · ${t(TASK_STATUS_KEYS[b.maintenanceTask.status] || b.maintenanceTask.status)}` : ""}
+                            </Link>
+                          ) : (
+                            <button className={styles.workflowBtn} onClick={() => createMaintenanceOrder(b)} disabled={creatingOrderId === b.id}>
+                              <ClipboardList size={10} /> {creatingOrderId === b.id ? t("maintenance.breakdowns.creatingOrder") : t("maintenance.breakdowns.createOrder")}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -373,6 +443,11 @@ export default function BreakdownsPage() {
                                   <span className={styles.legCode}>{leg.legCode || leg.id}</span>
                                   <span>{leg.origin} → {leg.destination}</span>
                                   <span className={styles.legStatus}>{leg.status}</span>
+                                  {!["completed", "cancelled"].includes(leg.status) && (
+                                    <button type="button" className={styles.workflowBtn} onClick={() => setReassignLeg({ ...leg, assignments: leg.assignments || [] })}>
+                                      <Wrench size={10} /> {t("maintenance.breakdowns.reassignLeg")}
+                                    </button>
+                                  )}
                                 </div>
                               ))}
                             </div>
@@ -517,6 +592,15 @@ export default function BreakdownsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {reassignLeg && (
+        <LegAssignModal
+          open={true}
+          onClose={() => setReassignLeg(null)}
+          leg={reassignLeg}
+          onAssigned={handleLegReassigned}
+        />
       )}
 
       {actionRow && actionType === "resolve" && (

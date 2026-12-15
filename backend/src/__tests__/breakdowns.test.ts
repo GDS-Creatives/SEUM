@@ -115,6 +115,69 @@ describe('state machine', () => {
   });
 });
 
+describe('createMaintenanceOrder', () => {
+  const LINKED = {
+    ...ROW,
+    maintenance_task_id: 'mt1',
+    maintenance_task_type: 'engine_service',
+    maintenance_task_status: 'scheduled',
+    maintenance_task_priority: 'high',
+    maintenance_task_scheduled_date: '2026-08-12',
+    maintenance_task_assigned_mechanic: 'Ali',
+  };
+
+  it('creates a workshop order from the breakdown and links it', async () => {
+    mockQ1
+      .mockResolvedValueOnce({
+        id: BRID, bus_id: BID, breakdown_type: 'engine_failure',
+        description: 'Engine stalled', location: 'Route 40 - KM 210',
+        severity: 'high', dispatched_mechanic: 'Ali', maintenance_task_id: null,
+      })
+      .mockResolvedValueOnce(LINKED);
+
+    const { createMaintenanceOrder } = require('../services/breakdownService');
+    const b = await createMaintenanceOrder(TID, BRID, UID);
+
+    expect(b.maintenanceTaskId).toBe('mt1');
+    expect(b.maintenanceTask).toEqual({
+      id: 'mt1', taskType: 'engine_service', status: 'scheduled',
+      priority: 'high', scheduledDate: '2026-08-12', assignedMechanic: 'Ali',
+    });
+    expect(mockQ).toHaveBeenCalledTimes(2);
+    const insertSql = String(mockQ.mock.calls[0][0]);
+    const insertParams = mockQ.mock.calls[0][1];
+    expect(insertSql).toContain('INSERT INTO maintenance_tasks');
+    expect(insertParams[2]).toBe(BID);
+    expect(insertParams[3]).toBe('engine_service');
+    expect(insertParams[4]).toContain('Route 40 - KM 210');
+    expect(insertParams[5]).toBe('high');
+    expect(insertParams[7]).toBe('Ali');
+    expect(String(mockQ.mock.calls[1][0])).toContain('UPDATE breakdown_reports');
+    expect(mockQ.mock.calls[1][1][1]).toBe(BRID);
+  });
+
+  it('is idempotent when a maintenance order is already linked', async () => {
+    mockQ1
+      .mockResolvedValueOnce({
+        id: BRID, bus_id: BID, breakdown_type: 'engine_failure',
+        description: null, location: 'X', severity: 'low',
+        dispatched_mechanic: null, maintenance_task_id: 'mt1',
+      })
+      .mockResolvedValueOnce(LINKED);
+
+    const { createMaintenanceOrder } = require('../services/breakdownService');
+    const b = await createMaintenanceOrder(TID, BRID, UID);
+    expect(b.maintenanceTaskId).toBe('mt1');
+    expect(mockQ).not.toHaveBeenCalled();
+  });
+
+  it('throws when the breakdown does not exist', async () => {
+    mockQ1.mockResolvedValueOnce(null);
+    const { createMaintenanceOrder } = require('../services/breakdownService');
+    await expect(createMaintenanceOrder(TID, 'nope', UID)).rejects.toThrow('Breakdown report not found');
+  });
+});
+
 describe('getHeatmap', () => {
   it('groups breakdowns by location with counts', async () => {
     mockQ.mockResolvedValue([
