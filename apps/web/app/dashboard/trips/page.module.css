@@ -9,13 +9,14 @@
 .calendarBtn { background: var(--color-surface); color: var(--color-text); border: 1px solid var(--color-border); }
 .calendarBtn:hover { background: var(--color-hover); }
 
-.filters { display: flex; gap: 10px; margin-bottom: 16px; }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
 .searchWrap { position: relative; flex: 1; max-width: 280px; }
 .searchIcon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--color-text-tertiary); pointer-events: none; }
 .searchInput { width: 100%; padding: 8px 10px 8px 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 12px; outline: none; }
 .searchInput:focus { border-color: var(--color-primary); }
 .filterSelect { display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
 .filterSelect select { padding: 8px 0; border: none; background: transparent; color: var(--color-text); font-size: 12px; outline: none; cursor: pointer; }
+.dateInput { padding: 7px 0; border: none; background: transparent; color: var(--color-text); font-size: 12px; outline: none; }
 
 .tableWrap { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
 .table { width: 100%; border-collapse: collapse; font-size: 12px; }

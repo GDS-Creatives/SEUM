@@ -4,3 +4,4 @@
 2026-12-15 - ran all 5 migrations on the configured Supabase DB (phase14/15/17, fix-draft-invoices, fix-leg-vehicles) and re-ran them - PASS - 4 draft invoices corrected, 4 trips/11 legs backfilled, second pass 0 changes, schema/FK/index verified
 2026-12-15 - added small client summary report docs/client/CLIENT-PROGRESS-2026-12-15.md covering the 13 Dec PDF status, changes, verification and deployment state
 2026-12-15 - fixed VPS backend crash (ERR_MODULE_NOT_FOUND packages/shared/src/tripLegs): @seum/shared now compiles to dist/index.js with prebuild/predev/pretest hooks; also fixed varchar=uuid in document-expiry notification SQL - PASS - backend 843/843, web 233/233, both tsc, web build PASS; live notification SQL verified
+2026-12-15 - B7 complete: trips list date-range (startDate/endDate) + agent filter (agentId) in API and web UI with i18n and tests - PASS - backend trips.test.ts 36/36, web TripsPage.test.tsx 7/7, tsc PASS, i18n check PASS

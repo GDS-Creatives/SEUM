@@ -637,6 +637,7 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
   mapFilter('bus_id')(queryParams.busId);
   mapFilter('route_id')(queryParams.routeId);
   mapFilter('driver_id')(queryParams.driverId);
+  mapFilter('agent_id')(queryParams.agentId);
   if (queryParams.startDate) { conditions.push(`t.scheduled_date >= $${idx++}`); params.push(queryParams.startDate); }
   if (queryParams.endDate) { conditions.push(`t.scheduled_date <= $${idx++}`); params.push(queryParams.endDate); }
   if (queryParams.search) {

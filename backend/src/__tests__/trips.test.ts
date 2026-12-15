@@ -381,6 +381,23 @@ describe("listTrips", () => {
     expect(row.progress.completionPercent).toBe(33);
     expect(row.progress.assignmentPercent).toBe(100);
   });
+
+  it("applies date-range and agent filters", async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 0 });
+    mockQuery.mockResolvedValueOnce([]);
+
+    await listTrips(TID, {
+      page: 1, pageSize: 20,
+      startDate: "2026-07-01", endDate: "2026-07-31", agentId: "agent-1",
+    } as any);
+
+    const countSql = String(mockQueryOne.mock.calls[0][0]);
+    const countParams = mockQueryOne.mock.calls[0][1];
+    expect(countSql).toContain("t.agent_id = $2");
+    expect(countSql).toContain("t.scheduled_date >= $3");
+    expect(countSql).toContain("t.scheduled_date <= $4");
+    expect(countParams.slice(0, 4)).toEqual([TID, "agent-1", "2026-07-01", "2026-07-31"]);
+  });
 });
 
 describe("getTripById", () => {

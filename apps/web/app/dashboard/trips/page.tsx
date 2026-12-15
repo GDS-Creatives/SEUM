@@ -14,10 +14,14 @@ export default function TripsPage() {
   const router = useRouter();
   const { lang, t } = useLanguage();
   const [trips, setTrips] = useState<any[]>([]);
+  const [agents, setAgents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [agentFilter, setAgentFilter] = useState("");
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const pageSize = 20;
@@ -30,6 +34,9 @@ export default function TripsPage() {
       if (search) params.set("search", search);
       if (statusFilter) params.set("status", statusFilter);
       if (typeFilter) params.set("tripType", typeFilter);
+      if (startDate) params.set("startDate", startDate);
+      if (endDate) params.set("endDate", endDate);
+      if (agentFilter) params.set("agentId", agentFilter);
 
       // Trip-level list: one row per trip, not per leg, so a trip with five
       // legs appears once and can be opened directly.
@@ -44,7 +51,24 @@ export default function TripsPage() {
     } catch {} finally { setLoading(false); }
   }
 
-  useEffect(() => { fetchData(); }, [page, search, statusFilter, typeFilter]);
+  useEffect(() => { fetchData(); }, [page, search, statusFilter, typeFilter, startDate, endDate, agentFilter]);
+
+  useEffect(() => {
+    const token = localStorage.getItem("seum_access_token");
+    fetch(`${API}/agents?pageSize=100`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((res) => res.json())
+      .then((json) => { if (json.success) setAgents(Array.isArray(json.data) ? json.data : []); })
+      .catch(() => {});
+  }, []);
+
+  function agentLabel(agent: any) {
+    return agent.companyName || agent.company_name || agent.agentName || agent.name || agent.id;
+  }
+
+  function updateFilter(setter: (value: string) => void, value: string) {
+    setter(value);
+    setPage(1);
+  }
 
   function handleSearch() { setPage(1); fetchData(); }
 
@@ -95,10 +119,47 @@ export default function TripsPage() {
         </div>
         <div className={styles.filterSelect}>
           <Filter size={13} />
-          <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}>
+          <select value={typeFilter} onChange={(e) => updateFilter(setTypeFilter, e.target.value)}>
             <option value="">{t("trips.list.allTypes")}</option>
             <option value="single">{t("trips.list.singleTrip")}</option>
             <option value="round">{t("trips.list.roundTrip")}</option>
+          </select>
+        </div>
+        <div className={styles.filterSelect}>
+          <CalendarDays size={13} />
+          <input
+            type="date"
+            className={styles.dateInput}
+            aria-label={t("trips.list.fromDate")}
+            title={t("trips.list.fromDate")}
+            value={startDate}
+            max={endDate || undefined}
+            onChange={(e) => updateFilter(setStartDate, e.target.value)}
+          />
+        </div>
+        <div className={styles.filterSelect}>
+          <CalendarDays size={13} />
+          <input
+            type="date"
+            className={styles.dateInput}
+            aria-label={t("trips.list.toDate")}
+            title={t("trips.list.toDate")}
+            value={endDate}
+            min={startDate || undefined}
+            onChange={(e) => updateFilter(setEndDate, e.target.value)}
+          />
+        </div>
+        <div className={styles.filterSelect}>
+          <Filter size={13} />
+          <select
+            value={agentFilter}
+            aria-label={t("trips.list.agentFilter")}
+            onChange={(e) => updateFilter(setAgentFilter, e.target.value)}
+          >
+            <option value="">{t("trips.list.allAgents")}</option>
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>{agentLabel(agent)}</option>
+            ))}
           </select>
         </div>
       </div>

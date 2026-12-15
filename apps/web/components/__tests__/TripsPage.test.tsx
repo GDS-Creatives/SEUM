@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import TripsPage from "@/app/dashboard/trips/page";
 
 vi.mock("next/navigation", () => ({
@@ -41,8 +41,19 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", {
     getItem: () => "mock-token", setItem: () => {}, removeItem: () => {},
   });
-  mockFetch.mockResolvedValue({
-    json: () => Promise.resolve({ success: true, data: MOCK_TRIPS, meta: { total: 2, page: 1, pageSize: 20 } }),
+  mockFetch.mockImplementation((url: string) => {
+    if (String(url).includes("/agents")) {
+      return Promise.resolve({
+        json: () => Promise.resolve({
+          success: true,
+          data: [{ id: "agent-1", companyName: "Al-Rihla Travel" }],
+          meta: { total: 1, page: 1, pageSize: 100 },
+        }),
+      });
+    }
+    return Promise.resolve({
+      json: () => Promise.resolve({ success: true, data: MOCK_TRIPS, meta: { total: 2, page: 1, pageSize: 20 } }),
+    });
   });
 });
 
@@ -75,7 +86,27 @@ describe("TripsPage", () => {
       expect(screen.getByText("TR-2026-0002")).toBeDefined();
       expect(screen.getAllByText("Jeddah").length).toBe(1);
       // The list request must target the trip-level endpoint.
-      expect(mockFetch.mock.calls[0][0]).toContain("/operations/trips");
+      const tripCall = mockFetch.mock.calls.find((c) => String(c[0]).includes("/operations/trips"));
+      expect(tripCall).toBeDefined();
+    });
+  });
+
+  it("renders date-range and agent filters and sends them to the API", async () => {
+    render(<TripsPage />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("From date")).toBeDefined();
+      expect(screen.getByLabelText("To date")).toBeDefined();
+      expect(screen.getByLabelText("Agent")).toBeDefined();
+      expect(screen.getByText("Al-Rihla Travel")).toBeDefined();
+    });
+
+    fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-07-01" } });
+    fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2026-07-31" } });
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "agent-1" } });
+
+    await waitFor(() => {
+      const urls = mockFetch.mock.calls.map((c) => String(c[0]));
+      expect(urls.some((u) => u.includes("startDate=2026-07-01") && u.includes("endDate=2026-07-31") && u.includes("agentId=agent-1"))).toBe(true);
     });
   });
 

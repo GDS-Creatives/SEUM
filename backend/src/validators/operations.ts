@@ -170,6 +170,7 @@ export const tripQuerySchema = z.object({
   busId: z.string().optional(),
   routeId: z.string().optional(),
   driverId: z.string().optional(),
+  agentId: z.string().optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   search: z.string().optional(),
