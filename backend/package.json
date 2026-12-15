@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "npm run build --prefix ../packages/shared",
     "dev": "tsx watch src/index.ts",
+    "prebuild": "npm run build --prefix ../packages/shared",
     "build": "tsc",
     "start": "node dist/index.js",
     "migrate": "tsx src/migrate.ts",
@@ -26,7 +28,9 @@
     "setup-supabase": "tsx src/setup-supabase.ts",
     "setup": "npm run setup-supabase && npm run seed",
     "cleanup-audit-logs": "tsx src/scripts/cleanup-audit-logs.ts",
+    "pretest": "npm run build --prefix ../packages/shared",
     "test": "jest --passWithNoTests",
+    "pretest:watch": "npm run build --prefix ../packages/shared",
     "test:watch": "jest --watch --passWithNoTests"
   },
   "dependencies": {

@@ -10,6 +10,7 @@
     "dev:backend": "cd backend && npm run dev",
     "build": "cd apps/web && npm run build",
     "build:web": "cd apps/web && npm run build",
+    "build:shared": "npm run build --prefix packages/shared",
     "build:backend": "cd backend && npm run build",
     "build:all": "npm run build:backend && npm run build:web",
     "setup": "cd backend && npx tsx src/setup-supabase.ts && npx tsx src/seed.ts",

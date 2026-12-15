@@ -84,6 +84,8 @@ describe('createDocumentExpiryNotifications', () => {
     const { createDocumentExpiryNotifications } = require('../services/notificationService');
     const count = await createDocumentExpiryNotifications(TID);
     expect(count).toBe(1);
+    const docSql = String(mockQ.mock.calls[0][0]);
+    expect(docSql).toContain('n.resource_id = d.id::text');
   });
 
   it('returns 0 when no expiring docs', async () => {

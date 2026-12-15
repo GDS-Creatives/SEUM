@@ -125,7 +125,7 @@ export async function createDocumentExpiryNotifications(tenantId: string) {
        AND NOT EXISTS (
          SELECT 1 FROM notifications n
          WHERE n.resource = 'bus_document'
-           AND n.resource_id = d.id
+           AND n.resource_id = d.id::text
            AND n.type = 'document_expiring'
        )`,
     [tenantId]
@@ -205,7 +205,7 @@ export async function createDriverDocumentExpiryNotifications(tenantId: string) 
        AND NOT EXISTS (
          SELECT 1 FROM notifications n
          WHERE n.resource = 'driver_document'
-           AND n.resource_id = d.id
+           AND n.resource_id = d.id::text
            AND n.type = 'document_expiring'
            AND n.created_at > CURRENT_DATE - INTERVAL '7 days'
        )`,

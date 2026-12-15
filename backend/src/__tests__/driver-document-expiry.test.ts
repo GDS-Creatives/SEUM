@@ -46,6 +46,8 @@ describe('createDriverDocumentExpiryNotifications', () => {
     const docParams = mockQ.mock.calls[0][1];
     expect(docSql).toContain('driver_documents');
     expect(docParams).toContain(14);
+    // notifications.resource_id is varchar; compare as text (uuid = varchar fails in Postgres)
+    expect(docSql).toContain('n.resource_id = d.id::text');
   });
 
   it('creates no notifications when no documents are expiring', async () => {

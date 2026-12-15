@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "npm run build --prefix ../../packages/shared",
     "dev": "next dev",
+    "prebuild": "npm run build --prefix ../../packages/shared",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "pretest": "npm run build --prefix ../../packages/shared",
     "test": "vitest run",
     "test:watch": "vitest",
     "i18n:check": "tsx scripts/check-i18n.ts ."
