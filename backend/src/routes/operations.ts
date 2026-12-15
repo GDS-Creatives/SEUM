@@ -48,9 +48,11 @@ router.get('/drivers/calendar', authenticate, requireRole(...OPS_READ), tripLegC
 router.get('/drivers/:id/driving-rest', authenticate, requireRole(...OPS_READ), tripLegController.driverDrivingRestCompliance);
 
 // ─── Driver PWA endpoints ───
+const driverReceiptUpload = multer({ dest: 'uploads/', limits: { fileSize: 10 * 1024 * 1024 } });
 router.get('/drivers/me/legs', authenticate, requireRole(...CAP.driverSelfService), tripLegController.getDriverLegs);
 router.patch('/drivers/legs/:id/status', authenticate, requireRole(...CAP.driverSelfService), tripLegController.updateDriverLegStatus);
 router.post('/drivers/expenses', authenticate, requireRole(...CAP.driverSelfService), tripLegController.createDriverExpense);
+router.post('/drivers/expenses/:id/receipt', authenticate, requireRole(...CAP.driverSelfService), driverReceiptUpload.single('receipt'), tripLegController.uploadDriverExpenseReceipt);
 
 
 // ─── Trip Excel Import (must precede /trips/:id) ───

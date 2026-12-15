@@ -199,10 +199,45 @@ export async function createDriverExpense(req: Request, res: Response, next: Nex
     const input = createExpenseSchema.parse(req.body);
     const result = await expenseService.createExpense(
       req.user!.tenantId,
-      input,
+      // Driver self-service expenses are always paid by the logged-in driver;
+      // this also scopes the receipt-upload permission below.
+      { ...input, paid_by: req.user!.userId },
       req.user!.userId
     );
     sendSuccess(res, result, 'Expense created', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+const MAX_DRIVER_RECEIPT_SIZE = 5 * 1024 * 1024; // 5 MB
+const DRIVER_RECEIPT_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'application/pdf'];
+
+/** Driver PWA: attach a receipt photo to the expense they just created. */
+export async function uploadDriverExpenseReceipt(req: Request, res: Response, next: NextFunction) {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: { message: 'No file uploaded' } });
+
+    const file = req.file as Express.Multer.File;
+    if (file.size > MAX_DRIVER_RECEIPT_SIZE) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'File too large. Maximum receipt size is 5 MB.' },
+      });
+    }
+    if (!DRIVER_RECEIPT_TYPES.includes(file.mimetype)) {
+      return res.status(400).json({
+        success: false,
+        error: { message: 'Invalid file type. Only JPEG, PNG, GIF, and PDF receipts are accepted.' },
+      });
+    }
+
+    const fileUrl = `/uploads/${file.filename}`;
+    const result = await expenseService.attachDriverReceipt(
+      req.user!.tenantId,
+      req.params.id,
+      req.user!.userId,
+      fileUrl
+    );
+    sendSuccess(res, result, 'Receipt uploaded');
   } catch (err) { next(err); }
 }
 

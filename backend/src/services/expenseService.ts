@@ -1,5 +1,5 @@
 import { query, queryOne } from '../db';
-import { NotFoundError, ConflictError } from '../utils/errors';
+import { NotFoundError, ConflictError, ForbiddenError } from '../utils/errors';
 
 interface ExpenseRow {
   id: string; tenant_id: string; expense_category: string;
@@ -163,6 +163,27 @@ export async function reverseExpense(tenantId: string, id: string) {
   await query(
     `UPDATE expenses SET status = 'reversed', updated_at = NOW() WHERE id = $1`,
     [id],
+  );
+  return getExpenseDetail(tenantId, id);
+}
+
+/**
+ * Driver mobile receipt upload: a driver may only attach a receipt to an
+ * expense they paid/created themselves (`paid_by` is their user id).
+ */
+export async function attachDriverReceipt(tenantId: string, id: string, userId: string, receiptUrl: string) {
+  const expense = await queryOne<{ id: string; paid_by: string | null }>(
+    'SELECT id, paid_by FROM expenses WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [id, tenantId],
+  );
+  if (!expense) throw new NotFoundError('Expense not found');
+  if (expense.paid_by !== userId) {
+    throw new ForbiddenError('You can only attach receipts to your own expenses');
+  }
+
+  await query(
+    `UPDATE expenses SET receipt_url = $1, updated_at = NOW() WHERE id = $2`,
+    [receiptUrl, id],
   );
   return getExpenseDetail(tenantId, id);
 }

@@ -14,18 +14,24 @@ const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
 const baseLeg = {
   legId: "leg-1",
+  tripId: "trip-1",
   legCode: "TR-2026-0034-S1",
   legDate: today,
   departureTime: "08:00",
   arrivalTime: "10:00",
   origin: "JED",
   destination: "Makkah",
+  pickupPoint: "Arrivals hall",
   status: "scheduled",
+  preDelayStatus: null,
   paxPlanned: 45,
   paxActual: null,
   busPlate: "ABC 123",
   tripNumber: "TR-2026-0034",
   tripTitle: "Makkah Group Trip",
+  groupLeader: "Ali Hassan",
+  groupLeaderNo: "+966500000001",
+  agentPhone: "+966500000002",
 };
 
 function driverLegsParams(): URLSearchParams[] {
@@ -80,16 +86,16 @@ describe("DriverSchedulesPage", () => {
     expect(await screen.findByText((content) => String(content).includes("45"))).toBeInTheDocument();
   });
 
-  it("shows Start Leg action for scheduled legs", async () => {
+  it("shows On the Way action for scheduled legs", async () => {
     render(<DriverSchedulesPage />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start Leg" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "On the Way" })).toBeInTheDocument());
   });
 
-  it("updates leg status on Start Leg", async () => {
+  it("updates leg status on On the Way", async () => {
     window.prompt = vi.fn(() => undefined) as any;
     render(<DriverSchedulesPage />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start Leg" })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "Start Leg" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "On the Way" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "On the Way" }));
     await waitFor(() => expect(statusPatchCalls()).toHaveLength(1));
     expect(statusPatchCalls()[0].body).toEqual({ status: "en_route" });
   });
@@ -130,5 +136,107 @@ describe("DriverSchedulesPage", () => {
     render(<DriverSchedulesPage />);
     await waitFor(() => expect(screen.getByText("Today")).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText("Tomorrow")).toBeInTheDocument());
+  });
+
+  it("shows pickup point and group leader contact with a phone link", async () => {
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByText(/Arrivals hall/)).toBeInTheDocument());
+    expect(screen.getByText(/Ali Hassan/)).toBeInTheDocument();
+    const leaderPhone = screen.getByRole("link", { name: "+966500000001" });
+    expect(leaderPhone).toHaveAttribute("href", "tel:+966500000001");
+    expect(screen.getByRole("link", { name: "+966500000002" })).toHaveAttribute("href", "tel:+966500000002");
+  });
+
+  it("reports a delay with a reason and minutes converted to an ETA", async () => {
+    window.prompt = vi.fn()
+      .mockReturnValueOnce("Traffic jam")
+      .mockReturnValueOnce("15") as any;
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Delay" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Delay" }));
+
+    await waitFor(() => expect(statusPatchCalls()).toHaveLength(1));
+    const body = statusPatchCalls()[0].body;
+    expect(body.status).toBe("delayed");
+    expect(body.delayReason).toBe("Traffic jam");
+    const eta = Date.parse(body.estimatedAt);
+    expect(Number.isNaN(eta)).toBe(false);
+    expect(eta).toBeGreaterThan(Date.now() + 14 * 60_000);
+    expect(eta).toBeLessThan(Date.now() + 16 * 60_000);
+  });
+
+  it("lets a delayed leg resume from its pre-delay status", async () => {
+    mockFetch.mockResolvedValueOnce({
+      json: () => Promise.resolve({
+        success: true,
+        data: [{ ...baseLeg, status: "delayed", preDelayStatus: "picked_up" }],
+      }),
+    });
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dropped Off" })).toBeInTheDocument());
+  });
+
+  it("creates an expense with valid fields and uploads the receipt photo", async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (String(url).includes("/drivers/me/legs")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [baseLeg] }) });
+      }
+      if (String(url).includes("/drivers/expenses/exp-1/receipt")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { id: "exp-1", receiptUrl: "/uploads/receipt.jpg" } }) });
+      }
+      if (String(url).endsWith("/drivers/expenses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { id: "exp-1" } }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add Expense" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Add Expense" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Amount (SAR)"), { target: { value: "25.5" } });
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Parking at hotel" } });
+    const file = new File(["receipt-bytes"], "receipt.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Receipt photo"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Expense" }));
+
+    await waitFor(() => {
+      const createCall = mockFetch.mock.calls.find(([url]) => String(url).endsWith("/drivers/expenses"));
+      expect(createCall).toBeDefined();
+      expect(JSON.parse(String(createCall![1]?.body))).toEqual({
+        expense_category: "other",
+        amount: 25.5,
+        description: "Parking at hotel",
+        date: today,
+        trip_id: "trip-1",
+        leg_id: "leg-1",
+      });
+    });
+
+    await waitFor(() => {
+      const receiptCall = mockFetch.mock.calls.find(([url]) => String(url).includes("/drivers/expenses/exp-1/receipt"));
+      expect(receiptCall).toBeDefined();
+      expect(receiptCall![1]?.method).toBe("POST");
+      const body = receiptCall![1]?.body as FormData;
+      expect(body).toBeInstanceOf(FormData);
+      expect(body.get("receipt")).toBe(file);
+      // Let the browser set the multipart boundary.
+      expect((receiptCall![1]?.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+    });
+  });
+
+  it("requires a receipt photo before creating the expense", async () => {
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add Expense" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Add Expense" }));
+    await screen.findByRole("dialog");
+    fireEvent.change(screen.getByLabelText("Amount (SAR)"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Toll" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Expense" }));
+
+    await waitFor(() => expect(screen.getByText("A receipt photo is required")).toBeInTheDocument());
+    expect(mockFetch.mock.calls.some(([url]) => String(url).endsWith("/drivers/expenses"))).toBe(false);
   });
 });

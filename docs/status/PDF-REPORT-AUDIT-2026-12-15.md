@@ -13,6 +13,7 @@
   - Backend and web `tsc --noEmit`: **PASS**
   - Web production build: **PASS**
 - **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
+- **16 December 2026 update:** B7, B8 and D1 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **852/852**, web **242/242**, both `tsc --noEmit` and the i18n check pass. Live verification is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -37,8 +38,8 @@
 | **B4** Required vehicles mismatch | **Fixed** | Pax, vehicle type and required count are written to every open leg and fall back to the trip values in the API. `trips.test.ts`, `vehicle-requirements.test.ts`. |
 | **B5** Editing a driver returns 500 | **Fixed** | Camel-case → snake-case update map corrected; super-admin branch fixed; expiry alerts shown. `drivers.test.ts` (11/11). |
 | **B6** Rate cards not used / season not found | **Fixed** | Season resolves from the date by priority; agent override then season then base; New/Edit Trip has "Suggest from rate cards". `season.service.test.ts`, `rate-card.service.test.ts`, `trip-pricing.test.ts`. |
-| **B7** Trips page lists legs, not trips | **Partial** | One row per trip, search, status/type filters and pagination are in place (`trips/page.tsx` calls `/operations/trips`). **Missing:** date-range and agent filters. |
-| **B8** Breakdown form UUID / no affected legs | **Partial** | Trip dropdown, affected-legs list, "take bus out of dispatch" and free-bus suggestions are in place (`breakdowns/page.tsx`). **Missing:** maintenance-order link and per-leg reassignment. |
+| **B7** Trips page lists legs, not trips | **Fixed** | One row per trip with search, status/type filters, date range, agent filter and pagination. `trips.test.ts`, `TripsPage.test.tsx`. |
+| **B8** Breakdown form UUID / no affected legs | **Fixed** | Trip dropdown, affected legs, take-bus-out-of-dispatch, valid vehicle suggestions, linked workshop maintenance order (phase 18 + `POST /maintenance/breakdowns/:id/maintenance-order`) and per-leg reassignment through the assignment modal. `breakdowns.test.ts`, `BreakdownsPage.test.tsx`. |
 | **B9** Duplicate buffer sections; Arabic-Indic digits | **Fixed** | One "Departure buffers" card; locale-aware formatting across the remaining screens. Settings page test + `format.test.ts`. |
 
 ## C. Required changes
@@ -55,7 +56,7 @@
 
 | # | Status | What exists / what is missing |
 |---|---|---|
-| **D1** Driver mobile flow | **Partial** | Driver sees today/tomorrow legs and can start → at pickup → picked up (actual pax) → complete, report a delay, and add an expense. **Missing:** receipt-photo upload and the group-leader contact/office confirmation detail. `schedules/__tests__/page.test.tsx` covers the status flow and pax prompt. |
+| **D1** Driver mobile flow | **Fixed (code)** | Driver sees only own today/tomorrow legs with pickup point, route, pax and group-leader phone; buttons follow on the way → arrived at pickup → picked up (actual pax) → dropped off on the same server rules; delayed legs resume from `pre_delay_status`; delay takes reason + minutes and stores the new ETA; expense dialog sends valid category/date/trip/leg fields and uploads a receipt photo to the driver-owned expense. `driver-assignment.test.ts`, `expenses.test.ts`, `operations-route-order.test.ts`, `schedules/__tests__/page.test.tsx`. **Live phone run still pending.** |
 | **D2** Close trip checklist + lock | **Implemented, untested** | Close checks open legs, pending expenses and an issued invoice; closed trips are locked and reopen is finance-role only. No dedicated close/reopen test yet; needs a live run. |
 | **D3** Payments on invoices | **Implemented, backend tested** | `recordPayment` handles full/partial payments and rejects drafts; the invoice screen has the payment modal and balance. `invoices.test.ts`, `payment-posting.test.ts`. |
 | **D4** Driving hours and rest enforcement | **Implemented, tested** | Assignment checks daily driving, continuous driving and minimum rest against the company policy, with override reasons. `driver-driving-rest.test.ts`, `driving-rest-policy.test.ts`, assignment tests. |
@@ -68,8 +69,8 @@
 
 ## Bottom line
 
-- **Fixed and covered by automated tests:** A, B1–B6, B9, C1–C5.
-- **Partially fixed:** B7, B8, D1, D10.
+- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1.
+- **Partially fixed:** D10.
 - **Implemented but still needs a live/automated run:** D2, D3, D4.
 - **Not built:** D5, D6, D7, D8, D9.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

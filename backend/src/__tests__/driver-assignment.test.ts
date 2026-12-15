@@ -11,7 +11,7 @@ jest.mock('../services/customerCommunicationService', () => ({
   sendTripDelayAlerts: () => Promise.resolve(undefined),
 }));
 
-import { assignDriver, getAvailableDrivers, driverConfirmTrip, getDriverSchedule } from '../services/tripService';
+import { assignDriver, getAvailableDrivers, driverConfirmTrip, getDriverSchedule, getDriverLegs } from '../services/tripService';
 
 const TID = 'tenant-1';
 const TRIP_ID = 'trip-1';
@@ -102,6 +102,42 @@ describe('driverConfirmTrip', () => {
   it('rejects already accepted trip', async () => {
     mockQueryOne.mockResolvedValueOnce({ id: TRIP_ID, status: 'scheduled', driver_id: DRIVER_ID, driver_confirmation_status: 'accepted' });
     await expect(driverConfirmTrip(TID, TRIP_ID, 'accepted')).rejects.toThrow('already accepted');
+  });
+});
+
+describe('getDriverLegs (driver mobile)', () => {
+  it('returns only the driver legs for today/tomorrow with pickup and group contact details', async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: 'leg-1', trip_id: TRIP_ID, leg_code: 'TR-1-S1', leg_date: '2026-12-16',
+        departure_time: '08:00', arrival_time: '10:00', origin: 'Jeddah', destination: 'Makkah',
+        status: 'scheduled', pax_planned: 45, pax_actual: null,
+        flight_number: 'SV123', flight_airline: 'Saudia', landing_time: null,
+        delay_reason: null, estimated_at: null,
+        trip_number: 'TR-1', trip_title: 'Umrah group',
+        group_leader: 'Ali Hassan', group_leader_no: '+966500000001',
+        agent_phone: '+966500000002', pickup_point: 'Arrivals hall', bus_plate: 'ABC 123',
+      },
+    ]);
+
+    const legs = await getDriverLegs(TID, DRIVER_ID);
+
+    expect(legs).toHaveLength(1);
+    expect(legs[0]).toMatchObject({
+      legId: 'leg-1', tripId: TRIP_ID, pickupPoint: 'Arrivals hall',
+      groupLeader: 'Ali Hassan', groupLeaderNo: '+966500000001',
+      agentPhone: '+966500000002', busPlate: 'ABC 123', paxPlanned: 45,
+    });
+    const sql = String(mockQuery.mock.calls[0][0]);
+    expect(sql).toContain('LEFT JOIN locations ol ON ol.id = tl.origin_location_id');
+    expect(sql).toContain('LEFT JOIN customers c ON c.id = t.agent_id');
+    expect(sql).toContain("tl.status NOT IN ('cancelled')");
+    const params = mockQuery.mock.calls[0][1];
+    expect(params[0]).toBe(DRIVER_ID);
+    expect(params[1]).toBe(TID);
+    expect(params[2]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(params[3]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(params[2] <= params[3]).toBe(true);
   });
 });
 

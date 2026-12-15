@@ -152,6 +152,71 @@
   margin-bottom: 12px;
 }
 
+.contactLink {
+  color: #2563eb;
+  text-decoration: none;
+  direction: ltr;
+  unicode-bidi: embed;
+}
+.contactLink:hover { text-decoration: underline; }
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 60;
+}
+.modal {
+  background: #fff;
+  border-radius: 12px;
+  padding: 20px;
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.modalTitle {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #334155;
+}
+.input {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+  font-weight: 400;
+  background: #fff;
+}
+.fileName { font-size: 0.78rem; color: #64748b; }
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.submitBtn {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+.submitBtn:hover:not(:disabled) { background: #1d4ed8; }
+
 @media (max-width: 480px) {
   .page {
     padding: 12px;

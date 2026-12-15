@@ -10,7 +10,7 @@ jest.mock('../db', () => ({
 
 import {
   createExpense, listExpenses, getExpenseDetail,
-  approveExpense, reimburseExpense, attachReceipt,
+  approveExpense, reimburseExpense, attachReceipt, attachDriverReceipt,
 } from '../services/expenseService';
 
 const TID = 'tenant-1';
@@ -161,6 +161,39 @@ describe('attachReceipt', () => {
   it('throws NotFoundError on missing expense', async () => {
     mockQueryOne.mockResolvedValueOnce(null);
     await expect(attachReceipt(TID, 'bad-id', '/uploads/receipt.jpg')).rejects.toThrow(NotFoundError);
+  });
+});
+
+describe('attachDriverReceipt (driver mobile)', () => {
+  it('attaches a receipt to the driver own expense', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: EXPENSE_ID, paid_by: 'driver-user-1' })
+      .mockResolvedValueOnce(makeExpenseRow({ receipt_url: '/uploads/driver-receipt.jpg', paid_by: 'driver-user-1' }));
+    mockQuery.mockResolvedValueOnce(undefined);
+
+    const result = await attachDriverReceipt(TID, EXPENSE_ID, 'driver-user-1', '/uploads/driver-receipt.jpg');
+
+    expect(result.receiptUrl).toBe('/uploads/driver-receipt.jpg');
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE expenses SET receipt_url'),
+      ['/uploads/driver-receipt.jpg', EXPENSE_ID]
+    );
+  });
+
+  it('refuses to attach a receipt to another user expense', async () => {
+    mockQueryOne.mockResolvedValueOnce({ id: EXPENSE_ID, paid_by: 'someone-else' });
+
+    await expect(
+      attachDriverReceipt(TID, EXPENSE_ID, 'driver-user-1', '/uploads/driver-receipt.jpg')
+    ).rejects.toThrow('your own expenses');
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it('throws NotFoundError when the expense does not exist', async () => {
+    mockQueryOne.mockResolvedValueOnce(null);
+    await expect(
+      attachDriverReceipt(TID, 'missing', 'driver-user-1', '/uploads/driver-receipt.jpg')
+    ).rejects.toThrow(NotFoundError);
   });
 });
 

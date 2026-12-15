@@ -1,25 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
-import { Plus, RefreshCw, Clock, User, Bus, Wallet, AlertTriangle, ChevronRight } from "lucide-react";
+import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone } from "lucide-react";
 import styles from "./page.module.css";
 
 type DriverLeg = {
   legId: string;
+  tripId: string;
   legCode: string | null;
   legDate: string;
   departureTime: string | null;
   arrivalTime: string | null;
   origin: string;
   destination: string;
+  pickupPoint: string | null;
   status: string;
+  preDelayStatus: string | null;
   paxPlanned: number | null;
   paxActual: number | null;
   busPlate: string | null;
   tripNumber: string | null;
   tripTitle: string | null;
+  groupLeader: string | null;
+  groupLeaderNo: string | null;
+  agentPhone: string | null;
 };
 
 type StatusAction =
@@ -32,16 +38,30 @@ type StatusAction =
 const STARTABLE = new Set(["scheduled", "assigned"]);
 const PICKUPABLE = new Set(["en_route"]);
 const PAXABLE = new Set(["at_pickup"]);
-const COMPLETABLE = new Set(["picked_up", "en_route"]);
-const DELAYABLE = new Set(["scheduled", "assigned", "en_route", "at_pickup", "picked_up"]);
+const COMPLETABLE = new Set(["picked_up"]);
+const DELAYABLE = new Set(["scheduled", "assigned", "en_route", "at_pickup", "picked_up", "delayed"]);
 
-function actionsFor(status: string): StatusAction[] {
+const EXPENSE_CATEGORIES = [
+  { value: "fuel", key: "finance.expenses.catFuel" },
+  { value: "tolls", key: "finance.expenses.catTolls" },
+  { value: "parking", key: "finance.expenses.catParking" },
+  { value: "meals", key: "finance.expenses.catMeals" },
+  { value: "other", key: "finance.expenses.catOther" },
+] as const;
+
+/** Delayed legs resume from the status recorded before the delay. */
+function effectiveStatus(leg: DriverLeg): string {
+  return leg.status === "delayed" ? leg.preDelayStatus || "assigned" : leg.status;
+}
+
+function actionsFor(leg: DriverLeg): StatusAction[] {
+  const status = effectiveStatus(leg);
   const acts: StatusAction[] = [];
   if (STARTABLE.has(status)) acts.push({ kind: "start", labelKey: "drivers.schedule.startLeg", next: "en_route" });
   if (PICKUPABLE.has(status)) acts.push({ kind: "pickup", labelKey: "drivers.schedule.atPickup", next: "at_pickup" });
   if (PAXABLE.has(status)) acts.push({ kind: "pickedUp", labelKey: "drivers.schedule.pickedUp", next: "picked_up", needsPax: true });
   if (COMPLETABLE.has(status)) acts.push({ kind: "complete", labelKey: "drivers.schedule.completeLeg", next: "completed" });
-  if (DELAYABLE.has(status)) acts.push({ kind: "delay", labelKey: "drivers.schedule.delay", next: "delayed", needsDelay: true });
+  if (DELAYABLE.has(leg.status)) acts.push({ kind: "delay", labelKey: "drivers.schedule.delay", next: "delayed", needsDelay: true });
   return acts;
 }
 
@@ -52,6 +72,13 @@ export default function DriverSchedulesPage() {
   const [error, setError] = useState("");
   const [activeLeg, setActiveLeg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Expense + receipt dialog. If the expense was created but the photo upload
+  // failed, its id is kept so retrying uploads the photo instead of duplicating
+  // the expense.
+  const [expenseLeg, setExpenseLeg] = useState<DriverLeg | null>(null);
+  const [expenseError, setExpenseError] = useState("");
+  const [createdExpenseId, setCreatedExpenseId] = useState<string | null>(null);
 
   const loadLegs = useCallback(async () => {
     setLoading(true);
@@ -91,18 +118,29 @@ export default function DriverSchedulesPage() {
       if (act.kind === "pickedUp") {
         const pax = window.prompt(t("drivers.schedule.paxActualLabel"), String(leg.paxPlanned || 0));
         if (pax === null) return;
-        body.paxActual = parseInt(pax, 10) || 0;
+        const parsed = parseInt(pax, 10);
+        if (!Number.isFinite(parsed) || parsed < 0 || String(parsed) !== pax.trim()) {
+          window.alert(t("drivers.schedule.paxActualInvalid"));
+          return;
+        }
+        body.paxActual = parsed;
       }
       if (act.kind === "delay") {
         const reason = window.prompt(t("drivers.schedule.delayReason"), "");
         if (!reason || reason.trim().length < 3) {
-          window.alert("Delay reason must be at least 3 characters");
+          window.alert(t("drivers.schedule.delayReasonInvalid"));
           return;
         }
-        const est = window.prompt(t("drivers.schedule.estimatedTime"), "");
-        if (!est) { window.alert("Estimated time is required"); return; }
+        const minutesRaw = window.prompt(t("drivers.schedule.delayMinutes"), "");
+        const minutes = parseInt(minutesRaw || "", 10);
+        if (!Number.isFinite(minutes) || minutes < 1) {
+          window.alert(t("drivers.schedule.delayMinutesInvalid"));
+          return;
+        }
         body.delayReason = reason.trim();
-        body.estimatedAt = est;
+        // The server stores the new estimated pickup time; the driver enters
+        // the delay in minutes and we convert it here.
+        body.estimatedAt = new Date(Date.now() + minutes * 60_000).toISOString();
       }
       await api.patch(`/operations/drivers/legs/${leg.legId}/status`, body);
       window.alert(t("drivers.schedule.statusUpdated"));
@@ -115,24 +153,60 @@ export default function DriverSchedulesPage() {
     }
   };
 
-  const handleExpense = async (leg: DriverLeg) => {
-    const amount = window.prompt("Expense amount (SAR)", "");
-    if (!amount) return;
-    const desc = window.prompt("Expense description", "");
-    if (!desc) return;
+  const openExpense = (leg: DriverLeg) => {
+    setCreatedExpenseId(null);
+    setExpenseError("");
+    setExpenseLeg(leg);
+  };
+
+  const handleExpenseSubmit = async (form: { category: string; amount: string; description: string; receipt: File | null }) => {
+    if (!expenseLeg) return;
+    const amount = parseFloat(form.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setExpenseError(t("drivers.schedule.expenseAmountInvalid"));
+      return;
+    }
+    if (!form.description.trim()) {
+      setExpenseError(t("drivers.schedule.expenseDescriptionRequired"));
+      return;
+    }
+    if (!form.receipt) {
+      setExpenseError(t("drivers.schedule.expenseReceiptRequired"));
+      return;
+    }
+
     setSaving(true);
+    setExpenseError("");
     try {
-      await api.post("/operations/drivers/expenses", {
-        tripId: leg.tripNumber || "",
-        legId: leg.legId,
-        amount: parseFloat(amount),
-        description: desc,
-        currency: "SAR",
-      });
+      let expenseId = createdExpenseId;
+      if (!expenseId) {
+        const created = await api.post<{ id: string }>("/operations/drivers/expenses", {
+          expense_category: form.category,
+          amount,
+          description: form.description.trim(),
+          date: new Date().toISOString().slice(0, 10),
+          trip_id: expenseLeg.tripId,
+          leg_id: expenseLeg.legId,
+        });
+        expenseId = created.id;
+        setCreatedExpenseId(expenseId);
+      }
+
+      const receipt = new FormData();
+      receipt.append("receipt", form.receipt);
+      try {
+        await api.upload(`/operations/drivers/expenses/${expenseId}/receipt`, receipt);
+      } catch {
+        setExpenseError(t("drivers.schedule.expenseReceiptFailed"));
+        return;
+      }
+
       window.alert(t("drivers.schedule.expenseAdded"));
+      setExpenseLeg(null);
+      setCreatedExpenseId(null);
       await loadLegs();
     } catch (err: any) {
-      window.alert(err.message || t("drivers.common.networkError"));
+      setExpenseError(err.message || t("drivers.common.networkError"));
     } finally {
       setSaving(false);
     }
@@ -173,7 +247,7 @@ export default function DriverSchedulesPage() {
         <section className={styles.section}>
           <span className={styles.sectionLabel}>{t("drivers.schedule.today")}</span>
           {todayLegs.map((leg) => (
-            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg.status)} onStatus={handleStatus} onExpense={handleExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
+            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
           ))}
         </section>
       )}
@@ -182,7 +256,7 @@ export default function DriverSchedulesPage() {
         <section className={styles.section}>
           <span className={styles.sectionLabel}>{t("drivers.schedule.tomorrow")}</span>
           {tomorrowLegs.map((leg) => (
-            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg.status)} onStatus={handleStatus} onExpense={handleExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
+            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
           ))}
         </section>
       )}
@@ -192,6 +266,18 @@ export default function DriverSchedulesPage() {
           <User size={32} />
           <p>{t("drivers.schedule.noLegs")}</p>
         </div>
+      )}
+
+      {expenseLeg && (
+        <ExpenseDialog
+          leg={expenseLeg}
+          saving={saving}
+          error={expenseError}
+          onClose={() => { if (!saving) { setExpenseLeg(null); setCreatedExpenseId(null); } }}
+          onSubmit={handleExpenseSubmit}
+          t={t}
+          lang={lang}
+        />
       )}
     </div>
   );
@@ -211,7 +297,7 @@ function LegCard({
   leg: DriverLeg;
   actions: StatusAction[];
   onStatus: (leg: DriverLeg, act: StatusAction) => void | Promise<void>;
-  onExpense: (leg: DriverLeg) => void | Promise<void>;
+  onExpense: (leg: DriverLeg) => void;
   active: boolean;
   saving: boolean;
   t: (key: string) => string;
@@ -229,6 +315,11 @@ function LegCard({
         <div className={styles.row}>
           <Bus size={14} /> <span>{t("drivers.schedule.colRoute")}: {leg.origin} → {leg.destination}</span>
         </div>
+        {leg.pickupPoint && (
+          <div className={styles.row}>
+            <MapPin size={14} /> <span>{t("drivers.schedule.pickupPoint")}: {leg.pickupPoint}</span>
+          </div>
+        )}
         <div className={styles.row}>
           <Clock size={14} /> <span>{t("drivers.schedule.colTime")}: {leg.departureTime} – {leg.arrivalTime}</span>
         </div>
@@ -238,6 +329,23 @@ function LegCard({
         <div className={styles.row}>
           <span>{t("drivers.schedule.colPax")}: {leg.paxActual ?? leg.paxPlanned ?? 0}</span>
         </div>
+        {(leg.groupLeader || leg.groupLeaderNo) && (
+          <div className={styles.row}>
+            <Phone size={14} />
+            <span>
+              {t("drivers.schedule.groupLeader")}: {leg.groupLeader || "—"}
+              {leg.groupLeaderNo && (
+                <> <a className={styles.contactLink} href={`tel:${leg.groupLeaderNo}`}>{leg.groupLeaderNo}</a></>
+              )}
+            </span>
+          </div>
+        )}
+        {leg.agentPhone && (
+          <div className={styles.row}>
+            <Phone size={14} />
+            <span>{t("drivers.schedule.agentPhone")}: <a className={styles.contactLink} href={`tel:${leg.agentPhone}`}>{leg.agentPhone}</a></span>
+          </div>
+        )}
       </div>
       <div className={styles.cardFoot}>
         {actions.length > 0 && (
@@ -259,5 +367,81 @@ function LegCard({
         )}
       </div>
     </article>
+  );
+}
+
+function ExpenseDialog({
+  leg,
+  saving,
+  error,
+  onClose,
+  onSubmit,
+  t,
+  lang,
+}: {
+  leg: DriverLeg;
+  saving: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (form: { category: string; amount: string; description: string; receipt: File | null }) => void | Promise<void>;
+  t: (key: string) => string;
+  lang: "en" | "ar";
+}) {
+  const [category, setCategory] = useState("other");
+  const [amount, setAmount] = useState("");
+  const [description, setDescription] = useState("");
+  const [receipt, setReceipt] = useState<File | null>(null);
+
+  return (
+    <div className={styles.modalBackdrop} role="dialog" aria-modal="true" aria-label={t("drivers.schedule.expenseTitle")} dir={lang === "ar" ? "rtl" : "ltr"}>
+      <form
+        className={styles.modal}
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit({ category, amount, description, receipt });
+        }}
+      >
+        <h2 className={styles.modalTitle}>{t("drivers.schedule.expenseTitle")} · {leg.legCode}</h2>
+        {error && <div className={styles.error}>{error}</div>}
+
+        <label className={styles.field}>
+          <span>{t("drivers.schedule.expenseCategory")}</span>
+          <select className={styles.input} value={category} onChange={(e) => setCategory(e.target.value)} disabled={saving}>
+            {EXPENSE_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{t(c.key)}</option>)}
+          </select>
+        </label>
+
+        <label className={styles.field}>
+          <span>{t("drivers.schedule.expenseAmount")}</span>
+          <input className={styles.input} name="amount" type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={saving} required />
+        </label>
+
+        <label className={styles.field}>
+          <span>{t("drivers.schedule.expenseDescription")}</span>
+          <input className={styles.input} name="description" value={description} onChange={(e) => setDescription(e.target.value)} disabled={saving} required />
+        </label>
+
+        <label className={styles.field}>
+          <span>{t("drivers.schedule.expenseReceipt")}</span>
+          <input
+            className={styles.input}
+            name="receipt"
+            type="file"
+            accept="image/jpeg,image/png,image/gif,application/pdf"
+            capture="environment"
+            onChange={(e) => setReceipt(e.target.files?.[0] || null)}
+            disabled={saving}
+          />
+        </label>
+        {receipt && <span className={styles.fileName}>{receipt.name}</span>}
+
+        <div className={styles.modalActions}>
+          <button type="button" className={styles.actionBtn} onClick={onClose} disabled={saving}>{t("drivers.schedule.expenseCancel")}</button>
+          <button type="submit" className={`${styles.actionBtn} ${styles.submitBtn}`} disabled={saving}>
+            {saving ? t("drivers.schedule.saving") : t("drivers.schedule.expenseSubmit")}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }

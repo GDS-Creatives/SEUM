@@ -83,8 +83,10 @@ interface ApiOptions {
 }
 
 async function request<T = unknown>(endpoint: string, options: ApiOptions = {}): Promise<T> {
+  const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    // Multipart bodies must keep the browser-generated boundary header.
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...options.headers,
   };
 
@@ -92,7 +94,7 @@ async function request<T = unknown>(endpoint: string, options: ApiOptions = {}):
     method: options.method || "GET",
     headers,
     credentials: "include",
-    body: options.body ? JSON.stringify(options.body) : undefined,
+    body: options.body ? (isFormData ? (options.body as FormData) : JSON.stringify(options.body)) : undefined,
   });
 
   if (res.status === 401) {
@@ -135,6 +137,7 @@ export const api = {
   put: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "PUT", body }),
   patch: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "PATCH", body }),
   delete: <T>(endpoint: string) => request<T>(endpoint, { method: "DELETE" }),
+  upload: <T>(endpoint: string, body: FormData) => request<T>(endpoint, { method: "POST", body }),
 };
 
 export { API_URL };

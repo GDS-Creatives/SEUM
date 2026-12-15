@@ -1883,16 +1883,21 @@ export async function getDriverLegs(tenantId: string, driverId: string) {
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
   const rows = await query<any>(
-    `SELECT tl.id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
+    `SELECT tl.id, tl.trip_id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
             tl.origin, tl.destination, tl.status,
             tl.pax_planned, tl.pax_actual, tl.flight_number, tl.flight_airline, tl.landing_time,
-            t.trip_number, t.trip_title,
+            tl.delay_reason, tl.estimated_at, tl.pre_delay_status,
+            t.trip_number, t.trip_title, t.group_leader, t.group_leader_no,
+            c.phone AS agent_phone,
+            ol.pickup_point,
             b.plate_number as bus_plate
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
        LEFT JOIN buses b ON b.id = a.bus_id
-      WHERE a.driver_id = $1 AND tl.tenant_id = $2
+      LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
+       LEFT JOIN locations ol ON ol.id = tl.origin_location_id
+       WHERE a.driver_id = $1 AND tl.tenant_id = $2
         AND tl.leg_date >= $3 AND tl.leg_date <= $4
         AND tl.status NOT IN ('cancelled')
       ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
@@ -1901,20 +1906,28 @@ export async function getDriverLegs(tenantId: string, driverId: string) {
 
   return rows.map((r: any) => ({
     legId: r.id,
+    tripId: r.trip_id,
     legCode: r.leg_code,
     legDate: r.leg_date,
     departureTime: r.departure_time,
     arrivalTime: r.arrival_time,
     origin: r.origin,
     destination: r.destination,
+    pickupPoint: r.pickup_point || null,
     status: r.status,
     paxPlanned: r.pax_planned,
     paxActual: r.pax_actual,
     flightNumber: r.flight_number,
     flightAirline: r.flight_airline,
     landingTime: r.landing_time,
+    delayReason: r.delay_reason,
+    estimatedAt: r.estimated_at,
+    preDelayStatus: r.pre_delay_status,
     tripNumber: r.trip_number,
     tripTitle: r.trip_title,
+    groupLeader: r.group_leader,
+    groupLeaderNo: r.group_leader_no,
+    agentPhone: r.agent_phone,
     busPlate: r.bus_plate,
   }));
 }
