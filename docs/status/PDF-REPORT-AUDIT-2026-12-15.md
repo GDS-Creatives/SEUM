@@ -12,7 +12,7 @@
   - Web Vitest: **233/233 passed** (35 files)
   - Backend and web `tsc --noEmit`: **PASS**
   - Web production build: **PASS**
-- **Live verification is still pending.** `test.seumerp.com` runs the old build; the fixes are not deployed yet. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
+- **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
 
 ## A. Items the report marked FIXED
 

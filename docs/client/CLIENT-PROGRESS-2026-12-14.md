@@ -21,7 +21,7 @@ All six priority defects from the 13 December report — and all five change req
 | Combined automated tests | **1,076 passed / 0 failed** |
 | New regression tests | Added in every fix section below: B1–B6 and B9, C1–C5, plus the review follow-ups (C1 Fatoora fields and write-only secret, C3 vehicle-type conflict check, C4 NULL basis and atomic draft repricing, C5 payroll locking and regeneration guards) |
 
-**Deployment status:** these fixes are **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. The "How to verify" steps below apply once the build is live. Three schema migrations must run **before** the new code, and two one-off data corrections run **after** it (see section 6), to bring existing invoices, legs, travel times and allowances in line.
+**Deployment status:** the **code** is **not yet deployed** to `test.seumerp.com` — we are waiting for your confirmed deployment date. However, the three schema migrations and the two one-off data corrections **have already been run and verified against the database on 15 December 2026** (see `docs/status/MIGRATION-RUN-2026-12-15.md`). The "How to verify" steps below apply once the new build is live. All five scripts are idempotent and can be re-run on any other environment.
 
 ---
 
@@ -311,15 +311,17 @@ All six priority defects from the 13 December report — and all five change req
 
 ## 6. Deployment checklist (for our team)
 
-1. **Schema first** — run the three idempotent migrations in `backend/`:
-   - `npx tsx src/migrate-phase14.ts` — per-invoice VAT basis (C4).
-   - `npx tsx src/migrate-phase15.ts` — travel-time vehicle type + unique index (C3).
-   - `npx tsx src/migrate-phase17.ts` — allowance ↔ payroll batch link (C5).
-2. **Deploy the `main` branch build** to `test.seumerp.com` and restart the backend.
-3. **Data corrections after the code is live**:
-   - `npx tsx src/migrate-fix-draft-invoices.ts` — re-sync existing draft invoices to their trip price (B2).
-   - `npx tsx src/migrate-fix-leg-vehicles.ts` — propagate required vehicles and pax to all open legs (B4).
-4. Confirm the deployment date with the client and update this report's "Deployment status" line.
+**Already done on 15 December 2026** (verified against the configured Supabase database — see `docs/status/MIGRATION-RUN-2026-12-15.md`):
+
+1. **Schema migrations** — `migrate-phase14.ts`, `migrate-phase15.ts`, `migrate-phase17.ts`: all passed; columns/index/FK confirmed.
+2. **Data corrections** — `migrate-fix-draft-invoices.ts` (4 invoices corrected) and `migrate-fix-leg-vehicles.ts` (4 trips / 11 legs backfilled): passed.
+3. **Idempotency** — all five scripts re-ran with **0 changes, 0 failures**.
+
+**Still to do:**
+
+1. **Deploy the `main` branch build** (`b39c7f3` or later) to `test.seumerp.com` and restart the backend.
+2. Confirm the deployment date with the client and update this report's "Deployment status" line.
+3. Run the "How to verify" steps above on the deployed build.
 
 ---
 

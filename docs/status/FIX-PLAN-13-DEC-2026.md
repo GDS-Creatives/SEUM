@@ -27,7 +27,7 @@
 | C5 | Driver allowances created and paid via payroll | **FIXED** | `payroll.test.ts`, `driver-payroll.test.ts`, `trip-leg-workflow.test.ts` |
 | D1–D10 | New features | **D1/D2/D3/D4/D6/D10 partial or implemented; D5/D7/D8/D9 not built** — item-by-item evidence in `PDF-REPORT-AUDIT-2026-12-15.md` | — |
 
-**Fixes applied:** 14–15 December 2026. **Deployment to `test.seumerp.com`:** pending — waiting on the confirmed deployment date; nothing in this table is deployed yet.
+**Fixes applied:** 14–15 December 2026. **Database:** the three schema migrations (phase 14, 15, 17) and the two one-off corrections (draft invoices, leg vehicles) were **run and verified against the configured Supabase database on 15 December 2026** — evidence in `docs/status/MIGRATION-RUN-2026-12-15.md`. **Code deployment to `test.seumerp.com`:** still pending on the confirmed deployment date; the build currently served there is unchanged.
 
 **Final verification (15 December 2026):** backend Jest **843/843** (78 suites), web Vitest **233/233** (35 files), backend and web `tsc --noEmit` **PASS**, web production build **PASS** — **1,076 tests, 0 failures**.
 
@@ -47,6 +47,11 @@
 - **C5** — completing a matching leg creates one allowance per assigned driver from the company's rules; payroll now pays those configured allowances (not a flat SAR 25/trip) and tracks them pending → included → paid, returning them to pending if the draft batch is deleted. Trip counts join `trips.driver_id` (a user) to `drivers.user_id`, allowance rows are locked per period so two payroll screens cannot pay the same row, and an approved/paid driver payroll can no longer be regenerated as a draft.
 
 ### Deployment order
+
+The schema migrations and data corrections **have already been run on the
+configured database on 15 December 2026** (`docs/status/MIGRATION-RUN-2026-12-15.md`).
+Keep this order for any fresh environment: schema **before** the new code,
+data corrections **after** it.
 
 Run the schema migrations **before** starting the new code; the new queries
 reference the added columns. Run the data corrections **after** the new code is
