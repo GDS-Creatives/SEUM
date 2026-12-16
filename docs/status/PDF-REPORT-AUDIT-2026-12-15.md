@@ -13,7 +13,7 @@
   - Backend and web `tsc --noEmit`: **PASS**
   - Web production build: **PASS**
 - **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
-- **16 December 2026 update:** B7, B8, D1 and D2 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **865/865**, web **242/242**, both `tsc --noEmit` and the i18n check pass. Live verification is still pending.
+- **16 December 2026 update:** B7, B8, D1, D2 and D10 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **871/871**, web **247/247**, both `tsc --noEmit`, the i18n check and the web production build pass. The D10 report queries also ran successfully against the configured database. Live verification is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -65,12 +65,11 @@
 | **D7** AI dispatch | **Not built** | Assignment is manual. |
 | **D8** Partner (rented) vehicles | **Not built** | Only own fleet vehicles can be assigned. |
 | **D9** Agent portal | **Not built** | Agents have no login of their own. |
-| **D10** Operations reports | **Partial** | On-time %, delays by route/driver, bus/driver utilisation and CSV export exist in the trips report. **Missing:** empty kilometres, profit per agent/trip and Excel/PDF export. |
+| **D10** Operations reports | **Fixed, tested** | On-time pickup %, delays by route/driver and by reason, bus/driver utilisation, estimated empty kilometres (deadhead between consecutive bus legs using matching route distances, with unestimated legs disclosed), profit per agent/trip and full Excel/PDF export. Existing CSV exports remain. `report-service.test.ts`, `operations-report-export.test.ts`, `TripReportsPage.test.tsx`; report SQL also ran against the configured database. **Live verification still pending.** |
 
 ## Bottom line
 
-- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2.
-- **Partially fixed:** D10.
+- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D10.
 - **Implemented but still needs a live run:** D3, D4.
 - **Not built:** D5, D6, D7, D8, D9.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

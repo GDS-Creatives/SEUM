@@ -30,7 +30,7 @@
 .summaryValue { font-size: 22px; font-weight: 700; color: var(--color-text); }
 
 /* Tab Bar */
-.tabBar { display: flex; gap: 4px; margin-bottom: 16px; background: var(--color-bg-subtle); padding: 4px; border-radius: var(--radius-md); }
+.tabBar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; background: var(--color-bg-subtle); padding: 4px; border-radius: var(--radius-md); }
 .tab { display: flex; align-items: center; gap: 6px; padding: 8px 14px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; }
 .tab:hover { background: var(--color-hover); }
 .tabActive { background: var(--color-surface); color: var(--color-text); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
@@ -62,6 +62,10 @@
 .driverCell, .routeCell, .busCell { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .muted { color: var(--color-text-tertiary) !important; font-size: 11px !important; }
 .greenText { color: #10b981; font-weight: 600; }
+.lossText { color: #ef4444; font-weight: 600; }
+.serialCell { font-family: var(--font-mono, monospace); font-weight: 600; }
+.tableSection { padding: 16px 20px 0; }
+.tableSection .tableHint { margin: 0 0 12px; }
 
 .pctBadge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 700; }
 .pctBadge[data-good="true"] { background: #d1fae5; color: #065f46; }

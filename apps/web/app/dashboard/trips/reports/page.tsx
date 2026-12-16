@@ -28,9 +28,12 @@ export default function TripReportsPage() {
   const [drivers, setDrivers] = useState<any[]>([]);
   const [routes, setRoutes] = useState<any[]>([]);
   const [buses, setBuses] = useState<any[]>([]);
+  const [delaysByReason, setDelaysByReason] = useState<any[]>([]);
+  const [emptyKm, setEmptyKm] = useState<any>({ rows: [], totalEmptyKm: 0, totalEmptyLegs: 0, unestimatedLegs: 0 });
+  const [profit, setProfit] = useState<any>(null);
   const [unbilled, setUnbilled] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<"summary" | "drivers" | "routes" | "buses" | "unbilled">("summary");
+  const [activeTab, setActiveTab] = useState<"summary" | "drivers" | "routes" | "buses" | "delays" | "empty" | "profit" | "unbilled">("summary");
   const [sortField, setSortField] = useState("onTimePct");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [showExport, setShowExport] = useState(false);
@@ -49,6 +52,9 @@ export default function TripReportsPage() {
         setDrivers(json.data.drivers);
         setRoutes(json.data.routes);
         setBuses(json.data.buses);
+        setDelaysByReason(json.data.delaysByReason || []);
+        setEmptyKm(json.data.emptyKm || { rows: [], totalEmptyKm: 0, totalEmptyLegs: 0, unestimatedLegs: 0 });
+        setProfit(json.data.profit || null);
       }
     } catch {} finally { setLoading(false); }
   }
@@ -86,6 +92,24 @@ export default function TripReportsPage() {
     } catch {}
   }
 
+  async function handleFullExport(format: "xlsx" | "pdf") {
+    setShowExport(false);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const params = new URLSearchParams({ startDate, endDate, format, section: "full" });
+      const res = await fetch(`${API}/operations/reports/export?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `operations-report-${startDate}-to-${endDate}.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {}
+  }
+
   function handleSort(field: string) {
     if (sortField === field) {
       setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -116,6 +140,9 @@ export default function TripReportsPage() {
     { label: t("trips.reports.cancelled"), value: summary.cancelled, icon: XCircle, color: "#ef4444", bg: "#fef2f2" },
     { label: t("trips.reports.completionRate"), value: `${summary.completion_rate}%`, icon: TrendingUp, color: "#8b5cf6", bg: "#f5f3ff" },
     { label: t("trips.reports.delayRate"), value: `${summary.delay_rate}%`, icon: TrendingDown, color: "#f97316", bg: "#fff7ed" },
+    { label: t("trips.reports.onTimeRate"), value: `${summary.on_time_rate ?? 0}%`, icon: Clock, color: "#0ea5e9", bg: "#f0f9ff" },
+    { label: t("trips.reports.emptyKm"), value: `${emptyKm?.totalEmptyKm ?? 0} ${t("trips.reports.km")}`, icon: Route, color: "#64748b", bg: "#f8fafc" },
+    { label: t("trips.reports.netProfit"), value: formatCurrency(Number(profit?.totals?.profit ?? 0), lang), icon: TrendingUp, color: "#059669", bg: "#ecfdf5" },
   ] : [];
 
   return (
@@ -141,6 +168,8 @@ export default function TripReportsPage() {
             </button>
             {showExport && (
               <div className={styles.exportDropdown}>
+                <button onClick={() => handleFullExport("xlsx")}>{t("trips.reports.exportFullExcel")}</button>
+                <button onClick={() => handleFullExport("pdf")}>{t("trips.reports.exportFullPdf")}</button>
                 <button onClick={() => handleExport("trips")}>{t("trips.reports.exportTrips")}</button>
                 <button onClick={() => handleExport("drivers")}>{t("trips.reports.exportDrivers")}</button>
                 <button onClick={() => handleExport("routes")}>{t("trips.reports.exportRoutes")}</button>
@@ -179,6 +208,15 @@ export default function TripReportsPage() {
         </button>
         <button className={`${styles.tab} ${activeTab === "buses" ? styles.tabActive : ""}`} onClick={() => setActiveTab("buses")}>
           <Bus size={14} /> {t("trips.reports.tabBuses")} ({buses.length})
+        </button>
+        <button className={`${styles.tab} ${activeTab === "delays" ? styles.tabActive : ""}`} onClick={() => setActiveTab("delays")}>
+          <AlertTriangle size={14} /> {t("trips.reports.tabDelays")} ({delaysByReason.length})
+        </button>
+        <button className={`${styles.tab} ${activeTab === "empty" ? styles.tabActive : ""}`} onClick={() => setActiveTab("empty")}>
+          <Route size={14} /> {t("trips.reports.tabEmptyKm")}
+        </button>
+        <button className={`${styles.tab} ${activeTab === "profit" ? styles.tabActive : ""}`} onClick={() => setActiveTab("profit")}>
+          <TrendingUp size={14} /> {t("trips.reports.tabProfit")}
         </button>
         <button className={`${styles.tab} ${activeTab === "unbilled" ? styles.tabActive : ""}`} onClick={() => { setActiveTab("unbilled"); fetchUnbilledTrips(); }}>
           <FileText size={14} /> {t("trips.reports.tabUnbilled")} ({unbilled.length})
@@ -338,6 +376,131 @@ export default function TripReportsPage() {
                     <td>{b.delayedTrips}</td>
                     <td>{b.cancelledTrips}</td>
                     <td>{b.avgDelayMinutes} {t("trips.reports.min")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Delays by reason */}
+      {activeTab === "delays" && (
+        <div className={styles.tableCard}>
+          <div className={styles.tableSection}><h3 className={styles.sectionTitle}>{t("trips.reports.delaysByReason")}</h3></div>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead><tr>
+                <th>{t("trips.reports.colReason")}</th>
+                <th>{t("trips.reports.colDelayedLegs")}</th>
+                <th>{t("trips.reports.colTotalDelay")}</th>
+                <th>{t("trips.reports.colAvgDelay")}</th>
+              </tr></thead>
+              <tbody>
+                {delaysByReason.length === 0 ? (
+                  <tr><td colSpan={4} className={styles.tableEmpty}>{t("trips.reports.noDelayData")}</td></tr>
+                ) : delaysByReason.map((d: any) => (
+                  <tr key={d.reason}>
+                    <td>{d.reason}</td>
+                    <td>{d.delayedLegs}</td>
+                    <td>{d.totalDelayMinutes} {t("trips.reports.min")}</td>
+                    <td>{d.avgDelayMinutes} {t("trips.reports.min")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Estimated empty kilometres */}
+      {activeTab === "empty" && (
+        <div className={styles.tableCard}>
+          <div className={styles.tableSection}>
+            <h3 className={styles.sectionTitle}>{t("trips.reports.emptyKmTitle")} · {emptyKm?.totalEmptyKm ?? 0} {t("trips.reports.km")}</h3>
+            <p className={styles.tableHint}>{t("trips.reports.emptyKmHint")}</p>
+          </div>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead><tr>
+                <th>{t("trips.reports.colBus")}</th>
+                <th>{t("trips.reports.colEmptyLegs")}</th>
+                <th>{t("trips.reports.colEmptyKm")}</th>
+                <th>{t("trips.reports.colUnestimatedLegs")}</th>
+              </tr></thead>
+              <tbody>
+                {(emptyKm?.rows || []).length === 0 ? (
+                  <tr><td colSpan={4} className={styles.tableEmpty}>{t("trips.reports.noEmptyKmData")}</td></tr>
+                ) : emptyKm.rows.map((b: any) => (
+                  <tr key={b.busId}>
+                    <td><span className={styles.busCell}><Bus size={12} />{b.plateNumber}</span></td>
+                    <td>{b.emptyLegs}</td>
+                    <td>{b.emptyKm} {t("trips.reports.km")}</td>
+                    <td>{b.unestimatedLegs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Profit per agent and per trip */}
+      {activeTab === "profit" && (
+        <div className={styles.tableCard}>
+          <div className={styles.tableSection}>
+            <h3 className={styles.sectionTitle}>{t("trips.reports.profitPerAgent")}</h3>
+            <div className={styles.overviewGrid}>
+              <div className={styles.overviewStat}><span className={styles.overviewLabel}>{t("trips.reports.colRevenue")}</span><span className={styles.overviewValue}>{formatCurrency(Number(profit?.totals?.revenue ?? 0), lang)}</span></div>
+              <div className={styles.overviewStat}><span className={styles.overviewLabel}>{t("trips.reports.colExpenses")}</span><span className={styles.overviewValue}>{formatCurrency(Number(profit?.totals?.expenses ?? 0), lang)}</span></div>
+              <div className={styles.overviewStat}><span className={styles.overviewLabel}>{t("trips.reports.netProfit")}</span><span className={styles.overviewValue}>{formatCurrency(Number(profit?.totals?.profit ?? 0), lang)}</span></div>
+              <div className={styles.overviewStat}><span className={styles.overviewLabel}>{t("trips.reports.colMargin")}</span><span className={styles.overviewValue}>{profit?.totals?.marginPercent ?? 0}%</span></div>
+            </div>
+          </div>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead><tr>
+                <th>{t("trips.reports.colAgent")}</th><th>{t("trips.reports.colTrips")}</th>
+                <th>{t("trips.reports.colRevenue")}</th><th>{t("trips.reports.colExpenses")}</th>
+                <th>{t("trips.reports.colProfit")}</th><th>{t("trips.reports.colMargin")}</th>
+              </tr></thead>
+              <tbody>
+                {(profit?.agents || []).length === 0 ? (
+                  <tr><td colSpan={6} className={styles.tableEmpty}>{t("trips.reports.noProfitData")}</td></tr>
+                ) : profit.agents.map((a: any) => (
+                  <tr key={a.agentName}>
+                    <td>{a.agentName}</td><td>{a.tripCount}</td>
+                    <td>{formatCurrency(Number(a.revenue), lang)}</td>
+                    <td>{formatCurrency(Number(a.expenses), lang)}</td>
+                    <td className={a.profit >= 0 ? styles.greenText : styles.lossText}>{formatCurrency(Number(a.profit), lang)}</td>
+                    <td>{a.marginPercent}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className={styles.tableSection}><h3 className={styles.sectionTitle}>{t("trips.reports.profitPerTrip")}</h3></div>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead><tr>
+                <th>{t("trips.reports.colTripNumber")}</th><th>{t("trips.reports.colDate")}</th>
+                <th>{t("trips.reports.colAgent")}</th><th>{t("trips.reports.colRoute")}</th>
+                <th>{t("trips.reports.colRevenue")}</th><th>{t("trips.reports.colExpenses")}</th>
+                <th>{t("trips.reports.colProfit")}</th><th>{t("trips.reports.colMargin")}</th>
+              </tr></thead>
+              <tbody>
+                {(profit?.trips || []).length === 0 ? (
+                  <tr><td colSpan={8} className={styles.tableEmpty}>{t("trips.reports.noProfitData")}</td></tr>
+                ) : profit.trips.map((trip: any) => (
+                  <tr key={trip.tripId}>
+                    <td><span className={styles.serialCell}>{trip.tripNumber || trip.tripId}</span></td>
+                    <td>{String(trip.scheduledDate || "").slice(0, 10)}</td>
+                    <td>{trip.agentName}</td>
+                    <td className={styles.muted}>{trip.routeName || "—"}</td>
+                    <td>{formatCurrency(Number(trip.revenue), lang)}</td>
+                    <td>{formatCurrency(Number(trip.expenses), lang)}</td>
+                    <td className={trip.profit >= 0 ? styles.greenText : styles.lossText}>{formatCurrency(Number(trip.profit), lang)}</td>
+                    <td>{trip.marginPercent}%</td>
                   </tr>
                 ))}
               </tbody>

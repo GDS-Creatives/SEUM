@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db';
+import { listTripProfitability } from './tripProfitabilityService';
 
 // ─── Delay helpers ───
 //
@@ -229,6 +230,164 @@ export async function getBusUtilization(tenantId: string, startDate: string, end
   }));
 }
 
+// ─── Delays by reason ───
+
+export async function getDelayReasons(tenantId: string, startDate: string, endDate: string) {
+  const rows = await query<any>(
+    `SELECT COALESCE(NULLIF(TRIM(tl.delay_reason), ''), 'Unspecified') AS reason,
+            COUNT(*)::int AS delayed_legs,
+            COALESCE(SUM(${DELAY_MINUTES_SQL}), 0)::int AS total_delay_minutes,
+            COALESCE(ROUND((AVG(${DELAY_MINUTES_SQL}))::numeric, 1), 0)::float AS avg_delay_minutes
+       FROM trip_legs tl
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+      WHERE tl.tenant_id = $1 AND tl.delay_reason IS NOT NULL
+        AND tl.leg_date >= $2 AND tl.leg_date <= $3
+      GROUP BY COALESCE(NULLIF(TRIM(tl.delay_reason), ''), 'Unspecified')
+      ORDER BY delayed_legs DESC, total_delay_minutes DESC`,
+    [tenantId, startDate, endDate]
+  );
+  return rows.map((r: any) => ({
+    reason: r.reason,
+    delayedLegs: r.delayed_legs,
+    totalDelayMinutes: r.total_delay_minutes,
+    avgDelayMinutes: r.avg_delay_minutes,
+  }));
+}
+
+// ─── Empty kilometres (estimated deadhead between consecutive bus legs) ───
+//
+// When a bus finishes at A and its next leg starts at B, the A → B movement is
+// empty. Route distance is the only distance source in the current data model,
+// so the figure is an estimate and legs without a matching route are reported
+// separately instead of being silently treated as zero.
+export async function getEmptyKilometres(tenantId: string, startDate: string, endDate: string) {
+  const rows = await query<any>(
+    `WITH assigned_legs AS (
+       SELECT a.bus_id, tl.id AS leg_id, tl.origin, tl.destination,
+              tl.leg_date, tl.departure_time,
+              LAG(tl.destination) OVER (
+                PARTITION BY a.bus_id
+                ORDER BY tl.leg_date, tl.departure_time NULLS LAST, tl.id
+              ) AS previous_destination
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+         JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+        WHERE a.tenant_id = $1 AND tl.tenant_id = $1
+          AND tl.status <> 'cancelled'
+          AND tl.leg_date >= $2 AND tl.leg_date <= $3
+     ), deadhead AS (
+       SELECT al.bus_id, al.leg_id,
+              (SELECT MIN(er.distance_km)
+                 FROM routes er
+                WHERE er.tenant_id = $1 AND er.deleted_at IS NULL
+                  AND er.distance_km IS NOT NULL
+                  AND LOWER(er.origin) = LOWER(al.previous_destination)
+                  AND LOWER(er.destination) = LOWER(al.origin)
+              ) AS empty_km
+         FROM assigned_legs al
+        WHERE al.previous_destination IS NOT NULL
+          AND LOWER(al.previous_destination) <> LOWER(al.origin)
+     )
+     SELECT b.id AS bus_id, b.plate_number,
+            COUNT(d.leg_id)::int AS empty_legs,
+            COALESCE(SUM(d.empty_km), 0)::float AS empty_km,
+            COUNT(d.leg_id) FILTER (WHERE d.empty_km IS NULL)::int AS unestimated_legs
+       FROM deadhead d
+       JOIN buses b ON b.id = d.bus_id
+      GROUP BY b.id, b.plate_number
+      ORDER BY empty_km DESC, b.plate_number`,
+    [tenantId, startDate, endDate]
+  );
+
+  const mapped = rows.map((r: any) => ({
+    busId: r.bus_id,
+    plateNumber: r.plate_number,
+    emptyLegs: Number(r.empty_legs || 0),
+    emptyKm: Math.round(Number(r.empty_km || 0) * 100) / 100,
+    unestimatedLegs: Number(r.unestimated_legs || 0),
+  }));
+  return {
+    estimated: true,
+    rows: mapped,
+    totalEmptyLegs: mapped.reduce((sum, r) => sum + r.emptyLegs, 0),
+    totalEmptyKm: Math.round(mapped.reduce((sum, r) => sum + r.emptyKm, 0) * 100) / 100,
+    unestimatedLegs: mapped.reduce((sum, r) => sum + r.unestimatedLegs, 0),
+  };
+}
+
+// ─── Profit per trip and per agent ───
+
+export async function getProfitReport(tenantId: string, startDate: string, endDate: string) {
+  const result = await listTripProfitability(tenantId, {
+    startDate, endDate, page: 1, pageSize: 10000,
+  });
+
+  const trips = result.data.map((r: any) => ({
+    tripId: r.id,
+    tripNumber: r.tripNumber,
+    tripTitle: r.tripTitle,
+    scheduledDate: r.scheduledDate,
+    routeName: r.routeName,
+    agentName: r.agentName || 'Direct / unassigned',
+    revenue: Math.round(Number(r.postedRevenue || 0) * 100) / 100,
+    expenses: Math.round(Number(r.postedExpenses || 0) * 100) / 100,
+    profit: Math.round(Number(r.profit || 0) * 100) / 100,
+    marginPercent: Number(r.marginPercent || 0),
+  }));
+
+  const agentMap = new Map<string, { agentName: string; tripCount: number; revenue: number; expenses: number; profit: number }>();
+  for (const trip of trips) {
+    const agent = agentMap.get(trip.agentName) || {
+      agentName: trip.agentName, tripCount: 0, revenue: 0, expenses: 0, profit: 0,
+    };
+    agent.tripCount += 1;
+    agent.revenue += trip.revenue;
+    agent.expenses += trip.expenses;
+    agent.profit += trip.profit;
+    agentMap.set(trip.agentName, agent);
+  }
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const agents = Array.from(agentMap.values())
+    .map((a) => ({
+      ...a,
+      revenue: round(a.revenue), expenses: round(a.expenses), profit: round(a.profit),
+      marginPercent: a.revenue > 0 ? round((a.profit / a.revenue) * 100) : 0,
+    }))
+    .sort((a, b) => b.profit - a.profit);
+
+  const totals = trips.reduce(
+    (acc, t) => ({ revenue: acc.revenue + t.revenue, expenses: acc.expenses + t.expenses, profit: acc.profit + t.profit }),
+    { revenue: 0, expenses: 0, profit: 0 }
+  );
+
+  return {
+    trips,
+    agents,
+    totals: {
+      tripCount: trips.length,
+      revenue: round(totals.revenue),
+      expenses: round(totals.expenses),
+      profit: round(totals.profit),
+      marginPercent: totals.revenue > 0 ? round((totals.profit / totals.revenue) * 100) : 0,
+    },
+  };
+}
+
+// ─── Full operations report (screen + Excel/PDF export) ───
+
+export async function getOperationsReport(tenantId: string, startDate: string, endDate: string) {
+  const [summary, drivers, routes, buses, delaysByReason, emptyKm, profit] = await Promise.all([
+    getTripSummary(tenantId, startDate, endDate),
+    getDriverPerformance(tenantId, startDate, endDate),
+    getRoutePerformance(tenantId, startDate, endDate),
+    getBusUtilization(tenantId, startDate, endDate),
+    getDelayReasons(tenantId, startDate, endDate),
+    getEmptyKilometres(tenantId, startDate, endDate),
+    getProfitReport(tenantId, startDate, endDate),
+  ]);
+  return { summary, drivers, routes, buses, delaysByReason, emptyKm, profit };
+}
+
 // ─── Unbilled Trips ───
 
 export async function getUnbilledTrips(tenantId: string) {
@@ -313,4 +472,119 @@ export async function exportRoutePerformanceCSV(tenantId: string, startDate: str
     `"${r.routeId}","${r.routeName}","${r.origin}","${r.destination}",${r.distanceKm ?? ''},${r.estimatedDurationMinutes ?? ''},${r.totalTrips},${r.completedTrips},${r.delayedTrips},${r.delayFrequencyPct},${r.avgDelayMinutes},${r.maxDelayMinutes}`
   );
   return [header, ...rows].join('\n');
+}
+
+// ─── Full Excel / PDF export ───
+
+type OperationsReportData = Awaited<ReturnType<typeof getOperationsReport>>;
+type ReportSheet = { name: string; headers: string[]; rows: any[][] };
+
+function operationsReportSheets(data: OperationsReportData): ReportSheet[] {
+  const s = data.summary;
+  return [
+    {
+      name: 'Summary',
+      headers: ['Metric', 'Value'],
+      rows: [
+        ['Total legs', s.total_legs ?? s.total_trips ?? 0],
+        ['Completed', s.completed ?? 0],
+        ['Delayed', s.delayed ?? 0],
+        ['Cancelled', s.cancelled ?? 0],
+        ['Completion rate %', s.completion_rate ?? 0],
+        ['On-time pickup rate %', s.on_time_rate ?? 0],
+        ['Estimated empty km', data.emptyKm.totalEmptyKm],
+        ['Empty legs without route distance', data.emptyKm.unestimatedLegs],
+        ['Revenue (SAR)', data.profit.totals.revenue],
+        ['Expenses (SAR)', data.profit.totals.expenses],
+        ['Profit (SAR)', data.profit.totals.profit],
+        ['Profit margin %', data.profit.totals.marginPercent],
+      ],
+    },
+    {
+      name: 'Drivers',
+      headers: ['Driver', 'Legs', 'Completed', 'Delayed', 'Cancelled', 'On-Time %', 'Total Delay Min', 'Avg Delay Min', 'Avg Late Start Min'],
+      rows: data.drivers.map((d: any) => [d.driverName, d.totalTrips, d.completedTrips, d.delayedTrips, d.cancelledTrips, d.onTimePct, d.totalDelayMinutes, d.avgDelayMinutes, d.avgLateStartMinutes]),
+    },
+    {
+      name: 'Routes',
+      headers: ['Route', 'Origin', 'Destination', 'Distance Km', 'Legs', 'Completed', 'Delayed', 'Delay %', 'Avg Delay', 'Max Delay'],
+      rows: data.routes.map((r: any) => [r.routeName, r.origin, r.destination, r.distanceKm ?? '', r.totalTrips, r.completedTrips, r.delayedTrips, r.delayFrequencyPct, r.avgDelayMinutes, r.maxDelayMinutes]),
+    },
+    {
+      name: 'Buses',
+      headers: ['Plate', 'Make', 'Model', 'Year', 'Legs', 'Completed', 'Delayed', 'Cancelled', 'Avg Delay', 'Total Delay'],
+      rows: data.buses.map((b: any) => [b.plateNumber, b.make, b.model, b.year ?? '', b.totalTrips, b.completedTrips, b.delayedTrips, b.cancelledTrips, b.avgDelayMinutes, b.totalDelayMinutes]),
+    },
+    {
+      name: 'Empty KM',
+      headers: ['Plate', 'Empty Legs', 'Estimated Empty Km', 'Legs Without Route Distance'],
+      rows: data.emptyKm.rows.map((b) => [b.plateNumber, b.emptyLegs, b.emptyKm, b.unestimatedLegs]),
+    },
+    {
+      name: 'Delay Reasons',
+      headers: ['Reason', 'Delayed Legs', 'Total Delay Min', 'Avg Delay Min'],
+      rows: data.delaysByReason.map((d) => [d.reason, d.delayedLegs, d.totalDelayMinutes, d.avgDelayMinutes]),
+    },
+    {
+      name: 'Profit by Agent',
+      headers: ['Agent', 'Trips', 'Revenue (SAR)', 'Expenses (SAR)', 'Profit (SAR)', 'Margin %'],
+      rows: data.profit.agents.map((a) => [a.agentName, a.tripCount, a.revenue, a.expenses, a.profit, a.marginPercent]),
+    },
+    {
+      name: 'Profit by Trip',
+      headers: ['Trip', 'Title', 'Date', 'Agent', 'Route', 'Revenue (SAR)', 'Expenses (SAR)', 'Profit (SAR)', 'Margin %'],
+      rows: data.profit.trips.map((t) => [t.tripNumber || t.tripId, t.tripTitle || '', String(t.scheduledDate || '').slice(0, 10), t.agentName, t.routeName || '', t.revenue, t.expenses, t.profit, t.marginPercent]),
+    },
+  ];
+}
+
+export async function exportOperationsReportXLSX(data: OperationsReportData): Promise<Buffer> {
+  const XLSX = require('xlsx');
+  const workbook = XLSX.utils.book_new();
+  for (const sheet of operationsReportSheets(data)) {
+    const ws = XLSX.utils.aoa_to_sheet([sheet.headers, ...sheet.rows]);
+    XLSX.utils.book_append_sheet(workbook, ws, sheet.name);
+  }
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
+}
+
+export async function exportOperationsReportPDF(
+  data: OperationsReportData,
+  startDate: string,
+  endDate: string
+): Promise<Buffer> {
+  const PDFDocument = require('pdfkit');
+  const doc = new PDFDocument({ margin: 40, size: 'A4', layout: 'landscape' });
+  const buffers: Buffer[] = [];
+  doc.on('data', (chunk: Buffer) => buffers.push(chunk));
+
+  doc.fontSize(18).font('Helvetica-Bold').text('SEUM Operations Report', { align: 'center' });
+  doc.fontSize(10).font('Helvetica').text(`${startDate} to ${endDate}`, { align: 'center' });
+  doc.moveDown(1);
+
+  for (const sheet of operationsReportSheets(data)) {
+    if (doc.y > 700) doc.addPage();
+    doc.moveDown(0.5);
+    doc.fontSize(12).font('Helvetica-Bold').text(sheet.name);
+    doc.moveDown(0.25);
+    doc.fontSize(7).font('Helvetica-Bold').text(sheet.headers.join(' | '), { width: 760 });
+    doc.moveDown(0.15);
+    doc.font('Helvetica');
+    if (sheet.rows.length === 0) {
+      doc.text('No data', { width: 760 });
+    } else {
+      for (const row of sheet.rows) {
+        if (doc.y > 750) {
+          doc.addPage();
+          doc.fontSize(7);
+        }
+        doc.text(row.map((v) => String(v ?? '')).join(' | '), { width: 760 });
+      }
+    }
+  }
+
+  doc.end();
+  return new Promise((resolve) => {
+    doc.on('end', () => resolve(Buffer.concat(buffers)));
+  });
 }

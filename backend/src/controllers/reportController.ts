@@ -6,13 +6,8 @@ import { sendSuccess } from '../utils/response';
 export async function getTripReport(req: Request, res: Response, next: NextFunction) {
   try {
     const q = tripReportQuerySchema.parse(req.query);
-    const [summary, drivers, routes, buses] = await Promise.all([
-      reportService.getTripSummary(req.user!.tenantId, q.startDate, q.endDate),
-      reportService.getDriverPerformance(req.user!.tenantId, q.startDate, q.endDate),
-      reportService.getRoutePerformance(req.user!.tenantId, q.startDate, q.endDate),
-      reportService.getBusUtilization(req.user!.tenantId, q.startDate, q.endDate),
-    ]);
-    return sendSuccess(res, { summary, drivers, routes, buses }, 'Trip report retrieved');
+    const data = await reportService.getOperationsReport(req.user!.tenantId, q.startDate, q.endDate);
+    return sendSuccess(res, data, 'Trip report retrieved');
   } catch (err) { next(err); }
 }
 
@@ -60,6 +55,21 @@ export async function exportTripReport(req: Request, res: Response, next: NextFu
     const q = tripReportQuerySchema.parse(req.query);
     const format = (req.query.format as string) || 'csv';
     const section = (req.query.section as string) || 'trips';
+
+    // Full operations workbook/document: every report section in one file.
+    if (format === 'xlsx' || format === 'pdf') {
+      const data = await reportService.getOperationsReport(req.user!.tenantId, q.startDate, q.endDate);
+      const buffer = format === 'xlsx'
+        ? await reportService.exportOperationsReportXLSX(data)
+        : await reportService.exportOperationsReportPDF(data, q.startDate, q.endDate);
+      const filename = `operations-report-${q.startDate}-to-${q.endDate}.${format}`;
+      res.setHeader('Content-Type', format === 'xlsx'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', buffer.length);
+      return res.send(buffer);
+    }
 
     let csv = '';
     let filename = 'trip-report';

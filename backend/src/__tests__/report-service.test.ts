@@ -2,6 +2,11 @@
 
 jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn() }));
 
+const mockListProfitability = jest.fn();
+jest.mock('../services/tripProfitabilityService', () => ({
+  listTripProfitability: (...args: any[]) => mockListProfitability(...args),
+}));
+
 const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
 const TID = 't1';
@@ -176,6 +181,75 @@ describe('getBusUtilization', () => {
     expect(sql).toContain('tl.leg_date');
     expect(sql).not.toContain('t.bus_id');
     expect(sql).not.toContain('scheduled_date');
+  });
+});
+
+describe('getDelayReasons', () => {
+  it('groups delayed legs by their recorded reason', async () => {
+    mockQ.mockResolvedValue([
+      { reason: 'Traffic', delayed_legs: 4, total_delay_minutes: 50, avg_delay_minutes: 12.5 },
+      { reason: 'Late group', delayed_legs: 2, total_delay_minutes: 20, avg_delay_minutes: 10 },
+    ]);
+    const { getDelayReasons } = require('../services/reportService');
+    const rows = await getDelayReasons(TID, '2026-12-01', '2026-12-16');
+    expect(rows).toEqual([
+      { reason: 'Traffic', delayedLegs: 4, totalDelayMinutes: 50, avgDelayMinutes: 12.5 },
+      { reason: 'Late group', delayedLegs: 2, totalDelayMinutes: 20, avgDelayMinutes: 10 },
+    ]);
+    expect(sqlOf(mockQ)).toContain('tl.delay_reason IS NOT NULL');
+  });
+});
+
+describe('getEmptyKilometres', () => {
+  it('estimates deadhead km between consecutive legs of the same bus', async () => {
+    mockQ.mockResolvedValue([
+      { bus_id: 'b1', plate_number: 'ABC 123', empty_legs: 3, empty_km: 156.5, unestimated_legs: 1 },
+      { bus_id: 'b2', plate_number: 'XYZ 567', empty_legs: 1, empty_km: 80, unestimated_legs: 0 },
+    ]);
+    const { getEmptyKilometres } = require('../services/reportService');
+    const result = await getEmptyKilometres(TID, '2026-12-01', '2026-12-16');
+
+    expect(result.totalEmptyKm).toBe(236.5);
+    expect(result.totalEmptyLegs).toBe(4);
+    expect(result.unestimatedLegs).toBe(1);
+    expect(result.rows[0]).toMatchObject({ plateNumber: 'ABC 123', emptyKm: 156.5, unestimatedLegs: 1 });
+    const sql = sqlOf(mockQ);
+    expect(sql).toContain('LAG(tl.destination) OVER');
+    expect(sql).toContain('PARTITION BY a.bus_id');
+    expect(sql).toContain('er.distance_km IS NOT NULL');
+    expect(sql).toContain('LOWER(al.previous_destination) <> LOWER(al.origin)');
+  });
+
+  it('returns zero totals when there is no deadhead movement', async () => {
+    mockQ.mockResolvedValue([]);
+    const { getEmptyKilometres } = require('../services/reportService');
+    const result = await getEmptyKilometres(TID, '2026-12-01', '2026-12-16');
+    expect(result).toMatchObject({ totalEmptyKm: 0, totalEmptyLegs: 0, unestimatedLegs: 0, rows: [] });
+  });
+});
+
+describe('getProfitReport', () => {
+  it('returns profit per trip and aggregates it per agent', async () => {
+    mockListProfitability.mockResolvedValue({
+      data: [
+        { id: 't1', tripNumber: 'TR-1', tripTitle: 'Group A', scheduledDate: '2026-12-01', routeName: 'JED → MAK', agentName: 'Agent One', postedRevenue: 5000, postedExpenses: 2000, profit: 3000, marginPercent: 60 },
+        { id: 't2', tripNumber: 'TR-2', tripTitle: 'Group B', scheduledDate: '2026-12-02', routeName: 'MAK → MED', agentName: 'Agent One', postedRevenue: 3000, postedExpenses: 1000, profit: 2000, marginPercent: 66.67 },
+        { id: 't3', tripNumber: 'TR-3', tripTitle: null, scheduledDate: '2026-12-03', routeName: 'JED → MAK', agentName: null, postedRevenue: 1000, postedExpenses: 1500, profit: -500, marginPercent: -50 },
+      ],
+      meta: { total: 3 },
+    });
+    const { getProfitReport } = require('../services/reportService');
+    const result = await getProfitReport(TID, '2026-12-01', '2026-12-16');
+
+    expect(result.trips).toHaveLength(3);
+    expect(result.agents).toEqual([
+      { agentName: 'Agent One', tripCount: 2, revenue: 8000, expenses: 3000, profit: 5000, marginPercent: 62.5 },
+      { agentName: 'Direct / unassigned', tripCount: 1, revenue: 1000, expenses: 1500, profit: -500, marginPercent: -50 },
+    ]);
+    expect(result.totals).toEqual({ tripCount: 3, revenue: 9000, expenses: 4500, profit: 4500, marginPercent: 50 });
+    expect(mockListProfitability).toHaveBeenCalledWith(TID, {
+      startDate: '2026-12-01', endDate: '2026-12-16', page: 1, pageSize: 10000,
+    });
   });
 });
 
