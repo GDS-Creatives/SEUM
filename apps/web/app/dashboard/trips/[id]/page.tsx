@@ -25,6 +25,61 @@ const LEG_STATUS_KEY: Record<string, string> = {
   delayed: "trips.dispatch.statusDelayed",
 };
 
+function legRouteType(leg: any): string {
+  return String(leg?.routeType || leg?.legType || "").toLowerCase();
+}
+
+function dateTimeLocalValue(date: any, time: any): string {
+  const d = String(date || "").slice(0, 10);
+  const tm = String(time || "").slice(0, 5);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && /^\d{2}:\d{2}$/.test(tm) ? `${d}T${tm}` : "";
+}
+
+function isoToLocalInput(value: any): string {
+  if (!value) return "";
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+function findFlightForLeg(leg: any, flights: any[]): any | null {
+  const list = Array.isArray(flights) ? flights : [];
+  const norm = (value: any) => String(value ?? "").trim().toLowerCase();
+  const srcId = String(leg?.srcId || "");
+  if (srcId.startsWith("flight:")) {
+    const key = srcId.slice("flight:".length);
+    const byKey = list.find((f: any) => f && f._key === key);
+    if (byKey) return byKey;
+  }
+  const parts = String(leg?.autoKey || "").split("|");
+  if (parts[0] === "flight" && parts.length >= 6) {
+    const [, type, flightNo, date, from, to] = parts;
+    const match = list.find((f: any) =>
+      f
+      && norm(f.flightNo) === norm(flightNo)
+      && norm(f.date) === norm(date)
+      && norm(f.from) === norm(from)
+      && norm(f.to) === norm(to)
+      && (!type || !f.flightType || norm(f.flightType) === norm(type))
+    );
+    if (match) return match;
+  }
+  const routeType = legRouteType(leg);
+  if (leg?.flightNumber) {
+    const byNo = list.find((f: any) =>
+      f
+      && norm(f.flightNo) === norm(leg.flightNumber)
+      && (!routeType || !f.flightType || norm(f.flightType) === routeType)
+    );
+    if (byNo) return byNo;
+  }
+  const typed = list.filter((f: any) =>
+    f && (!routeType || !f.flightType || norm(f.flightType) === routeType)
+  );
+  return typed.length === 1 ? typed[0] : null;
+}
+
 function invoiceVatBasisKey(priceIncludesVat: boolean | null | undefined): string {
   if (priceIncludesVat === null || priceIncludesVat === undefined) {
     return "trips.detail.vatCompanyDefault";
@@ -66,6 +121,10 @@ export default function TripDetailPage() {
   const [financials, setFinancials] = useState<any>(null);
   const [finLoading, setFinLoading] = useState(false);
   const [error, setError] = useState("");
+  const [flightEditLegId, setFlightEditLegId] = useState<string | null>(null);
+  const [flightForm, setFlightForm] = useState({ flightNumber: "", flightAirline: "", flightDateTime: "" });
+  const [flightSaving, setFlightSaving] = useState(false);
+  const [flightError, setFlightError] = useState("");
 
   async function fetchTrip() {
     setLoading(true);
@@ -165,6 +224,59 @@ export default function TripDetailPage() {
       });
       await fetchTrip();
     } catch {} finally { setActionLoading(""); }
+  }
+
+  function openFlightEditor(leg: any) {
+    const routeType = legRouteType(leg);
+    const flight = findFlightForLeg(leg, trip?.flights || []);
+    const flightDateTime = routeType === "departure"
+      ? dateTimeLocalValue(flight?.date, flight?.time)
+      : (dateTimeLocalValue(flight?.date, flight?.time) || isoToLocalInput(leg?.landingTime));
+    setFlightEditLegId(leg.id);
+    setFlightError("");
+    setFlightForm({
+      flightNumber: leg?.flightNumber || flight?.flightNo || "",
+      flightAirline: leg?.flightAirline || flight?.airline || "",
+      flightDateTime,
+    });
+  }
+
+  async function saveFlightTime(leg: any) {
+    if (!flightForm.flightDateTime) {
+      setFlightError(t("trips.detail.flightTimeRequired"));
+      return;
+    }
+    setFlightSaving(true);
+    setFlightError("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const routeType = legRouteType(leg);
+      const body: any = {
+        flightNumber: flightForm.flightNumber.trim() || null,
+        flightAirline: flightForm.flightAirline.trim() || null,
+      };
+      if (routeType === "departure") body.flightTime = flightForm.flightDateTime;
+      else body.landingTime = flightForm.flightDateTime;
+      const res = await fetch(`${API}/operations/trip-legs/${leg.id}/flight`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setFlightError(json.error?.message || json.message || t("trips.detail.flightUpdateFailed"));
+        return;
+      }
+      setFlightEditLegId(null);
+      await fetchTrip();
+    } catch {
+      setFlightError(t("trips.detail.flightUpdateFailed"));
+    } finally {
+      setFlightSaving(false);
+    }
   }
 
   function openAddExpense() {
@@ -369,6 +481,70 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                           {leg.paxActual != null ? ` · ${t("trips.detail.paxActual")}: ${leg.paxActual}` : ""}
                         </span>
                       </div>
+                      {canModify && (legRouteType(leg) === "arrival" || legRouteType(leg) === "departure") && (
+                        <div className={styles.legFlightBlock}>
+                          {flightEditLegId !== leg.id ? (
+                            <button
+                              type="button"
+                              className={styles.legFlightBtn}
+                              onClick={() => openFlightEditor(leg)}
+                            >
+                              <Plane size={11} /> {t("trips.detail.updateFlight")}
+                            </button>
+                          ) : (
+                            <div className={styles.legFlightForm}>
+                              <label className={styles.legFlightLabel}>
+                                <span>{legRouteType(leg) === "departure" ? t("trips.detail.flightDepartureTime") : t("trips.detail.flightLandingTime")}</span>
+                                <input
+                                  type="datetime-local"
+                                  value={flightForm.flightDateTime}
+                                  onChange={(e) => setFlightForm({ ...flightForm, flightDateTime: e.target.value })}
+                                  aria-label={legRouteType(leg) === "departure" ? t("trips.detail.flightDepartureTime") : t("trips.detail.flightLandingTime")}
+                                />
+                              </label>
+                              <label className={styles.legFlightLabel}>
+                                <span>{t("trips.detail.flightNo")}</span>
+                                <input
+                                  type="text"
+                                  value={flightForm.flightNumber}
+                                  onChange={(e) => setFlightForm({ ...flightForm, flightNumber: e.target.value })}
+                                  placeholder={t("trips.detail.flightNo")}
+                                  aria-label={t("trips.detail.flightNo")}
+                                />
+                              </label>
+                              <label className={styles.legFlightLabel}>
+                                <span>{t("trips.detail.flightAirline")}</span>
+                                <input
+                                  type="text"
+                                  value={flightForm.flightAirline}
+                                  onChange={(e) => setFlightForm({ ...flightForm, flightAirline: e.target.value })}
+                                  placeholder={t("trips.detail.flightAirline")}
+                                  aria-label={t("trips.detail.flightAirline")}
+                                />
+                              </label>
+                              {flightError && <div className={styles.legFlightError} role="alert">{flightError}</div>}
+                              <div className={styles.legFlightActions}>
+                                <button
+                                  type="button"
+                                  className={styles.legFlightSave}
+                                  onClick={() => saveFlightTime(leg)}
+                                  disabled={flightSaving}
+                                >
+                                  {flightSaving ? t("trips.detail.savingFlightTime") : t("trips.detail.saveFlightTime")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.cancelBtn}
+                                  onClick={() => { setFlightEditLegId(null); setFlightError(""); }}
+                                  disabled={flightSaving}
+                                >
+                                  {t("common.cancel")}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TripDetailPage from "@/app/dashboard/trips/[id]/page";
 import { translate } from "@/lib/i18n";
 
@@ -80,5 +80,140 @@ describe("TripDetailPage invoice VAT basis", () => {
     expect(translate("ar", "trips.detail.vatIncluded")).toBe("الأسعار تشمل ضريبة القيمة المضافة");
     expect(translate("ar", "trips.detail.vatAdded")).toBe("تضاف ضريبة القيمة المضافة");
     expect(translate("ar", "trips.detail.vatCompanyDefault")).toBe("الإعداد الافتراضي للشركة");
+  });
+});
+
+function mockTripWithLeg(leg: any, patchResponse: any = { success: true, data: { leg: { id: leg.id } } }) {
+  mockFetch.mockImplementation((url: any) => {
+    const u = String(url);
+    if (u.includes("/trip-profitability/")) {
+      return Promise.resolve({ json: () => Promise.resolve(financialsResponse) });
+    }
+    if (u.endsWith("/flight")) {
+      return Promise.resolve({ json: () => Promise.resolve(patchResponse) });
+    }
+    const payload = {
+      success: true,
+      data: {
+        trip: {
+          id: "trip-1",
+          tripNumber: "TR-1",
+          tripTitle: "Flight sync",
+          status: "scheduled",
+          flights: [
+            {
+              flightType: leg.routeType,
+              flightNo: leg.flightNumber || "SV123",
+              airline: leg.flightAirline || "Saudia",
+              date: "2026-12-20",
+              time: "14:30",
+              from: "JED",
+              to: "MED",
+            },
+          ],
+          legs: [leg],
+        },
+        passengers: [],
+      },
+    };
+    return Promise.resolve({ json: () => Promise.resolve(payload) });
+  });
+}
+
+function patchCallsFor(legId: string) {
+  return mockFetch.mock.calls.filter(
+    ([url, init]) => String(url).endsWith(`/operations/trip-legs/${legId}/flight`) && init?.method === "PATCH",
+  );
+}
+
+function tripGetCount() {
+  return mockFetch.mock.calls.filter(([url]) => String(url).endsWith("/operations/trips/trip-1")).length;
+}
+
+describe("TripDetailPage flight time update", () => {
+  const arrivalLeg = {
+    id: "leg-arr",
+    legNo: 1,
+    legCode: "TR-1-S1",
+    origin: "JED",
+    destination: "Makkah Hotel",
+    legDate: "2026-12-20",
+    departureTime: "15:00",
+    routeType: "arrival",
+    status: "scheduled",
+    flightNumber: "SV123",
+    flightAirline: "Saudia",
+    assignments: [],
+    paxPlanned: 40,
+  };
+
+  const departureLeg = {
+    id: "leg-dep",
+    legNo: 2,
+    legCode: "TR-1-S2",
+    origin: "Makkah Hotel",
+    destination: "MED",
+    legDate: "2026-12-22",
+    departureTime: "07:30",
+    routeType: "departure",
+    status: "scheduled",
+    flightNumber: "SV789",
+    flightAirline: "Saudia",
+    assignments: [],
+    paxPlanned: 40,
+  };
+
+  it("updates arrival landing time, sends metadata, and refreshes the trip", async () => {
+    mockTripWithLeg(arrivalLeg);
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update flight time" }));
+    const landingInput = screen.getByLabelText("Landing date & time");
+    expect(landingInput).toHaveValue("2026-12-20T14:30");
+
+    fireEvent.change(landingInput, { target: { value: "2026-12-20T15:00" } });
+    fireEvent.change(screen.getByLabelText("Flight No"), { target: { value: "SV456" } });
+    fireEvent.change(screen.getByLabelText("Airline"), { target: { value: "Flynas" } });
+
+    const getsBefore = tripGetCount();
+    fireEvent.click(screen.getByRole("button", { name: "Save flight time" }));
+
+    await waitFor(() => expect(patchCallsFor("leg-arr")).toHaveLength(1));
+    expect(JSON.parse(patchCallsFor("leg-arr")[0][1].body)).toEqual({
+      flightNumber: "SV456",
+      flightAirline: "Flynas",
+      landingTime: "2026-12-20T15:00",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Save flight time" })).not.toBeInTheDocument();
+      expect(tripGetCount()).toBeGreaterThan(getsBefore);
+    });
+  });
+
+  it("sends flightTime for a departure leg and displays backend errors", async () => {
+    mockTripWithLeg(departureLeg);
+    const { unmount } = render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update flight time" }));
+    const flightTimeInput = screen.getByLabelText("Flight date & time");
+    expect(flightTimeInput).toHaveValue("2026-12-20T14:30");
+    fireEvent.change(flightTimeInput, { target: { value: "2026-12-22T11:15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save flight time" }));
+
+    await waitFor(() => expect(patchCallsFor("leg-dep")).toHaveLength(1));
+    expect(JSON.parse(patchCallsFor("leg-dep")[0][1].body)).toEqual({
+      flightNumber: "SV789",
+      flightAirline: "Saudia",
+      flightTime: "2026-12-22T11:15",
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save flight time" })).not.toBeInTheDocument());
+    unmount();
+
+    mockTripWithLeg(departureLeg, { success: false, error: { message: "Cannot edit a leg on a closed trip" } });
+    render(<TripDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Update flight time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save flight time" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot edit a leg on a closed trip");
+    expect(screen.getByRole("button", { name: "Save flight time" })).toBeInTheDocument();
   });
 });

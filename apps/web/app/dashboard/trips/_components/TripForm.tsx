@@ -90,14 +90,14 @@ function formFromTrip(trip: any) {
         }))
       : [emptyLeg()],
     flights: flights.map((f: any) => ({
-      _key: newRowKey(),
+      _key: f._key || newRowKey(),
       flightNo: f.flightNo || "", airline: f.airline || "",
       from: f.from || "", to: f.to || "",
       date: (f.date || "").slice(0, 10), time: hhmm(f.time),
       flightType: f.flightType || "",
     })),
     hotels: hotels.map((h: any) => ({
-      _key: newRowKey(),
+      _key: h._key || newRowKey(),
       city: h.city || "", hotel: h.hotel || "",
       from: (h.from || "").slice(0, 10), to: (h.to || "").slice(0, 10),
     })),
@@ -532,11 +532,12 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         if (groupTotal > 0) body.noOfPax = groupTotal;
       }
       const flights = form.flights.filter((x: any) => x.flightNo || x.airline || x.from).map((x: any) => ({
+        _key: x._key || undefined,
         flightNo: x.flightNo, airline: x.airline, from: x.from, to: x.to, date: x.date, time: x.time, flightType: x.flightType || undefined,
       }));
       const hotels = form.hotels
         .filter((x: any) => x.hotel || x.city)
-        .map((x: any) => ({ city: x.city, hotel: x.hotel, from: x.from, to: x.to }));
+        .map((x: any) => ({ _key: x._key || undefined, city: x.city, hotel: x.hotel, from: x.from, to: x.to }));
       if (form.flights.length > 0) body.flights = flights;
       if (form.hotels.length > 0) body.hotels = hotels;
       if (form.sellingPrice !== "" && form.sellingPrice != null) body.sellingPrice = Number(form.sellingPrice);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidFlightDateTime } from '../utils/time';
 
 // ISO 3166 country English names used for nationality validation.
 // Rejects free-text values such as "EGAPT" that are not real country names.
@@ -63,6 +64,10 @@ export const TRIP_LEG_ROUTE_TYPES = ['arrival', 'departure', 'intercity', 'intra
 export const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const TIME_REGEX = /^\d{2}:\d{2}(:\d{2})?$/;
 
+const flightDateTimeSchema = z.string().trim().refine(isValidFlightDateTime, {
+  message: 'Flight time must be an ISO date-time (e.g. 2026-12-20T14:30 or 2026-12-20T14:30:00+03:00)',
+});
+
 export const tripLegSchema = z.object({
   origin: z.string().min(1, 'Leg origin is required').max(255),
   destination: z.string().min(1, 'Leg destination is required').max(255),
@@ -83,6 +88,8 @@ export const tripLegSchema = z.object({
 });
 
 export const flightSchema = z.object({
+  /** Stable row key persisted with the trip so derived leg srcIds survive edits. */
+  _key: z.string().max(100).optional(),
   flightNo: z.string().max(50).optional(),
   airline: z.string().max(100).optional(),
   from: z.string().max(255).optional(),
@@ -93,6 +100,7 @@ export const flightSchema = z.object({
 });
 
 export const hotelSchema = z.object({
+  _key: z.string().max(100).optional(),
   city: z.string().max(255).optional(),
   hotel: z.string().max(255).optional(),
   from: z.string().regex(DATE_REGEX).optional(),
@@ -194,8 +202,17 @@ export const updateTripLegSchema = z.object({
   vehicleType: z.string().max(100).nullable().optional(),
   flightNumber: z.string().max(50).nullable().optional(),
   flightAirline: z.string().max(100).nullable().optional(),
-  landingTime: z.string().regex(DATE_REGEX).optional(),
+  landingTime: flightDateTimeSchema.nullable().optional(),
 });
+
+/** D5: dispatch flight-time update. Arrival legs take `landingTime`, departure legs take `flightTime`. */
+export const updateLegFlightSchema = z.object({
+  flightNumber: z.string().max(50).optional().nullable(),
+  flightAirline: z.string().max(100).optional().nullable(),
+  landingTime: flightDateTimeSchema.nullable().optional(),
+  flightTime: flightDateTimeSchema.nullable().optional(),
+});
+export type UpdateLegFlightInput = z.infer<typeof updateLegFlightSchema>;
 
 export const tripLegQuerySchema = z.object({
   date: z.string().regex(DATE_REGEX).optional(),

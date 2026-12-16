@@ -30,7 +30,10 @@ export async function getTrip(req: Request, res: Response, next: NextFunction) {
 export async function updateTrip(req: Request, res: Response, next: NextFunction) {
   try {
     const data = updateTripSchema.parse(req.body);
-    const trip = await tripService.updateTrip(req.user!.tenantId, req.params.id, data);
+    const trip = await tripService.updateTrip(req.user!.tenantId, req.params.id, data, {
+      userId: req.user!.userId,
+      roles: req.user!.roles,
+    });
     return sendSuccess(res, trip, 'Trip updated');
   } catch (err) { next(err); }
 }

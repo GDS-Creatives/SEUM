@@ -13,7 +13,7 @@
   - Backend and web `tsc --noEmit`: **PASS**
   - Web production build: **PASS**
 - **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
-- **16 December 2026 update:** B7, B8, D1, D2 and D10 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **871/871**, web **247/247**, both `tsc --noEmit`, the i18n check and the web production build pass. The D10 report queries also ran successfully against the configured database. Live verification is still pending.
+- **16 December 2026 update:** B7, B8, D1, D2, D5 and D10 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **883/883** (81 suites), web **249/249** (36 files), both `tsc --noEmit`, the i18n check and the web production build pass. The D10 report queries also ran successfully against the configured database. Live verification is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -60,7 +60,7 @@
 | **D2** Close trip checklist + lock | **Fixed, backend tested** | Close checks open legs, actual pax on completed legs, pending expenses, an issued invoice and driver allowances. Trip detail now receives `closing_status` and leg `paxActual`; closed trips reject trip, leg, assignment, price, passenger and expense writes until reopened. Reopen requires the finance/manager role plus a reason, which is audit-logged. `trip-close.test.ts` (12 tests), `expenses.test.ts`. **Live close/reopen run still pending.** |
 | **D3** Payments on invoices | **Implemented, backend tested** | `recordPayment` handles full/partial payments and rejects drafts; the invoice screen has the payment modal and balance. `invoices.test.ts`, `payment-posting.test.ts`. |
 | **D4** Driving hours and rest enforcement | **Implemented, tested** | Assignment checks daily driving, continuous driving and minimum rest against the company policy, with override reasons. `driver-driving-rest.test.ts`, `driving-rest-policy.test.ts`, assignment tests. |
-| **D5** Flight delay handling | **Not built** | No automatic leg recalculation when a flight time changes. |
+| **D5** Flight delay handling | **Fixed, tested** | Dispatch can update an arrival leg's landing time or a departure leg's flight time from the trip page (`PATCH /operations/trip-legs/:id/flight`), and saving flights/hotels on a trip recalculates the derived legs server-side using the same shared generator + tenant buffers. Arrival pickup = landing + airport/tenant exit buffer; departure pickup = flight time − departure buffer (international/domestic) − drive time. Updates `leg_date`, `departure_time`, `pickup_at` and `landing_time`, keeps the matching `trips.flights` row aligned, notifies assigned drivers on an actual time change and writes `leg.flight_updated` / `trip.flights_rescheduled` audit logs while preserving manual legs, assignments and leg history. `trip-flight-sync.test.ts` (12), `trips.test.ts`, trip detail page test. Manual path works now; real flight tracking is still a later integration. **Live verification still pending.** |
 | **D6** Split a group across vehicles | **Not built** | A full-trip manifest prints, but no per-vehicle passenger split or per-vehicle manifest. |
 | **D7** AI dispatch | **Not built** | Assignment is manual. |
 | **D8** Partner (rented) vehicles | **Not built** | Only own fleet vehicles can be assigned. |
@@ -69,7 +69,7 @@
 
 ## Bottom line
 
-- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D10.
+- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D5, D10.
 - **Implemented but still needs a live run:** D3, D4.
-- **Not built:** D5, D6, D7, D8, D9.
+- **Not built:** D6, D7, D8, D9.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

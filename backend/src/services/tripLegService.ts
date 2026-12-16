@@ -1,7 +1,13 @@
 import { v4 as uuid } from 'uuid';
+import { departureBufferMinutes, findCity } from '@seum/shared';
 import { query, queryOne, transaction } from '../db';
-import { ConflictError, NotFoundError } from '../utils/errors';
-import { intervalsOverlap } from '../utils/time';
+import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
+import {
+  addMinutes,
+  formatFlightDateTime,
+  intervalsOverlap,
+  parseFlightDateTime,
+} from '../utils/time';
 import { createAuditLog } from '../middleware/audit';
 import { createNotification } from './notificationService';
 import {
@@ -13,7 +19,8 @@ import {
   type StatusLeg,
 } from './tripLegWorkflowService';
 import { getTripSettings, resolveExitBuffer } from './companySettingsService';
-import { estimateTravelMinutes } from './locationTravelTimeService';
+import { estimateTravelMinutes, lookupTravelTime } from './locationTravelTimeService';
+import { parseJsonArray } from './tripAutoLegService';
 import type {
   BulkLegAssignmentInput,
   BulkTripAssignInput,
@@ -22,6 +29,7 @@ import type {
   LegAssignmentInput,
   TripLegQuery,
   UpdateLegAssignmentInput,
+  UpdateLegFlightInput,
   UpdateTripLegInput,
 } from '../validators/operations';
 
@@ -565,37 +573,219 @@ export async function updateLegStatus(
   return getLegById(tenantId, legId);
 }
 
+/** IATA code from a city name or a literal 3-letter airport code. */
+function airportCodeFromPlace(value: string | null | undefined): string | null {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const city = findCity(text);
+  if (city?.iata) return city.iata.toUpperCase();
+  return /^[A-Za-z]{3}$/.test(text) ? text.toUpperCase() : null;
+}
+
+/** Resolve a saved location's airport code, falling back to the city text. */
+async function resolveAirportCode(
+  locationId: string | null | undefined,
+  placeText: string | null | undefined
+): Promise<string | null> {
+  if (locationId) {
+    const loc = await queryOne<{ code: string | null }>(
+      `SELECT code FROM locations WHERE id = $1`,
+      [locationId]
+    );
+    if (loc?.code) return loc.code.trim().toUpperCase();
+  }
+  return airportCodeFromPlace(placeText);
+}
+
+/** Find the flight row (in trips.flights) that produced an auto leg. */
+function findFlightIndexForLeg(leg: LegRow, flights: any[]): number {
+  if (!flights.length) return -1;
+  const srcId = String(leg.src_id || '');
+  if (srcId.startsWith('flight:')) {
+    const key = srcId.slice('flight:'.length);
+    const byKey = flights.findIndex((f: any) => f && f._key === key);
+    if (byKey >= 0) return byKey;
+  }
+  const norm = (v: any) => String(v ?? '').trim().toLowerCase();
+  const keyParts = String(leg.auto_key || '').split('|');
+  if (keyParts[0] === 'flight' && keyParts.length >= 6) {
+    const [, type, flightNo, date, from, to] = keyParts;
+    const matches = (f: any, ignoreDate: boolean) =>
+      f
+      && norm(f.flightNo) === norm(flightNo)
+      && norm(f.from) === norm(from)
+      && norm(f.to) === norm(to)
+      && (!type || !f.flightType || norm(f.flightType) === norm(type))
+      && (ignoreDate || norm(f.date) === norm(date));
+    let idx = flights.findIndex((f: any) => matches(f, false));
+    if (idx < 0) idx = flights.findIndex((f: any) => matches(f, true));
+    if (idx >= 0) return idx;
+  }
+  const routeType = leg.route_type || leg.leg_type;
+  if (leg.flight_number) {
+    const byNo = flights.findIndex((f: any) =>
+      f
+      && norm(f.flightNo) === norm(leg.flight_number)
+      && (!routeType || !f.flightType || norm(f.flightType) === norm(routeType))
+    );
+    if (byNo >= 0) return byNo;
+  }
+  const typed = flights
+    .map((f: any, idx: number) => ({ f, idx }))
+    .filter(({ f }) => f && (!routeType || !f.flightType || norm(f.flightType) === norm(routeType)));
+  return typed.length === 1 ? typed[0].idx : -1;
+}
+
+/** D5: dispatch updates a flight time; the linked leg pickup shifts by the configured buffers. */
 export async function updateLegFlight(
   tenantId: string,
   legId: string,
-  input: { flightNumber?: string | null; flightAirline?: string | null; landingTime?: string | null },
+  input: UpdateLegFlightInput,
   actor?: StatusActor
 ) {
   const leg = await getLegRow(tenantId, legId);
-  if (!leg) throw new NotFoundError('Trip leg not found');
   assertLegTripWritable(leg);
+  if (['completed', 'cancelled'].includes(leg.trip_status)) {
+    throw new ConflictError(`Cannot edit a leg on a ${leg.trip_status} trip`);
+  }
+
+  const settings = await getTripSettings(tenantId);
+  const timeZone = settings.timezone || 'Asia/Riyadh';
+  const routeType = leg.route_type || leg.leg_type;
+  const isDepartureLeg = routeType === 'departure';
+
+  // Trip flights/hotels keep the source flight row in sync so later edits and
+  // recalculations don't revert the manual update.
+  let tripFlights: any[] = [];
+  let tripHotels: any[] = [];
+  let flightIndex = -1;
+  const touchesFlight = input.flightNumber !== undefined
+    || input.flightAirline !== undefined
+    || input.landingTime !== undefined
+    || input.flightTime !== undefined;
+  if (touchesFlight) {
+    const tripRow = await queryOne<{ flights: any; hotels: any }>(
+      `SELECT flights, hotels FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+      [leg.trip_id, tenantId]
+    );
+    tripFlights = parseJsonArray(tripRow?.flights);
+    tripHotels = parseJsonArray(tripRow?.hotels);
+    flightIndex = findFlightIndexForLeg(leg, tripFlights);
+  }
+  const originalFlightRow = flightIndex >= 0 ? tripFlights[flightIndex] : null;
+
+  const rawTime = isDepartureLeg
+    ? (input.flightTime !== undefined ? input.flightTime : input.landingTime)
+    : (input.landingTime !== undefined ? input.landingTime : input.flightTime);
+  const timeProvided = rawTime !== undefined;
+  let timeComputed = false;
+  let flightLocal: { date: string; time: string } | null = null;
+  let pickupLocal: { date: string; time: string } | null = null;
+  let nextLandingTime: string | null = leg.landing_time;
+  let nextLegDate = String(leg.leg_date || '').slice(0, 10);
+  let nextDepartureTime: string | null = leg.departure_time
+    ? String(leg.departure_time).slice(0, 5)
+    : null;
+  let nextPickupAt: string | null = leg.pickup_at;
+
+  if (timeProvided && rawTime !== null) {
+    const flightInstant = parseFlightDateTime(rawTime as string, timeZone);
+    if (!flightInstant) {
+      throw new ValidationError([{
+        field: isDepartureLeg ? 'flightTime' : 'landingTime',
+        message: 'Flight time must be an ISO date-time or YYYY-MM-DD HH:mm',
+      }]);
+    }
+    const matchedFlight = flightIndex >= 0 ? tripFlights[flightIndex] : null;
+
+    if (!isDepartureLeg) {
+      const airportCode = await resolveAirportCode(leg.origin_location_id, leg.origin)
+        || airportCodeFromPlace(matchedFlight?.to);
+      const exitMinutes = resolveExitBuffer(settings, airportCode);
+      const pickupInstant = addMinutes(flightInstant, exitMinutes);
+      flightLocal = formatFlightDateTime(flightInstant, timeZone);
+      pickupLocal = formatFlightDateTime(pickupInstant, timeZone);
+      nextLandingTime = flightInstant.toISOString();
+      nextLegDate = pickupLocal.date;
+      nextDepartureTime = pickupLocal.time;
+      nextPickupAt = pickupInstant.toISOString();
+      timeComputed = true;
+    } else {
+      const depAirport = await resolveAirportCode(leg.destination_location_id, leg.destination)
+        || airportCodeFromPlace(matchedFlight?.from);
+      const arrivalAirport = airportCodeFromPlace(matchedFlight?.to);
+      const depMinutes = departureBufferMinutes(depAirport, arrivalAirport, {
+        departureBufferMin: settings.departureBufferMin,
+      });
+      let travelMinutes = 0;
+      const hotelRow = tripHotels.find((h: any) =>
+        h && (String(h.hotel || '').trim() === String(leg.origin || '').trim()
+          || String(h.city || '').trim() === String(leg.origin || '').trim())
+      ) || tripHotels.slice(-1)[0];
+      const fromPlace = String(hotelRow?.city || leg.origin || '').trim();
+      const toPlace = String(matchedFlight?.from || leg.destination || '').trim();
+      if (fromPlace && toPlace) {
+        try {
+          const lookup = await lookupTravelTime(
+            tenantId,
+            fromPlace,
+            toPlace,
+            leg.vehicle_type || leg.trip_vehicle_type
+          );
+          if (lookup?.minutes != null) travelMinutes = Math.max(0, Number(lookup.minutes));
+        } catch {
+          // Keep going with the buffer alone when no travel time is available.
+        }
+      }
+      const pickupInstant = addMinutes(flightInstant, -(depMinutes + travelMinutes));
+      flightLocal = formatFlightDateTime(flightInstant, timeZone);
+      pickupLocal = formatFlightDateTime(pickupInstant, timeZone);
+      nextLegDate = pickupLocal.date;
+      nextDepartureTime = pickupLocal.time;
+      nextPickupAt = pickupInstant.toISOString();
+      timeComputed = true;
+    }
+  }
+
+  const oldDepartureTime = leg.departure_time ? String(leg.departure_time).slice(0, 5) : null;
+  const oldLandingMs = leg.landing_time ? new Date(leg.landing_time).getTime() : null;
+  const nextLandingMs = nextLandingTime ? new Date(nextLandingTime).getTime() : null;
+  const oldPickupMs = leg.pickup_at ? new Date(leg.pickup_at).getTime() : null;
+  const nextPickupMs = nextPickupAt ? new Date(nextPickupAt).getTime() : null;
+  const timeChanged = timeComputed && (
+    oldLandingMs !== nextLandingMs
+    || String(leg.leg_date || '').slice(0, 10) !== nextLegDate
+    || oldDepartureTime !== nextDepartureTime
+    || oldPickupMs !== nextPickupMs
+  );
 
   const fields: string[] = [];
   const values: any[] = [];
   let idx = 1;
-
-  if (input.flightNumber !== undefined) { fields.push(`flight_number = $${idx++}`); values.push(input.flightNumber); }
-  if (input.flightAirline !== undefined) { fields.push(`flight_airline = $${idx++}`); values.push(input.flightAirline); }
-  if (input.landingTime !== undefined) { fields.push(`landing_time = $${idx++}`); values.push(input.landingTime); }
-
-  // If landing time is provided, calculate departure_time = landing_time + arrival buffer
-  if (input.landingTime !== undefined && input.landingTime !== null && leg.origin_location_id) {
-    const loc = await queryOne<{ code: string | null }>(
-      `SELECT code FROM locations WHERE id = $1`,
-      [leg.origin_location_id]
-    );
-    const settings = await getTripSettings(tenantId);
-    const bufferMinutes = loc?.code ? resolveExitBuffer(settings, loc.code) : settings.exitBufferMin.default ?? 60;
-    const landing = new Date(input.landingTime);
-    const departure = new Date(landing.getTime() + bufferMinutes * 60 * 1000);
-    const departureTime = departure.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
+  if (input.flightNumber !== undefined) {
+    fields.push(`flight_number = $${idx++}`);
+    values.push(input.flightNumber);
+  }
+  if (input.flightAirline !== undefined) {
+    fields.push(`flight_airline = $${idx++}`);
+    values.push(input.flightAirline);
+  }
+  if (!isDepartureLeg && timeProvided && rawTime === null) {
+    // Explicitly clearing the landing time leaves the existing pickup untouched.
+    nextLandingTime = null;
+    fields.push(`landing_time = $${idx++}`);
+    values.push(null);
+  } else if (timeComputed) {
+    if (!isDepartureLeg) {
+      fields.push(`landing_time = $${idx++}`);
+      values.push(nextLandingTime);
+    }
+    fields.push(`leg_date = $${idx++}`);
+    values.push(nextLegDate);
     fields.push(`departure_time = $${idx++}`);
-    values.push(departureTime);
+    values.push(nextDepartureTime);
+    fields.push(`pickup_at = $${idx++}`);
+    values.push(nextPickupAt);
   }
 
   if (fields.length > 0) {
@@ -607,28 +797,76 @@ export async function updateLegFlight(
     );
   }
 
-  // Notify driver
-  const driverIds = (leg.assignment_json || [])
-    .filter((a: any) => a.driverId)
-    .map((a: any) => a.driverId);
-  for (const driverId of driverIds) {
-    await createNotification({
-      tenantId,
-      userId: driverId,
-      type: 'trip_delayed',
-      title: `Flight updated: ${leg.leg_code || legId.slice(0, 8)}`,
-      message: `Flight ${input.flightNumber || '—'} landing time updated. New pickup: ${input.landingTime || '—'}.`,
-      data: {
-        legId,
-        legCode: leg.leg_code,
-        tripId: leg.trip_id,
-        flightNumber: input.flightNumber || leg.flight_number,
-        flightAirline: input.flightAirline || leg.flight_airline,
-        landingTime: input.landingTime || leg.landing_time,
-      },
-      resource: 'trip_leg',
-      resourceId: legId,
-    });
+  // Keep trips.flights aligned with the leg's flight row (landing/departure time,
+  // number, airline). The same flight row drives later legs recalculations.
+  if (touchesFlight && flightIndex >= 0) {
+    const original = tripFlights[flightIndex];
+    const updated = { ...original };
+    if (input.flightNumber !== undefined) {
+      if (input.flightNumber) updated.flightNo = input.flightNumber;
+      else delete updated.flightNo;
+    }
+    if (input.flightAirline !== undefined) {
+      if (input.flightAirline) updated.airline = input.flightAirline;
+      else delete updated.airline;
+    }
+    if (timeComputed && flightLocal) {
+      updated.date = flightLocal.date;
+      updated.time = flightLocal.time;
+    }
+    if (!updated._key && String(leg.src_id || '').startsWith('flight:')) {
+      const key = String(leg.src_id).slice('flight:'.length);
+      if (key && key.length <= 100) updated._key = key;
+    }
+    if (JSON.stringify(updated) !== JSON.stringify(original)) {
+      tripFlights[flightIndex] = updated;
+      await query(
+        `UPDATE trips SET flights = $1::jsonb, updated_at = NOW()
+          WHERE id = $2 AND tenant_id = $3 AND deleted_at IS NULL`,
+        [JSON.stringify(tripFlights), leg.trip_id, tenantId]
+      );
+    }
+  }
+
+  // Alert the assigned drivers when the pickup/flight time actually moved.
+  if (timeChanged) {
+    const driverIds = Array.from(new Set(
+      (leg.assignment_json || [])
+        .map((a: any) => a.driverId)
+        .filter((id: any): id is string => typeof id === 'string' && id.length > 0)
+    ));
+    const displayFlightNo = input.flightNumber !== undefined
+      ? input.flightNumber
+      : leg.flight_number;
+    const newPickupLabel = pickupLocal ? `${pickupLocal.date} ${pickupLocal.time}` : '—';
+    const oldPickupLabel = `${String(leg.leg_date || '').slice(0, 10)} ${oldDepartureTime || '—'}`;
+    for (const driverId of driverIds) {
+      await createNotification({
+        tenantId,
+        userId: driverId,
+        type: 'trip_schedule_changed',
+        title: `Flight updated: ${leg.leg_code || legId.slice(0, 8)}`,
+        message: isDepartureLeg
+          ? `Flight ${displayFlightNo || '—'} time updated. New pickup: ${newPickupLabel} (was ${oldPickupLabel}).`
+          : `Flight ${displayFlightNo || '—'} landing time updated. New pickup: ${newPickupLabel} (was ${oldPickupLabel}).`,
+        data: {
+          legId,
+          legCode: leg.leg_code,
+          tripId: leg.trip_id,
+          flightNumber: displayFlightNo || null,
+          flightAirline: input.flightAirline !== undefined ? input.flightAirline : leg.flight_airline,
+          landingTime: nextLandingTime,
+          legDate: nextLegDate,
+          departureTime: nextDepartureTime,
+          pickupAt: nextPickupAt,
+          previousLegDate: String(leg.leg_date || '').slice(0, 10),
+          previousDepartureTime: oldDepartureTime,
+          previousPickupAt: leg.pickup_at,
+        },
+        resource: 'trip_leg',
+        resourceId: legId,
+      });
+    }
   }
 
   await recalcTripOpsStatus(tenantId, leg.trip_id);
@@ -643,13 +881,21 @@ export async function updateLegFlight(
       flightNumber: leg.flight_number,
       flightAirline: leg.flight_airline,
       landingTime: leg.landing_time,
-      departureTime: leg.departure_time,
+      flightDateTime: originalFlightRow?.date
+        ? `${String(originalFlightRow.date).slice(0, 10)}T${String(originalFlightRow.time || '00:00').slice(0, 5)}`
+        : null,
+      legDate: String(leg.leg_date || '').slice(0, 10),
+      departureTime: oldDepartureTime,
+      pickupAt: leg.pickup_at,
     },
     newValue: {
-      flightNumber: input.flightNumber || leg.flight_number,
-      flightAirline: input.flightAirline || leg.flight_airline,
-      landingTime: input.landingTime || leg.landing_time,
-      departureTime: input.landingTime ? (leg.departure_time || null) : leg.departure_time,
+      flightNumber: input.flightNumber !== undefined ? input.flightNumber : leg.flight_number,
+      flightAirline: input.flightAirline !== undefined ? input.flightAirline : leg.flight_airline,
+      landingTime: nextLandingTime,
+      flightDateTime: flightLocal ? `${flightLocal.date}T${flightLocal.time}` : null,
+      legDate: nextLegDate,
+      departureTime: nextDepartureTime,
+      pickupAt: nextPickupAt,
     },
     ipAddress: null,
     userAgent: null,

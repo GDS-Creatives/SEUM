@@ -14,6 +14,7 @@ import {
   suggestVehiclesQuerySchema,
   tripLegQuerySchema,
   updateLegAssignmentSchema,
+  updateLegFlightSchema,
   updateLegStatusSchema,
   updateTripLegSchema,
 } from '../validators/operations';
@@ -159,16 +160,12 @@ export async function setProgramStatus(req: Request, res: Response, next: NextFu
 
 export async function updateLegFlight(req: Request, res: Response, next: NextFunction) {
   try {
-    const input = z.object({
-      flightNumber: z.string().max(50).optional().nullable(),
-      flightAirline: z.string().max(100).optional().nullable(),
-      landingTime: z.string().regex(DATE_REGEX).optional().nullable(),
-    }).parse(req.body);
+    const input = updateLegFlightSchema.parse(req.body);
     const result = await legService.updateLegFlight(
       req.user!.tenantId,
       req.params.id,
       input,
-      { userId: req.user!.userId, roles: req.user!.roles }
+      actorOf(req)
     );
     sendSuccess(res, result, 'Flight updated');
   } catch (err) { next(err); }

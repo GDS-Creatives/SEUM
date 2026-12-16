@@ -215,9 +215,9 @@ describe("createTrip", () => {
     expect(legInserts).toHaveLength(0);
     expect(legUpdates).toHaveLength(2);
     expect(legUpdates[0][1]).toBe("TR-2026-0099-S1");
-    expect(legUpdates[0][18]).toBe("leg-1");
+    expect(legUpdates[0][20]).toBe("leg-1");
     expect(legUpdates[1][1]).toBe("TR-2026-0099-S2");
-    expect(legUpdates[1][18]).toBe("leg-2");
+    expect(legUpdates[1][20]).toBe("leg-2");
     expect((result as any).legs[0].legCode).toBe("TR-2026-0099-S1");
   });
 
@@ -247,7 +247,7 @@ describe("createTrip", () => {
         { origin: "Madinah", destination: "Jeddah", legDate: "2026-08-03", routeType: "departure", srcId: "flight:departure", autoSig: "d" },
       ],
     } as any);
-    expect(legUpdates.map((u) => u[18])).toEqual(["leg-1", "leg-2"]);
+    expect(legUpdates.map((u) => u[20])).toEqual(["leg-1", "leg-2"]);
     expect(legInserts).toHaveLength(1);
     expect(legInserts[0][4]).toBe("TR-2026-0099-S3");
   });
@@ -276,7 +276,7 @@ describe("createTrip", () => {
       if (s.includes("FROM trip_legs")) return Promise.resolve(rows);
       if (s.includes("UPDATE trip_legs") && s.includes("WHERE id =")) {
         const newNo = params[0];
-        const id = params[18];
+        const id = params[20];
         if (rows.some((r) => r.id !== id && r.leg_no === newNo)) {
           const err: any = new Error("duplicate key value violates unique constraint");
           err.code = "23505";

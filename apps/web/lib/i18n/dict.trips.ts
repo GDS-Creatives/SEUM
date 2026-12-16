@@ -323,6 +323,15 @@ export const tripsEn: Record<string, string> = {
   "trips.dispatch.bulkNeedsDecision": "Needs decision",
   "trips.dispatch.bulkNoLegs": "Select at least one leg",
   "trips.dispatch.bulkSuccess": "{{assigned}} assigned · {{skipped}} skipped · {{decision}} need a decision",
+  "trips.detail.updateFlight": "Update flight time",
+  "trips.detail.flightLandingTime": "Landing date & time",
+  "trips.detail.flightDepartureTime": "Flight date & time",
+  "trips.detail.flightNo": "Flight No",
+  "trips.detail.flightAirline": "Airline",
+  "trips.detail.flightTimeRequired": "Enter the flight date and time",
+  "trips.detail.saveFlightTime": "Save flight time",
+  "trips.detail.savingFlightTime": "Saving...",
+  "trips.detail.flightUpdateFailed": "Failed to update flight time",
   "trips.detail.bulkAssign": "Bulk assign legs",
 
   // â”€â”€â”€ Trip detail (dashboard/trips/[id]/page) â”€â”€â”€
@@ -909,6 +918,15 @@ export const tripsAr: Record<string, string> = {
   "trips.dispatch.bulkNeedsDecision": "يحتاج قرارًا",
   "trips.dispatch.bulkNoLegs": "اختر مرحلة واحدة على الأقل",
   "trips.dispatch.bulkSuccess": "{{assigned}} تم تعيينها · {{skipped}} تم تخطيها · {{decision}} تحتاج قرارًا",
+  "trips.detail.updateFlight": "تحديث موعد الرحلة",
+  "trips.detail.flightLandingTime": "تاريخ ووقت الهبوط",
+  "trips.detail.flightDepartureTime": "تاريخ ووقت الإقلاع",
+  "trips.detail.flightNo": "رقم الرحلة",
+  "trips.detail.flightAirline": "شركة الطيران",
+  "trips.detail.flightTimeRequired": "أدخل تاريخ ووقت الرحلة",
+  "trips.detail.saveFlightTime": "حفظ موعد الرحلة",
+  "trips.detail.savingFlightTime": "جارٍ الحفظ...",
+  "trips.detail.flightUpdateFailed": "تعذر تحديث موعد الرحلة",
   "trips.detail.bulkAssign": "تعيين المراحل جماعيًا",
 
   // ─── تفاصيل الرحلة ───
