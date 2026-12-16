@@ -25,6 +25,16 @@ export async function createExpense(tenantId: string, input: {
   expense_category: string; amount: number; description?: string; date: string;
   bus_id?: string; driver_id?: string; trip_id?: string; leg_id?: string; receipt_url?: string; paid_by?: string;
 }, createdBy?: string) {
+  if (input.trip_id) {
+    const trip = await queryOne<{ closing_status: string | null }>(
+      'SELECT closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+      [input.trip_id, tenantId],
+    );
+    if (trip?.closing_status === 'closed') {
+      throw new ConflictError('Trip is closed and read-only. Reopen it before adding expenses.');
+    }
+  }
+
   const expense = await queryOne<ExpenseRow>(
     `INSERT INTO expenses (tenant_id, expense_category, amount, description, date, bus_id, driver_id, trip_id, leg_id, receipt_url, paid_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,

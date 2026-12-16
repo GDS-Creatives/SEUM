@@ -13,7 +13,7 @@
   - Backend and web `tsc --noEmit`: **PASS**
   - Web production build: **PASS**
 - **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
-- **16 December 2026 update:** B7, B8 and D1 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **852/852**, web **242/242**, both `tsc --noEmit` and the i18n check pass. Live verification is still pending.
+- **16 December 2026 update:** B7, B8, D1 and D2 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **865/865**, web **242/242**, both `tsc --noEmit` and the i18n check pass. Live verification is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -57,7 +57,7 @@
 | # | Status | What exists / what is missing |
 |---|---|---|
 | **D1** Driver mobile flow | **Fixed (code)** | Driver sees only own today/tomorrow legs with pickup point, route, pax and group-leader phone; buttons follow on the way → arrived at pickup → picked up (actual pax) → dropped off on the same server rules; delayed legs resume from `pre_delay_status`; delay takes reason + minutes and stores the new ETA; expense dialog sends valid category/date/trip/leg fields and uploads a receipt photo to the driver-owned expense. `driver-assignment.test.ts`, `expenses.test.ts`, `operations-route-order.test.ts`, `schedules/__tests__/page.test.tsx`. **Live phone run still pending.** |
-| **D2** Close trip checklist + lock | **Implemented, untested** | Close checks open legs, pending expenses and an issued invoice; closed trips are locked and reopen is finance-role only. No dedicated close/reopen test yet; needs a live run. |
+| **D2** Close trip checklist + lock | **Fixed, backend tested** | Close checks open legs, actual pax on completed legs, pending expenses, an issued invoice and driver allowances. Trip detail now receives `closing_status` and leg `paxActual`; closed trips reject trip, leg, assignment, price, passenger and expense writes until reopened. Reopen requires the finance/manager role plus a reason, which is audit-logged. `trip-close.test.ts` (12 tests), `expenses.test.ts`. **Live close/reopen run still pending.** |
 | **D3** Payments on invoices | **Implemented, backend tested** | `recordPayment` handles full/partial payments and rejects drafts; the invoice screen has the payment modal and balance. `invoices.test.ts`, `payment-posting.test.ts`. |
 | **D4** Driving hours and rest enforcement | **Implemented, tested** | Assignment checks daily driving, continuous driving and minimum rest against the company policy, with override reasons. `driver-driving-rest.test.ts`, `driving-rest-policy.test.ts`, assignment tests. |
 | **D5** Flight delay handling | **Not built** | No automatic leg recalculation when a flight time changes. |
@@ -69,8 +69,8 @@
 
 ## Bottom line
 
-- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1.
+- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2.
 - **Partially fixed:** D10.
-- **Implemented but still needs a live/automated run:** D2, D3, D4.
+- **Implemented but still needs a live run:** D3, D4.
 - **Not built:** D5, D6, D7, D8, D9.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

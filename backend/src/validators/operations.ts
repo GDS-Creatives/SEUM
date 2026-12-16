@@ -162,6 +162,10 @@ export const cancelTripSchema = z.object({
   rejectionReason: z.string().min(1, 'Cancellation reason is required').max(500),
 });
 
+export const reopenTripSchema = z.object({
+  reason: z.string().trim().min(3, 'Reopen reason must be at least 3 characters').max(500),
+});
+
 export const tripQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(100).default(20),

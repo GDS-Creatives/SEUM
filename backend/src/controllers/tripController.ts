@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import * as tripService from '../services/tripService';
 import * as tripImportService from '../services/tripImportService';
-import { createTripSchema, updateTripSchema, delayTripSchema, cancelTripSchema, tripQuerySchema, addPassengerSchema } from '../validators/operations';
+import { createTripSchema, updateTripSchema, delayTripSchema, cancelTripSchema, reopenTripSchema, tripQuerySchema, addPassengerSchema } from '../validators/operations';
 import { sendSuccess, sendPaginated } from '../utils/response';
 
 export async function createTrip(req: Request, res: Response, next: NextFunction) {
@@ -81,7 +81,8 @@ export async function closeTrip(req: Request, res: Response, next: NextFunction)
 
 export async function reopenTrip(req: Request, res: Response, next: NextFunction) {
   try {
-    const trip = await tripService.reopenTrip(req.user!.tenantId, req.params.id, req.user!.userId);
+    const data = reopenTripSchema.parse(req.body);
+    const trip = await tripService.reopenTrip(req.user!.tenantId, req.params.id, req.user!.userId, data.reason);
     return sendSuccess(res, trip, 'Trip reopened');
   } catch (err) { next(err); }
 }

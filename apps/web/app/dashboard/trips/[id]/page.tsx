@@ -250,7 +250,13 @@ export default function TripDetailPage() {
   const isCompleted = trip.status === "completed";
   const isCancelled = trip.status === "cancelled";
   const isDelayed = trip.status === "delayed";
-  const canModify = !isCompleted && !isCancelled;
+  const isClosed = trip.closing_status === "closed";
+  const canModify = !isCompleted && !isCancelled && !isClosed;
+  const tripLegs = trip.legs || [];
+  const allLegsFinished = tripLegs.every((leg: any) => ["completed", "cancelled"].includes(leg.status));
+  const actualPaxComplete = tripLegs
+    .filter((leg: any) => leg.status === "completed")
+    .every((leg: any) => leg.paxActual !== null && leg.paxActual !== undefined);
   const expenseAssignments = (trip.legs || []).flatMap((leg: any) => leg.assignments || []);
   const expenseBuses = Array.from(new Map(expenseAssignments.filter((a: any) => a.busId).map((a: any) => [a.busId, { id: a.busId, label: a.plateNumber || a.busId }])).values());
   const expenseDrivers = Array.from(new Map(expenseAssignments.filter((a: any) => a.driverId).map((a: any) => [a.driverId, { id: a.driverId, label: a.driverName || a.driverId }])).values());
@@ -681,8 +687,12 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               <h3 className={styles.cardTitle}>{t("trips.detail.closingChecklist")}</h3>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <span style={{ color: "#10b981", fontWeight: 700 }}>✓</span>
+                  <span style={{ color: allLegsFinished ? "#10b981" : "#ef4444", fontWeight: 700 }}>{allLegsFinished ? "✓" : "✗"}</span>
                   <span>{t("trips.detail.checklistAllLegsCompleted")}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ color: actualPaxComplete ? "#10b981" : "#ef4444", fontWeight: 700 }}>{actualPaxComplete ? "✓" : "✗"}</span>
+                  <span>{t("trips.detail.checklistActualPax")}</span>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <span style={{ color: "#10b981", fontWeight: 700 }}>✓</span>
@@ -709,14 +719,25 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                   {trip.closing_status === "closed" ? (
                     <button
                       onClick={() => {
-                        if (confirm(t("trips.detail.reopenTrip"))) {
-                          fetch(`${API}/operations/trips/${id}/reopen`, {
-                            method: "POST",
-                            headers: { Authorization: `Bearer ${localStorage.getItem("seum_access_token")}` },
-                          }).then(async (r) => {
-                            if (r.ok) { await fetchTrip(); }
-                          });
+                        const reason = window.prompt(t("trips.detail.reopenReason"), "");
+                        if (!reason || reason.trim().length < 3) {
+                          alert(t("trips.detail.reopenReasonInvalid"));
+                          return;
                         }
+                        fetch(`${API}/operations/trips/${id}/reopen`, {
+                          method: "POST",
+                          headers: {
+                            Authorization: `Bearer ${localStorage.getItem("seum_access_token")}`,
+                            "Content-Type": "application/json",
+                          },
+                          body: JSON.stringify({ reason: reason.trim() }),
+                        }).then(async (r) => {
+                          if (r.ok) { await fetchTrip(); }
+                          else {
+                            const json = await r.json().catch(() => null);
+                            alert(json?.error?.message || t("trips.detail.reopenReasonInvalid"));
+                          }
+                        });
                       }}
                       className={styles.actionBtn}
                     >
@@ -734,7 +755,7 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                           });
                         }
                       }}
-                      disabled={financials.summary.postedInvoiceCount === 0 || financials.summary.totalAllowances === 0}
+                      disabled={!allLegsFinished || !actualPaxComplete || financials.summary.postedInvoiceCount === 0 || financials.summary.totalAllowances === 0}
                       className={styles.actionBtn}
                     >
                       {t("trips.detail.closeTrip")}

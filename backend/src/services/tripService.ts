@@ -95,6 +95,13 @@ interface TripRow {
   created_at: string; updated_at: string; deleted_at: string | null;
 }
 
+/** D2: a closed trip is read-only until a manager reopens it with a reason. */
+function assertTripWritable(trip: { closing_status?: string | null }) {
+  if (trip.closing_status === 'closed') {
+    throw new ConflictError('Trip is closed and read-only. Reopen it before making changes.');
+  }
+}
+
 interface TripLegRow {
   id: string; trip_id: string; leg_no: number; leg_code: string | null;
   origin: string; destination: string;
@@ -104,6 +111,7 @@ interface TripLegRow {
   source: string | null; src_id: string | null; auto_key: string | null; auto_sig: string | null;
   started_at: string | null; completed_at: string | null;
   pax_planned: number | null;
+  pax_actual?: number | null;
 }
 
 /** Next trip number TR-YYYY-NNNN per tenant (mirrors invoice numbering). */
@@ -145,6 +153,7 @@ function mapLeg(
     status: row.status || 'scheduled',
     requiredVehicleCount: row.required_vehicle_count ?? tripDefaults?.vehicleCount ?? null,
     passengerCount: Number(row.pax_planned ?? tripDefaults?.noOfPax ?? 0),
+    paxActual: row.pax_actual ?? null,
     vehicleType: row.vehicle_type || tripDefaults?.vehicleType || null,
     source: row.source || null,
     srcId: row.src_id || null,
@@ -756,6 +765,8 @@ export async function getTripById(tenantId: string, tripId: string) {
     scheduledDate: row.scheduled_date, scheduledStartTime: row.scheduled_start_time,
     scheduledEndTime: row.scheduled_end_time, actualStartTime: row.actual_start_time,
     actualEndTime: row.actual_end_time, status: row.status,
+    closing_status: row.closing_status || 'open',
+    closingStatus: row.closing_status || 'open',
     delayMinutes: row.delay_minutes, delayReason: row.delay_reason,
     notes: row.notes, rejectionReason: row.rejection_reason,
     driverConfirmationStatus: row.driver_confirmation_status,
@@ -789,10 +800,11 @@ export async function getTripById(tenantId: string, tripId: string) {
 }
 
 export async function updateTrip(tenantId: string, tripId: string, input: UpdateTripInput) {
-  const existing = await queryOne<{ id: string; status: string }>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+  const existing = await queryOne<TripRow>(
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
   if (existing.status === 'completed' || existing.status === 'cancelled') {
     throw new ConflictError(`Cannot edit a ${existing.status} trip`);
   }
@@ -1007,9 +1019,10 @@ export async function updateTrip(tenantId: string, tripId: string, input: Update
 
 export async function cancelTrip(tenantId: string, tripId: string, input: CancelTripInput) {
   const existing = await queryOne<TripRow>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
   if (existing.status === 'completed') throw new ConflictError('Cannot cancel a completed trip');
 
   await query(
@@ -1027,9 +1040,10 @@ export async function cancelTrip(tenantId: string, tripId: string, input: Cancel
 
 export async function startTrip(tenantId: string, tripId: string) {
   const existing = await queryOne<TripRow>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
   if (existing.status !== 'scheduled') throw new ConflictError(`Cannot start trip with status "${existing.status}"`);
 
   await query(
@@ -1045,9 +1059,10 @@ export async function startTrip(tenantId: string, tripId: string) {
 
 export async function completeTrip(tenantId: string, tripId: string) {
   const existing = await queryOne<TripRow>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
   if (existing.status !== 'en_route') throw new ConflictError(`Cannot complete trip with status "${existing.status}"`);
 
   // A trip follows its legs: it can only be completed when every leg is
@@ -1092,11 +1107,13 @@ export async function closeTrip(tenantId: string, tripId: string, actorId: strin
   if (!existing) throw new NotFoundError('Trip not found');
   if (existing.closing_status === 'closed') throw new ConflictError('Trip is already closed');
 
-  // All legs must be completed or cancelled.
-  const counts = await queryOne<{ total: number; completed: number; cancelled: number }>(
+  // All legs must be completed or cancelled, and every completed leg needs its
+  // actual passenger count (the driver enters it before "picked up").
+  const counts = await queryOne<{ total: number; completed: number; cancelled: number; missing_pax: number }>(
     `SELECT COUNT(*)::int AS total,
             COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
-            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
+            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+            COUNT(*) FILTER (WHERE status = 'completed' AND pax_actual IS NULL)::int AS missing_pax
        FROM trip_legs
       WHERE trip_id = $1 AND tenant_id = $2`,
     [tripId, tenantId],
@@ -1108,6 +1125,10 @@ export async function closeTrip(tenantId: string, tripId: string, actorId: strin
   const openLegs = total - completedLegs - cancelledLegs;
   if (total > 0 && openLegs > 0) {
     throw new ConflictError(`Cannot close trip: ${openLegs} leg(s) are not completed or cancelled.`);
+  }
+  const missingPax = Number(countRow?.missing_pax || 0);
+  if (missingPax > 0) {
+    throw new ConflictError(`Cannot close trip: actual pax is missing on ${missingPax} completed leg(s).`);
   }
 
   // No pending expenses.
@@ -1131,6 +1152,25 @@ export async function closeTrip(tenantId: string, tripId: string, actorId: strin
     throw new ConflictError('Cannot close trip: no issued invoice found for this trip.');
   }
 
+  // Driver allowances must exist for every completed leg that had a driver.
+  const missingAllowances = await queryOne<{ cnt: number }>(
+    `SELECT COUNT(*)::int AS cnt
+       FROM trip_legs tl
+      WHERE tl.trip_id = $1 AND tl.tenant_id = $2 AND tl.status = 'completed'
+        AND EXISTS (
+          SELECT 1 FROM trip_leg_assignments a
+           WHERE a.trip_leg_id = tl.id AND a.driver_id IS NOT NULL
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM driver_allowances da
+           WHERE da.leg_id = tl.id AND da.tenant_id = $2
+        )`,
+    [tripId, tenantId],
+  );
+  if (Number(missingAllowances?.cnt || 0) > 0) {
+    throw new ConflictError('Cannot close trip: driver allowances have not been created for every completed leg.');
+  }
+
   await query(
     `UPDATE trips SET closing_status = 'closed', updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
     [tripId, tenantId],
@@ -1151,8 +1191,11 @@ export async function closeTrip(tenantId: string, tripId: string, actorId: strin
   return getTripById(tenantId, tripId);
 }
 
-/** Reopen a closed trip (finance role only). */
-export async function reopenTrip(tenantId: string, tripId: string, actorId: string) {
+/** Reopen a closed trip (finance/manager role only) with an audited reason. */
+export async function reopenTrip(tenantId: string, tripId: string, actorId: string, reason: string) {
+  if (!reason || reason.trim().length < 3) {
+    throw new CodedError('REOPEN_REASON_REQUIRED', 422, 'Enter a reason for reopening the trip.');
+  }
   const existing = await queryOne<TripRow>(
     'SELECT id, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId],
@@ -1172,7 +1215,7 @@ export async function reopenTrip(tenantId: string, tripId: string, actorId: stri
     resource: 'trip',
     resourceId: tripId,
     oldValue: { closing_status: 'closed' },
-    newValue: { closing_status: 'open' },
+    newValue: { closing_status: 'open', reason: reason.trim() },
     ipAddress: null,
     userAgent: null,
   });
@@ -1182,9 +1225,10 @@ export async function reopenTrip(tenantId: string, tripId: string, actorId: stri
 
 export async function delayTrip(tenantId: string, tripId: string, input: DelayTripInput) {
   const existing = await queryOne<TripRow>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
   if (!['scheduled', 'en_route'].includes(existing.status)) {
     throw new ConflictError(`Cannot delay trip with status "${existing.status}"`);
   }
@@ -1335,11 +1379,12 @@ export async function setProgramStatus(
   input: ProgramStatusInput,
   actor?: StatusActor
 ) {
-  const existing = await queryOne<{ id: string; program_status: string; trip_number: string | null }>(
-    'SELECT id, program_status, trip_number FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+  const existing = await queryOne<{ id: string; program_status: string; trip_number: string | null; closing_status: string | null }>(
+    'SELECT id, program_status, trip_number, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
 
   const allowed = PROGRAM_TRANSITIONS[existing.program_status];
   if (!allowed || !allowed.includes(input.targetStatus)) {
@@ -1547,11 +1592,12 @@ export async function setTripPrice(
     throw new ForbiddenError('Only finance roles can override trip price');
   }
 
-  const existing = await queryOne<{ id: string; selling_price: number | null; unpriced: boolean }>(
-    'SELECT id, selling_price, unpriced FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+  const existing = await queryOne<{ id: string; selling_price: number | null; unpriced: boolean; closing_status: string | null }>(
+    'SELECT id, selling_price, unpriced, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
+  assertTripWritable(existing);
 
   const sellingPrice = input.sellingPrice;
 
@@ -1592,9 +1638,10 @@ export async function setTripPrice(
 
 export async function addPassenger(tenantId: string, tripId: string, input: AddPassengerInput) {
   const trip = await queryOne<TripRow>(
-    'SELECT id FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
+  assertTripWritable(trip);
 
   const id = uuid();
   const row = await queryOne<PassengerRow>(
@@ -1609,9 +1656,10 @@ export async function addPassenger(tenantId: string, tripId: string, input: AddP
 
 export async function removePassenger(tenantId: string, tripId: string, passengerId: string) {
   const trip = await queryOne<TripRow>(
-    'SELECT id FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
+  assertTripWritable(trip);
 
   const passenger = await queryOne<PassengerRow>(
     'SELECT id FROM trip_passengers WHERE id = $1 AND trip_id = $2', [passengerId, tripId]
@@ -1737,9 +1785,10 @@ export async function getTripCalendar(tenantId: string, startDate: string, endDa
 
 export async function assignDriver(tenantId: string, tripId: string, driverId: string) {
   const trip = await queryOne<TripRow>(
-    'SELECT id, status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
+  assertTripWritable(trip);
   if (['completed', 'cancelled'].includes(trip.status)) throw new ConflictError('Cannot assign driver to a completed/cancelled trip');
 
   const driver = await queryOne<any>(
@@ -1829,9 +1878,10 @@ export async function getAvailableDrivers(tenantId: string, date?: string) {
 
 export async function driverConfirmTrip(tenantId: string, tripId: string, status: 'accepted' | 'rejected', rejectionReason?: string) {
   const trip = await queryOne<TripRow>(
-    'SELECT id, status, driver_id, driver_confirmation_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
+    'SELECT id, status, driver_id, driver_confirmation_status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
+  assertTripWritable(trip);
   if (trip.driver_confirmation_status === 'accepted') throw new ConflictError('Trip already accepted');
   if (trip.driver_confirmation_status === 'rejected') throw new ConflictError('Trip already rejected');
 

@@ -48,6 +48,15 @@ describe('createExpense', () => {
     expect(result.status).toBe('pending');
   });
 
+  it('refuses to add an expense to a closed trip', async () => {
+    mockQueryOne.mockResolvedValueOnce({ closing_status: 'closed' });
+
+    await expect(createExpense(TID, {
+      expense_category: 'tolls', amount: 20, date: '2026-12-16', trip_id: 'trip-1',
+    }, 'driver-user-1')).rejects.toThrow('closed and read-only');
+    expect(mockQueryOne).toHaveBeenCalledTimes(1);
+  });
+
   it('creates expense with all optional fields', async () => {
     mockQueryOne
       .mockResolvedValueOnce(makeExpenseRow({ bus_id: 'bus-1', driver_id: 'driver-1', expense_category: 'tolls' }))

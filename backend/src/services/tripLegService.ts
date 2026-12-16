@@ -63,6 +63,7 @@ interface LegRow {
   trip_number: string | null;
   trip_title: string | null;
   trip_status: string;
+  trip_closing_status?: string | null;
   agent_id: string | null;
   agent_name: string | null;
   no_of_pax: number | null;
@@ -240,7 +241,8 @@ function mapLeg(row: LegRow) {
 }
 
 const LEG_SELECT = `
-  SELECT tl.*, t.trip_number, t.trip_title, t.status AS trip_status, t.no_of_pax,
+  SELECT tl.*, t.trip_number, t.trip_title, t.status AS trip_status,
+         t.closing_status AS trip_closing_status, t.no_of_pax,
          t.group_leader, t.group_leader_no,
          t.agent_id AS agent_id, c.name AS agent_name,
          t.vehicle_type AS trip_vehicle_type, t.vehicle_count AS trip_vehicle_count,
@@ -347,6 +349,13 @@ export async function getLegById(tenantId: string, legId: string) {
   return mapLeg(row);
 }
 
+/** D2: legs of a closed trip cannot be edited until the trip is reopened. */
+function assertLegTripWritable(leg: { trip_closing_status?: string | null }) {
+  if (leg.trip_closing_status === 'closed') {
+    throw new ConflictError('Trip is closed and read-only. Reopen it before making changes.');
+  }
+}
+
 async function getLegRow(tenantId: string, legId: string) {
   const row = await queryOne<LegRow>(
     `${LEG_SELECT} WHERE tl.id = $1 AND tl.tenant_id = $2`,
@@ -358,6 +367,7 @@ async function getLegRow(tenantId: string, legId: string) {
 
 export async function updateLeg(tenantId: string, legId: string, input: UpdateTripLegInput) {
   const leg = await getLegRow(tenantId, legId);
+  assertLegTripWritable(leg);
   if (['completed', 'cancelled'].includes(leg.trip_status)) {
     throw new ConflictError(`Cannot edit a leg on a ${leg.trip_status} trip`);
   }
@@ -404,6 +414,7 @@ export async function updateLegStatus(
   actor: StatusActor
 ) {
   const leg = await getLegRow(tenantId, legId);
+  assertLegTripWritable(leg);
   const status = input.status;
 
   if (leg.status === 'cancelled' && status !== 'cancelled') {
@@ -562,6 +573,7 @@ export async function updateLegFlight(
 ) {
   const leg = await getLegRow(tenantId, legId);
   if (!leg) throw new NotFoundError('Trip leg not found');
+  assertLegTripWritable(leg);
 
   const fields: string[] = [];
   const values: any[] = [];
@@ -1472,6 +1484,7 @@ export async function addLegAssignment(
   actor?: StatusActor
 ) {
   const leg = await getLegRow(tenantId, legId);
+  assertLegTripWritable(leg);
   if (['completed', 'cancelled'].includes(leg.trip_status)) {
     throw new ConflictError(`Cannot assign vehicles to a ${leg.trip_status} trip`);
   }
@@ -1547,6 +1560,7 @@ export async function assignLegSlots(
   actor?: StatusActor,
 ) {
   const leg = await getLegRow(tenantId, legId);
+  assertLegTripWritable(leg);
   if (['completed', 'cancelled'].includes(leg.trip_status)) {
     throw new ConflictError(`Cannot assign vehicles to a ${leg.trip_status} trip`);
   }
@@ -1786,13 +1800,18 @@ export async function assignTripLegsBulk(
   const legs = await query<any>(
     `SELECT tl.id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
             tl.origin_location_id, tl.destination_location_id, tl.status,
-            tl.pax_planned, tl.required_vehicle_count
+            tl.pax_planned, tl.required_vehicle_count,
+            t.closing_status AS trip_closing_status
        FROM trip_legs tl
+       JOIN trips t ON t.id = tl.trip_id
       WHERE tl.id = ANY($1) AND tl.trip_id = $2 AND tl.tenant_id = $3
         AND tl.status NOT IN ('completed', 'cancelled')
       ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
     [input.legIds, tripId, tenantId],
   );
+  if (legs.some((l: any) => l.trip_closing_status === 'closed')) {
+    throw new ConflictError('Trip is closed and read-only. Reopen it before making changes.');
+  }
   if (legs.length !== input.legIds.length) {
     throw new NotFoundError('One or more legs not found, already completed/cancelled, or not in this trip');
   }
@@ -2071,6 +2090,7 @@ export async function updateLegAssignment(
   actor?: StatusActor,
 ) {
   const leg = await getLegRow(tenantId, legId);
+  assertLegTripWritable(leg);
   if (['completed', 'cancelled'].includes(leg.trip_status)) {
     throw new ConflictError(`Cannot edit assignments on a ${leg.trip_status} trip`);
   }
@@ -2134,14 +2154,16 @@ export async function removeLegAssignment(
   assignmentId: string,
   actor?: StatusActor,
 ) {
-  const existing = await queryOne<AssignmentRow & { trip_id: string }>(
-    `SELECT a.id, l.trip_id
+  const existing = await queryOne<AssignmentRow & { trip_id: string; trip_closing_status: string | null }>(
+    `SELECT a.id, l.trip_id, t.closing_status AS trip_closing_status
        FROM trip_leg_assignments a
        JOIN trip_legs l ON l.id = a.trip_leg_id
+       JOIN trips t ON t.id = l.trip_id
       WHERE a.id = $1 AND a.trip_leg_id = $2 AND a.tenant_id = $3`,
     [assignmentId, legId, tenantId],
   );
   if (!existing) throw new NotFoundError('Leg assignment not found');
+  assertLegTripWritable(existing);
 
   await query(
     'DELETE FROM trip_leg_assignments WHERE id = $1 AND trip_leg_id = $2 AND tenant_id = $3',
