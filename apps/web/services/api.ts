@@ -1,4 +1,5 @@
 import { apiEvents } from "@/lib/apiEvents";
+import { clearDriverLegsCache } from "@/lib/pwa";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
@@ -19,6 +20,7 @@ function redirectToLogin() {
   try {
     localStorage.removeItem("seum_user");
     localStorage.removeItem("seum_access_token");
+    clearDriverLegsCache();
   } catch {
     /* storage unavailable */
   }

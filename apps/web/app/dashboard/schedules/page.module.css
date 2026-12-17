@@ -18,6 +18,13 @@
   letter-spacing: -0.02em;
 }
 
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .btnRefresh {
   display: inline-flex;
   align-items: center;

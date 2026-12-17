@@ -19,6 +19,7 @@
 - **17 December 2026 D8 update:** partner (rented) companies with vehicles, drivers and per-leg costs are complete at code level; partner costs feed trip profitability and the trip page; phase 20 migration was applied to the configured Supabase database. Full regression: backend **917/917** (83 suites), web **265/265** (37 files), both `tsc --noEmit`, the i18n check and the web production build pass. Live verification is still pending.
 - **17 December 2026 D9 update:** the agent portal is complete at code level: a separate `agent` role linked to a company customer (`users.agent_id`), scoped `/api/v1/agent` endpoints for the agent's own trips, live leg status, manifests (JSON + PDF), invoices (detail + PDF) and payments, portal login provisioning from the Customers page, and a `/dashboard/agent` page with EN/AR labels. Phase 21 migration was applied to the configured Supabase database. Full regression: backend **938/938** (84 suites), web **271/271** (38 files), both `tsc --noEmit`, the i18n check and the web production build pass. Live verification is still pending.
 - **17 December 2026 D7 update:** a deterministic one-click dispatch-planning engine is complete at code level. One click proposes the whole day from open legs, fleet/driver availability, leave, route distances and company driving/rest limits; hard rules are never broken, the same bus+driver pair is preferred within a trip and empty kilometres are reduced. The dispatcher reviews, swaps buses/drivers, skips legs and approves in one action, with server-side revalidation before any assignment is written. Full regression: backend **969/969** (86 suites), web **276/276** (39 files), both `tsc --noEmit`, the i18n check and the web production build pass. Live verification is still pending.
+- **17 December 2026 driver PWA update:** the driver schedule app is installable (manifest with 192/512 icons, standalone launch) and works offline: the service worker precaches the shell, caches navigation and static assets, and serves the last `/operations/drivers/me/legs` response when the network is down (per-user cache, cleared on logout). The schedule page shows offline/offline-ready state and the browser install prompt in EN/AR. Full web regression: **283/283** (42 files), `tsc --noEmit`, the i18n check and the production build pass. A real phone install/offline run is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -76,5 +77,6 @@
 
 - **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D5, D6, D7, D8, D9, D10.
 - **Implemented but still needs a live run:** D3, D4.
-- **Not built:** none of the Phase 2 items are left unbuilt at code level; D7 was the last one.
+- **Not built:** none of the Phase 2 items are left unbuilt at code level; D7 was the last one. The driver PWA is also installable and offline-capable at code level.
+- **Still needs a real device/live run:** D3, D4, the whole deployed build on `test.seumerp.com`, and installing/offline-testing the driver PWA on a phone.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

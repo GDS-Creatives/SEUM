@@ -168,6 +168,10 @@ export const driversEn: Record<string, string> = {
   "drivers.schedule.colPax": "Pax",
   "drivers.schedule.colBus": "Bus",
   "drivers.schedule.colDriver": "Driver",
+  "drivers.schedule.pwaOffline": "You are offline — showing your last saved schedule",
+  "drivers.schedule.pwaOnline": "Back online",
+  "drivers.schedule.pwaInstall": "Install app",
+  "drivers.schedule.pwaOfflineReady": "Available offline",
 
   // ─── Driving & rest compliance ───
   "drivers.compliance.title": "Driving & Rest Compliance",
@@ -904,6 +908,10 @@ export const driversAr: Record<string, string> = {
   "drivers.schedule.colTime": "الوقت",
   "drivers.schedule.colBus": "الحافلة",
   "drivers.schedule.colPax": "الركاب",
+  "drivers.schedule.pwaOffline": "أنت غير متصل — عرض آخر جدول محفوظ",
+  "drivers.schedule.pwaOnline": "تمت إعادة الاتصال",
+  "drivers.schedule.pwaInstall": "تثبيت التطبيق",
+  "drivers.schedule.pwaOfflineReady": "متاح دون اتصال",
   "drivers.schedule.addExpense": "إضافة مصروف",
   "drivers.schedule.startLeg": "في الطريق",
   "drivers.schedule.atPickup": "وصلت إلى نقطة الاستلام",

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
 import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone } from "lucide-react";
+import DriverPwaStatus from "@/components/DriverPwaStatus";
 import styles from "./page.module.css";
 
 type DriverLeg = {
@@ -238,9 +239,12 @@ export default function DriverSchedulesPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <h1>{t("drivers.schedule.myLegs")}</h1>
-        <button className={styles.btnRefresh} onClick={refresh}>
-          <RefreshCw size={16} /> {t("drivers.schedule.refresh")}
-        </button>
+        <div className={styles.headerActions}>
+          <DriverPwaStatus />
+          <button className={styles.btnRefresh} onClick={refresh}>
+            <RefreshCw size={16} /> {t("drivers.schedule.refresh")}
+          </button>
+        </div>
       </header>
 
       {todayLegs.length > 0 && (
