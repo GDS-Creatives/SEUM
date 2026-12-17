@@ -1,0 +1,28 @@
+# 15 December client re-test — code fix plan
+
+Source: `phase2pdfs/SEUM-Trips-Retest-15-Dec-2026.pdf` (8 pages).
+Code baseline: `main` at `6f82da0` (D7 and driver PWA included).
+
+## Verification convention
+
+- **Code fixed** means implementation + targeted automated tests at current HEAD, then full backend/web regression, both `tsc --noEmit`, web i18n check and production build.
+- **Live verified** is separate. No item below is claimed live on `test.seumerp.com` until the build is deployed and checked there.
+- Migrations must run on every real environment, not only locally.
+
+## Stepwise checklist
+
+- [x] **1. B10 + B20 assignment hang and trip status mismatch.** Moved `syncTripRollup`/`syncLegAssignmentStatus` after the assignment transaction commits (B10 lock wait fixed); leg roll-up now writes legacy `trips.status='en_route'` while retaining `ops_status='in_progress'`; phase 22 normalizes old rows. **Verified:** `assign-slots.test.ts` lock regression + `trip-leg-workflow.test.ts` status mapping (63/63), full backend 970/970, backend tsc; phase 22 run twice on configured DB (0 invalid statuses remaining). **Live assignment flow still needs deployed verification.**
+- [ ] **2. C4 + B11 invoice schema and upload security.** Ensure `invoice_line_items.vat_reason` in every-environment migration; re-check authenticated uploads and missing-file 404 behavior; expose VAT-basis choice on New Invoice if missing; tests.
+- [ ] **3. B14 + B5 medical fitness and expiry alerts.** Check medical fitness during assignment (block expired like licence), include it in availability/expiry-alert payloads, tests.
+- [ ] **4. B12 + B6 vehicle/rate-card suggestions.** Reproduce and fix suggestion failures; accept the full leg-type vocabulary used by trips; resolve hotel names to cities; expose unpriced legs/errors on screen; tests.
+- [ ] **5. B13 assignment dialog UX.** Total capacity across slots, always-visible override field when partial, errors near action, clear stale errors; tests.
+- [ ] **6. B15 + B19 one VAT calculation/display basis.** Reconcile trip finance and invoice VAT display; use shared VAT helper for estimate, invoice and PDF; tests.
+- [ ] **7. B18 + B8 breakdown workflow.** Normalize bus status writes (`maintenance` DB value, `in_maintenance` display only), show server errors, verify affected legs/reassignment; tests.
+- [ ] **8. B2 price-change warning + refresh.** Re-check draft refresh on all price-edit paths; visible updated/credit-note warning; tests.
+- [ ] **9. B17 small items.** Show leg-time changes before saving and do not silently move assigned legs; secrets already hidden (verify); hide inaccessible menu items; correct ZATCA guidance; correct breakdown labels; tests.
+- [ ] **10. B16 slow reads.** Add/verify tenant/date/trip indexes, reduce duplicate queries where safe and notification-count polling; migration + tests where possible. Query latency itself remains a live check.
+- [ ] **11. Full regression + docs.** Update `docs/PROGRESS.md`, `docs/status/PDF-REPORT-AUDIT-2026-12-15.md`, this checklist and memory sessions. Commit/push each coherent step without staging the user's client doc or `phase2pdfs/`.
+
+## D1–D10 cross-check
+
+At baseline all D1–D10 have code implementations; D7 and installable/offline driver PWA were completed on 17 Dec. They need deployed/live checks, not reimplementation.

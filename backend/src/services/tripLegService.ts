@@ -2199,14 +2199,15 @@ export async function assignLegSlots(
     }
   }
 
-  const result = await transaction(async (client) => {
-    // Remove existing assignments for this leg.
+  await transaction(async (client) => {
+    // Only assignment rows are changed while the transaction holds locks. Trip
+    // and leg roll-ups run after COMMIT: recalcTripOpsStatus updates trips via
+    // the pool, and doing that here would wait on this transaction's own lock.
     await client.query(
       'DELETE FROM trip_leg_assignments WHERE trip_leg_id = $1 AND tenant_id = $2',
       [legId, tenantId],
     );
 
-    // Insert all new assignments.
     for (const slot of input.slots) {
       const assignmentId = uuid();
       const bus = buses.find((b: any) => b.id === slot.busId);
@@ -2224,50 +2225,33 @@ export async function assignLegSlots(
         ],
       );
     }
-
-    // Sync trip rollup and leg assignment status.
-    await client.query(
-      `UPDATE trips t
-          SET bus_id = sub.bus_id,
-              driver_id = sub.driver_id,
-              updated_at = NOW()
-         FROM (
-           SELECT DISTINCT ON (l.trip_id)
-                 l.trip_id,
-                 a.bus_id,
-                 a.driver_id
-            FROM trip_leg_assignments a
-            JOIN trip_legs l ON l.id = a.trip_leg_id
-           WHERE l.trip_id = $1 AND l.tenant_id = $2
-           ORDER BY l.trip_id, a.created_at DESC
-         ) sub
-        WHERE t.id = $1`,
-      [leg.trip_id, tenantId],
-    );
-    await syncLegAssignmentStatus(tenantId, legId, actor);
-
-    // Audit log.
-    if (actor) {
-      await createAuditLog({
-        tenantId,
-        actorId: actor.userId,
-        action: 'leg.assignment_slots',
-        resource: 'trip_leg',
-        resourceId: legId,
-        oldValue: null,
-        newValue: {
-          slots: input.slots.map((s) => ({
-            busId: s.busId,
-            driverId: s.driverId,
-            capacityOverrideReason: s.capacityOverrideReason ?? null,
-          })),
-          overrideReason: input.overrideReason || null,
-        },
-        ipAddress: null,
-        userAgent: null,
-      });
-    }
   });
+
+  // B10: never call pool-based status/roll-up helpers from inside the
+  // lock-holding assignment transaction. They are safe now that it committed.
+  await syncTripRollup(tenantId, leg.trip_id);
+  await syncLegAssignmentStatus(tenantId, legId, actor);
+
+  if (actor) {
+    await createAuditLog({
+      tenantId,
+      actorId: actor.userId,
+      action: 'leg.assignment_slots',
+      resource: 'trip_leg',
+      resourceId: legId,
+      oldValue: null,
+      newValue: {
+        slots: input.slots.map((s) => ({
+          busId: s.busId,
+          driverId: s.driverId,
+          capacityOverrideReason: s.capacityOverrideReason ?? null,
+        })),
+        overrideReason: input.overrideReason || null,
+      },
+      ipAddress: null,
+      userAgent: null,
+    });
+  }
 
   const updated = await getLegById(tenantId, legId);
 

@@ -358,7 +358,10 @@ export async function recalcTripOpsStatus(tenantId: string, tripId: string): Pro
     legacyStatus = 'completed';
   } else if (completed > 0 || active > 0) {
     status = 'in_progress';
-    legacyStatus = 'in_progress';
+    // trips.status uses the legacy lifecycle (scheduled/en_route/completed).
+    // ops_status is the richer leg-derived value (in_progress). Never write
+    // in_progress into trips.status: completeTrip only accepts en_route.
+    legacyStatus = 'en_route';
   } else {
     status = 'confirmed';
     legacyStatus = 'scheduled';

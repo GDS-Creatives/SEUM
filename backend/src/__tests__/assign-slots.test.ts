@@ -121,6 +121,40 @@ describe('assignLegSlots', () => {
     expect(mockTx).toHaveBeenCalled();
   });
 
+  it('keeps pool-based roll-up queries outside the assignment transaction (B10)', async () => {
+    // Regression: the old code updated trips on the transaction client and then
+    // called recalcTripOpsStatus through the pool. The second connection waited
+    // on the first one's row lock, so a valid assignment never returned.
+    let transactionOpen = false;
+    const queriesWhileOpen: string[] = [];
+    mockTx.mockImplementation(async (fn: any) => {
+      transactionOpen = true;
+      const client = { query: jest.fn().mockResolvedValue(undefined), queryOne: jest.fn() };
+      try { return await fn(client); } finally { transactionOpen = false; }
+    });
+    const baseQ = mockQ.getMockImplementation();
+    const baseQ1 = mockQ1.getMockImplementation();
+    mockQ.mockImplementation((sql: string, params?: any[]) => {
+      if (transactionOpen) queriesWhileOpen.push(String(sql));
+      return baseQ?.(sql, params);
+    });
+    mockQ1.mockImplementation((sql: string, params?: any[]) => {
+      if (transactionOpen) queriesWhileOpen.push(String(sql));
+      return baseQ1?.(sql, params);
+    });
+
+    const result = await assignLegSlots(TID, 'leg-1', {
+      slots: [
+        { slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A },
+        { slotIndex: 1, busId: 'bus-2', driverId: DRIVER_B },
+      ],
+    }, { userId: 'dispatcher-1', roles: ['operations_manager'] });
+
+    expect(result.slots).toBe(2);
+    expect(queriesWhileOpen).toEqual([]);
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips'))).toBe(true);
+  });
+
   it('rejects partial slots without override reason', async () => {
     await expect(
       assignLegSlots(TID, 'leg-1', {

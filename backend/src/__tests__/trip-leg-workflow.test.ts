@@ -492,8 +492,8 @@ describe('trip ops status recalculation', () => {
     ['all cancelled', { total: 2, completed: 0, cancelled: 2, active: 0 }, 'cancelled', 'cancelled'],
     ['all done', { total: 2, completed: 2, cancelled: 0, active: 0 }, 'completed_waiting_closing', 'completed'],
     ['done plus cancelled', { total: 3, completed: 1, cancelled: 2, active: 0 }, 'completed_waiting_closing', 'completed'],
-    ['one leg done', { total: 3, completed: 1, cancelled: 0, active: 0 }, 'in_progress', 'in_progress'],
-    ['a leg moving', { total: 3, completed: 0, cancelled: 0, active: 1 }, 'in_progress', 'in_progress'],
+    ['one leg done', { total: 3, completed: 1, cancelled: 0, active: 0 }, 'in_progress', 'en_route'],
+    ['a leg moving', { total: 3, completed: 0, cancelled: 0, active: 1 }, 'in_progress', 'en_route'],
     ['nothing started', { total: 3, completed: 0, cancelled: 0, active: 0 }, 'confirmed', 'scheduled'],
   ];
 
