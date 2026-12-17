@@ -317,7 +317,27 @@ export type UpdateLegStatusInput = z.infer<typeof updateLegStatusSchema>;
 export type LegAssignmentInput = z.infer<typeof legAssignmentSchema>;
 export type UpdateLegAssignmentInput = z.infer<typeof updateLegAssignmentSchema>;
 export type DriverAvailabilityQuery = z.infer<typeof driverAvailabilityQuerySchema>;
+export const vehiclePassengerAllocationsSchema = z.object({
+  allocations: z.array(
+    z.object({
+      assignmentId: z.string().uuid('A valid vehicle assignment is required'),
+      passengerCount: z.number().int().min(0).max(100000).optional(),
+      passengerIds: z.array(z.string().uuid()).max(10000).optional(),
+    }).superRefine((allocation, ctx) => {
+      const hasNames = allocation.passengerIds !== undefined;
+      const hasCount = allocation.passengerCount !== undefined;
+      if (hasNames === hasCount) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Provide either passengerIds or passengerCount for each vehicle',
+        });
+      }
+    })
+  ).min(1, 'At least one vehicle allocation is required').max(1000),
+});
+
 export type AddPassengerInput = z.infer<typeof addPassengerSchema>;
+export type VehiclePassengerAllocationsInput = z.infer<typeof vehiclePassengerAllocationsSchema>;
 
 // ─── Driver Assignment ───
 export const assignDriverSchema = z.object({

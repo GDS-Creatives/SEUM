@@ -15,6 +15,7 @@
 - **Live verification is still pending.** The fixes are not deployed yet. On 15 December 2026 the database migrations (phase 14/15/17) and data corrections (draft invoices, leg vehicles) were run and verified against the configured Supabase database (`docs/status/MIGRATION-RUN-2026-12-15.md`), but the code build is not on `test.seumerp.com`. "Code + tests pass" below does **not** mean "seen working on `test.seumerp.com`".
 - **16 December 2026 update:** B7, B8, D1, D2, D5 and D10 are now complete at code level; phase 18 (breakdown ↔ maintenance order link) was applied to the configured Supabase database. Full regression: backend **883/883** (81 suites), web **249/249** (36 files), both `tsc --noEmit`, the i18n check and the web production build pass. The D10 report queries also ran successfully against the configured database. Live verification is still pending.
 - **17 December 2026 update:** D5's remaining "show schedule clash" requirement is now complete at code level. Flight-time changes (single-leg `PATCH` and trip-edit recalculation) are checked against other open legs assigned to the same bus or driver using a date-aware overlap; structured `scheduleConflicts`/`scheduleWarnings` are returned and shown as localized English/Arabic warning banners on the trip page (including warnings handed over from the trip edit form). Full regression: backend **891/891** (81 suites), web **252/252** (36 files), both `tsc --noEmit`, the i18n check and the web production build pass. Live verification is still pending.
+- **17 December 2026 D6 update:** per-vehicle passenger splitting and per-vehicle printable manifests are complete at code level; phase 19 migration was applied to the configured Supabase database. Full regression: backend **902/902** (82 suites), web **256/256** (36 files), both `tsc --noEmit`, the i18n check and the web production build pass. Live verification is still pending.
 
 ## A. Items the report marked FIXED
 
@@ -62,7 +63,7 @@
 | **D3** Payments on invoices | **Implemented, backend tested** | `recordPayment` handles full/partial payments and rejects drafts; the invoice screen has the payment modal and balance. `invoices.test.ts`, `payment-posting.test.ts`. |
 | **D4** Driving hours and rest enforcement | **Implemented, tested** | Assignment checks daily driving, continuous driving and minimum rest against the company policy, with override reasons. `driver-driving-rest.test.ts`, `driving-rest-policy.test.ts`, assignment tests. |
 | **D5** Flight delay handling | **Fixed, tested** | Dispatch can update an arrival leg's landing time or a departure leg's flight time from the trip page (`PATCH /operations/trip-legs/:id/flight`), and saving flights/hotels on a trip recalculates the derived legs server-side using the same shared generator + tenant buffers. Arrival pickup = landing + airport/tenant exit buffer; departure pickup = flight time − departure buffer (international/domestic) − drive time. Updates `leg_date`, `departure_time`, `pickup_at` and `landing_time`, keeps the matching `trips.flights` row aligned, notifies assigned drivers on an actual time change and writes `leg.flight_updated` / `trip.flights_rescheduled` audit logs while preserving manual legs, assignments and leg history. After a flight-time change, both paths also check other open legs assigned to the same bus or driver with a date-aware overlap, return `scheduleConflicts` / `scheduleWarnings`, and the trip page shows localized EN/AR clash warnings (including warnings stored by the trip edit form) with a dismiss action. `trip-flight-sync.test.ts` (20), `trips.test.ts`, trip detail page test. Manual path works now; real flight tracking is still a later integration. **Live verification still pending.** |
-| **D6** Split a group across vehicles | **Not built** | A full-trip manifest prints, but no per-vehicle passenger split or per-vehicle manifest. |
+| **D6** Split a group across vehicles | **Fixed, tested** | `GET/PUT /operations/trip-legs/:id/vehicle-manifest` returns and atomically saves per-vehicle allocations for every assigned vehicle. Supports count splits (validated against the leg total and seated capacity) and named splits (passenger IDs snapshotted per vehicle, duplicates rejected). The trip page's "Split passengers" dialog offers by-count/by-name modes, even split and server-error display, then prints one labelled manifest per vehicle with each vehicle's count/names and the total across buses. Phase 19 migration was applied to the configured database. `leg-vehicle-manifest.test.ts` (11), trip detail page tests (60 pax on 2 buses = 35 + 25 = 60, named split, validation). **Live verification still pending.** |
 | **D7** AI dispatch | **Not built** | Assignment is manual. |
 | **D8** Partner (rented) vehicles | **Not built** | Only own fleet vehicles can be assigned. |
 | **D9** Agent portal | **Not built** | Agents have no login of their own. |
@@ -70,7 +71,7 @@
 
 ## Bottom line
 
-- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D5, D10.
+- **Fixed and covered by automated tests:** A, B1–B9, C1–C5, D1, D2, D5, D6, D10.
 - **Implemented but still needs a live run:** D3, D4.
-- **Not built:** D6, D7, D8, D9.
+- **Not built:** D7, D8, D9.
 - **Not yet live-verified anywhere:** everything above, because `test.seumerp.com` has not been deployed with this build.

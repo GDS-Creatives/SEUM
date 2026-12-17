@@ -3,6 +3,7 @@ import { z } from 'zod';
 import * as legService from '../services/tripLegService';
 import * as tripService from '../services/tripService';
 import * as expenseService from '../services/expenseService';
+import * as vehicleManifestService from '../services/legVehicleManifestService';
 import {
   bulkLegAssignmentSchema,
   bulkTripAssignSchema,
@@ -17,6 +18,7 @@ import {
   updateLegFlightSchema,
   updateLegStatusSchema,
   updateTripLegSchema,
+  vehiclePassengerAllocationsSchema,
 } from '../validators/operations';
 import { createExpenseSchema } from '../validators/expenses';
 import { sendSuccess, sendPaginated } from '../utils/response';
@@ -35,6 +37,26 @@ export async function getLeg(req: Request, res: Response, next: NextFunction) {
   try {
     const leg = await legService.getLegById(req.user!.tenantId, req.params.id);
     sendSuccess(res, leg, 'Trip leg retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function getVehicleManifest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const manifest = await vehicleManifestService.getVehicleManifest(req.user!.tenantId, req.params.id);
+    sendSuccess(res, manifest, 'Per-vehicle passenger manifest retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function saveVehiclePassengerAllocations(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = vehiclePassengerAllocationsSchema.parse(req.body);
+    const manifest = await vehicleManifestService.saveVehiclePassengerAllocations(
+      req.user!.tenantId,
+      req.params.id,
+      req.user!.userId,
+      input,
+    );
+    sendSuccess(res, manifest, 'Passengers split across vehicles');
   } catch (err) { next(err); }
 }
 

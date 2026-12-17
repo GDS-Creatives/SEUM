@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import TripDetailPage from "@/app/dashboard/trips/[id]/page";
 import { translate } from "@/lib/i18n";
 import { storeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
@@ -18,7 +18,9 @@ vi.mock("@/components/ProgressRing", () => ({ default: () => null }));
 vi.mock("@/components/BulkAssignModal", () => ({ default: () => null }));
 
 const mockFetch = vi.fn();
+const mockPrint = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
+vi.stubGlobal("print", mockPrint);
 
 const tripResponse = {
   success: true,
@@ -274,5 +276,241 @@ describe("TripDetailPage flight time update", () => {
     expect(translate("ar", "trips.detail.busClash")).toContain("{{resource}}");
     expect(translate("ar", "trips.detail.driverClash")).toContain("{{resource}}");
     expect(translate("ar", "trips.detail.dismissWarning")).toBe("إغلاق");
+  });
+});
+
+const splitLeg = {
+  id: "leg-split",
+  legNo: 1,
+  legCode: "TR-88-S1",
+  origin: "Jeddah Airport",
+  destination: "Makkah Hotel",
+  legDate: "2026-12-20",
+  departureTime: "09:30",
+  arrivalTime: "11:00",
+  status: "assigned",
+  paxPlanned: 60,
+  passengerCount: 60,
+  assignments: [
+    { id: "assign-1", busId: "bus-1", plateNumber: "BUS-1", driverName: "Driver One" },
+    { id: "assign-2", busId: "bus-2", plateNumber: "BUS-2", driverName: "Driver Two" },
+  ],
+};
+
+const splitTripResponse = {
+  success: true,
+  data: {
+    trip: {
+      id: "trip-1",
+      tripNumber: "TR-88",
+      tripTitle: "Group transfer",
+      status: "scheduled",
+      legs: [splitLeg],
+    },
+    passengers: [],
+  },
+};
+
+const countManifest = {
+  leg: {
+    id: "leg-split",
+    legCode: "TR-88-S1",
+    legNo: 1,
+    tripId: "trip-1",
+    tripNumber: "TR-88",
+    tripTitle: "Group transfer",
+    origin: "Jeddah Airport",
+    destination: "Makkah Hotel",
+    legDate: "2026-12-20",
+    departureTime: "09:30",
+    arrivalTime: "11:00",
+    paxPlanned: 60,
+    passengerCount: 60,
+    groupLeader: "Group Leader",
+    groupLeaderNo: "+966500000000",
+    agentName: "Agent One",
+  },
+  passengers: [],
+  vehicles: [
+    {
+      assignmentId: "assign-1", busId: "bus-1", plateNumber: "BUS-1", make: "Yutong", model: "ZK6122",
+      vehicleType: "Bus", capacitySeated: 50, driverId: "driver-1", driverName: "Driver One",
+      passengerCount: 20, passengers: [],
+    },
+    {
+      assignmentId: "assign-2", busId: "bus-2", plateNumber: "BUS-2", make: "King Long", model: "XMQ",
+      vehicleType: "Bus", capacitySeated: 50, driverId: "driver-2", driverName: "Driver Two",
+      passengerCount: 40, passengers: [],
+    },
+  ],
+  totalAllocated: 60,
+  totalPassengers: 60,
+  fullyAllocated: true,
+};
+
+function mockVehicleManifestApi(getManifest: any, putResponse: any) {
+  mockFetch.mockImplementation((url: any, init?: any) => {
+    const u = String(url);
+    if (u.includes("/trip-profitability/")) {
+      return Promise.resolve({ json: () => Promise.resolve(financialsResponse) });
+    }
+    if (u.endsWith("/operations/trip-legs/leg-split/vehicle-manifest")) {
+      const payload = init?.method === "PUT" ? putResponse : { success: true, data: getManifest };
+      return Promise.resolve({ json: () => Promise.resolve(payload) });
+    }
+    return Promise.resolve({ json: () => Promise.resolve(splitTripResponse) });
+  });
+}
+
+function vehicleManifestPutCalls() {
+  return mockFetch.mock.calls.filter(
+    ([url, init]) => String(url).endsWith("/operations/trip-legs/leg-split/vehicle-manifest") && init?.method === "PUT",
+  );
+}
+
+describe("TripDetailPage per-vehicle passenger manifests", () => {
+  it("splits 60 passengers 35/25 across two buses and prints both saved manifests", async () => {
+    const savedManifest = {
+      ...countManifest,
+      vehicles: [
+        { ...countManifest.vehicles[0], passengerCount: 35 },
+        { ...countManifest.vehicles[1], passengerCount: 25 },
+      ],
+      totalAllocated: 60,
+      totalPassengers: 60,
+      fullyAllocated: true,
+    };
+    mockVehicleManifestApi(countManifest, { success: true, data: savedManifest });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Split passengers" }));
+    expect(await screen.findByRole("dialog", { name: "Split passengers across vehicles" })).toBeInTheDocument();
+    const bus1Input = await screen.findByLabelText("Passenger count for BUS-1");
+    const bus2Input = screen.getByLabelText("Passenger count for BUS-2");
+    expect(bus1Input).toHaveValue(20);
+    expect(bus2Input).toHaveValue(40);
+
+    fireEvent.click(screen.getByRole("button", { name: "Split evenly" }));
+    expect(bus1Input).toHaveValue(30);
+    expect(bus2Input).toHaveValue(30);
+    fireEvent.change(bus1Input, { target: { value: "35" } });
+    fireEvent.change(bus2Input, { target: { value: "25" } });
+    expect(screen.getByText("Allocated: 60 / 60")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Print vehicle manifests" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save allocation" }));
+    await waitFor(() => expect(vehicleManifestPutCalls()).toHaveLength(1));
+    const [putUrl, putInit] = vehicleManifestPutCalls()[0];
+    expect(String(putUrl)).toContain("/operations/trip-legs/leg-split/vehicle-manifest");
+    expect(putInit.headers).toMatchObject({
+      "Content-Type": "application/json",
+      Authorization: "Bearer mock-token",
+    });
+    expect(JSON.parse(putInit.body)).toEqual({
+      allocations: [
+        { assignmentId: "assign-1", passengerCount: 35 },
+        { assignmentId: "assign-2", passengerCount: 25 },
+      ],
+    });
+
+    const bus1Manifest = screen.getByTestId("vehicle-manifest-assign-1");
+    const bus2Manifest = screen.getByTestId("vehicle-manifest-assign-2");
+    expect(await within(bus1Manifest).findByText("Vehicle passengers: 35")).toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("Driver One")).toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("35 passengers allocated by count; individual names were not assigned.")).toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("Total across buses: 60")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Vehicle passengers: 25")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Driver Two")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("25 passengers allocated by count; individual names were not assigned.")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Total across buses: 60")).toBeInTheDocument();
+
+    const printButton = screen.getByRole("button", { name: "Print vehicle manifests" });
+    expect(printButton).toBeEnabled();
+    fireEvent.click(printButton);
+    expect(mockPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it("allocates named passengers with passengerIds and prints the selected names per vehicle", async () => {
+    const passengers = [
+      { id: "pax-1", passengerName: "Alice Ahmad", passengerIdNumber: "ID-1", contactNumber: "+966501", seatNumber: "1A", bookingReference: "BK-1" },
+      { id: "pax-2", passengerName: "Bob Badr", passengerIdNumber: "ID-2", contactNumber: "+966502", seatNumber: "2A", bookingReference: "BK-2" },
+      { id: "pax-3", passengerName: "Carol Kamal", passengerIdNumber: "ID-3", contactNumber: "+966503", seatNumber: "1B", bookingReference: "BK-3" },
+    ];
+    const namedManifest = {
+      ...countManifest,
+      leg: { ...countManifest.leg, paxPlanned: 3, passengerCount: 3 },
+      passengers,
+      vehicles: [
+        { ...countManifest.vehicles[0], passengerCount: 3, passengers },
+        { ...countManifest.vehicles[1], passengerCount: 0, passengers: [] },
+      ],
+      totalAllocated: 3,
+      totalPassengers: 3,
+      fullyAllocated: true,
+    };
+    const savedNamedManifest = {
+      ...namedManifest,
+      vehicles: [
+        { ...namedManifest.vehicles[0], passengerCount: 2, passengers: [passengers[0], passengers[2]] },
+        { ...namedManifest.vehicles[1], passengerCount: 1, passengers: [passengers[1]] },
+      ],
+    };
+    mockVehicleManifestApi(namedManifest, { success: true, data: savedNamedManifest });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Split passengers" }));
+    fireEvent.click(await screen.findByRole("button", { name: "By passenger name" }));
+    expect(await screen.findByLabelText("Vehicle for Alice Ahmad")).toHaveValue("assign-1");
+    fireEvent.change(screen.getByLabelText("Vehicle for Bob Badr"), { target: { value: "assign-2" } });
+    expect(screen.getByText("Allocated: 3 / 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save allocation" }));
+
+    await waitFor(() => expect(vehicleManifestPutCalls()).toHaveLength(1));
+    expect(JSON.parse(vehicleManifestPutCalls()[0][1].body)).toEqual({
+      allocations: [
+        { assignmentId: "assign-1", passengerIds: ["pax-1", "pax-3"] },
+        { assignmentId: "assign-2", passengerIds: ["pax-2"] },
+      ],
+    });
+
+    const bus1Manifest = screen.getByTestId("vehicle-manifest-assign-1");
+    const bus2Manifest = screen.getByTestId("vehicle-manifest-assign-2");
+    expect(await within(bus1Manifest).findByText("Alice Ahmad")).toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("Carol Kamal")).toBeInTheDocument();
+    expect(within(bus1Manifest).queryByText("Bob Badr")).not.toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("Vehicle passengers: 2")).toBeInTheDocument();
+    expect(within(bus1Manifest).getByText("BK-1")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Bob Badr")).toBeInTheDocument();
+    expect(within(bus2Manifest).queryByText("Alice Ahmad")).not.toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Vehicle passengers: 1")).toBeInTheDocument();
+    expect(within(bus2Manifest).getByText("Total across buses: 3")).toBeInTheDocument();
+  });
+
+  it("validates the allocation total and keeps server errors visible", async () => {
+    mockVehicleManifestApi(countManifest, { success: false, error: { message: "Capacity exceeded on BUS-1" } });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Split passengers" }));
+    const bus1Input = await screen.findByLabelText("Passenger count for BUS-1");
+    const bus2Input = screen.getByLabelText("Passenger count for BUS-2");
+    fireEvent.change(bus1Input, { target: { value: "35" } });
+    fireEvent.change(bus2Input, { target: { value: "35" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save allocation" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Allocated 70 passengers, but this leg has 60");
+    expect(vehicleManifestPutCalls()).toHaveLength(0);
+
+    fireEvent.change(bus2Input, { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save allocation" }));
+    await waitFor(() => expect(vehicleManifestPutCalls()).toHaveLength(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Capacity exceeded on BUS-1");
+    expect(screen.getByRole("dialog", { name: "Split passengers across vehicles" })).toBeInTheDocument();
+  });
+
+  it("provides Arabic labels for vehicle splitting and manifests", () => {
+    expect(translate("ar", "trips.detail.splitPassengers")).toBe("توزيع الركاب");
+    expect(translate("ar", "trips.detail.splitByName")).toBe("حسب اسم الراكب");
+    expect(translate("ar", "trips.detail.totalAcrossBuses")).toBe("الإجمالي عبر الحافلات");
+    expect(translate("ar", "trips.detail.printVehicleManifests")).toBe("طباعة كشوف المركبات");
   });
 });

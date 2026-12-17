@@ -1,5 +1,7 @@
 @media print {
   body * { visibility: hidden; }
-  #manifest-print, #manifest-print * { visibility: visible; }
-  #manifest-print { position: absolute; left: 0; top: 0; width: 100%; }
+  #manifest-print, #manifest-print *, #vehicle-manifest-print, #vehicle-manifest-print * { visibility: visible; }
+  #manifest-print, #vehicle-manifest-print { position: absolute; left: 0; top: 0; width: 100%; height: auto; overflow: visible; }
+  #vehicle-manifest-print [data-vehicle-manifest-page] { break-after: page; page-break-after: always; }
+  #vehicle-manifest-print [data-vehicle-manifest-page]:last-child { break-after: auto; page-break-after: auto; }
 }

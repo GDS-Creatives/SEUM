@@ -7,6 +7,7 @@ import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, Aler
 import TripTimeline from "@/components/TripTimeline";
 import ProgressRing from "@/components/ProgressRing";
 import BulkAssignModal from "@/components/BulkAssignModal";
+import VehicleManifestModal from "./VehicleManifestModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import { takeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
@@ -104,6 +105,7 @@ export default function TripDetailPage() {
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [showManifest, setShowManifest] = useState(false);
+  const [vehicleSplitLegId, setVehicleSplitLegId] = useState<string | null>(null);
   const [showBulkAssign, setShowBulkAssign] = useState(false);
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [showClosing, setShowClosing] = useState(false);
@@ -517,6 +519,15 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                               {a.plateNumber || "—"}{a.driverName ? ` · ${a.driverName}` : ""}
                             </span>
                           ))
+                        )}
+                        {(leg.assignments || []).length > 0 && (
+                          <button
+                            type="button"
+                            className={styles.splitPassengersBtn}
+                            onClick={() => setVehicleSplitLegId(leg.id)}
+                          >
+                            <ClipboardList size={11} /> {t("trips.detail.splitPassengers")}
+                          </button>
                         )}
                         <span className={styles.legPaxInfo}>
                           {t("trips.detail.paxPlanned")}: {leg.paxPlanned ?? leg.passengerCount ?? 0}
@@ -1105,6 +1116,12 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
             </div>
           </div>
         </div>
+      )}
+      {vehicleSplitLegId && (
+        <VehicleManifestModal
+          legId={vehicleSplitLegId}
+          onClose={() => setVehicleSplitLegId(null)}
+        />
       )}
       {showBulkAssign && trip.legs?.length > 0 && (
         <BulkAssignModal
