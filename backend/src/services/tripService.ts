@@ -6,7 +6,7 @@ import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
 import { checkBusReadiness } from './fleetService';
 import { getTripSettings } from './companySettingsService';
-import { progressFromCounts, syncTripRollup } from './tripLegService';
+import { progressFromCounts, syncTripRollup, findScheduleConflictsForLegChanges, type ScheduleConflict } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
@@ -827,8 +827,8 @@ interface TripLegChange {
   legCode: string | null;
   origin: string;
   destination: string;
-  before: { legDate: string; departureTime: string | null };
-  after: { legDate: string; departureTime: string | null };
+  before: { legDate: string; departureTime: string | null; arrivalTime: string | null };
+  after: { legDate: string; departureTime: string | null; arrivalTime: string | null };
 }
 
 const legDateKey = (value: any) => String(value || '').slice(0, 10);
@@ -872,7 +872,7 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
   await transaction(async (client) => {
     const existingRes = await client.query(
       `SELECT tl.id, tl.leg_no, tl.leg_code, tl.src_id, tl.auto_key, tl.auto_sig, tl.origin, tl.destination,
-              tl.leg_date, tl.departure_time, tl.route_type, tl.status,
+              tl.leg_date, tl.departure_time, tl.arrival_time, tl.route_type, tl.status,
               (SELECT COUNT(*)::int FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id) AS assignment_count
          FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no`,
       [tripId]
@@ -933,8 +933,16 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
       const match = findMatch(leg);
       if (match) {
         used.add(match.id);
-        const before = { legDate: legDateKey(match.leg_date), departureTime: legTimeKey(match.departure_time) };
-        const after = { legDate: legDateKey(leg.legDate), departureTime: legTimeKey(leg.departureTime) };
+        const before = {
+          legDate: legDateKey(match.leg_date),
+          departureTime: legTimeKey(match.departure_time),
+          arrivalTime: legTimeKey((match as any).arrival_time),
+        };
+        const after = {
+          legDate: legDateKey(leg.legDate),
+          departureTime: legTimeKey(leg.departureTime),
+          arrivalTime: legTimeKey(leg.arrivalTime),
+        };
         if (before.legDate !== after.legDate || before.departureTime !== after.departureTime) {
           changes.push({
             legId: match.id,
@@ -1134,6 +1142,7 @@ export async function updateTrip(
   // Clients may also send `legs`; recalculating on top keeps them consistent
   // and still preserves manual legs, assignments and leg history.
   const flightsChanged = input.flights !== undefined || input.hotels !== undefined;
+  let scheduleConflicts: ScheduleConflict[] = [];
   if (input.legs !== undefined || flightsChanged) {
     let legsToApply: any[] = input.legs || [];
     let recalculated = false;
@@ -1192,12 +1201,26 @@ export async function updateTrip(
           ipAddress: null,
           userAgent: null,
         });
+        // D5: warn when a recalculated pickup now overlaps another leg of the
+        // same bus or driver. Warnings are returned, never blocking the save.
+        scheduleConflicts = await findScheduleConflictsForLegChanges(
+          tenantId,
+          applied.changes.map((change) => ({
+            legId: change.legId,
+            legDate: change.after.legDate,
+            departureTime: change.after.departureTime,
+            arrivalTime: change.after.arrivalTime,
+            origin: change.origin,
+            destination: change.destination,
+          })),
+        );
       }
     }
   }
 
   if (fields.length === 0) {
-    return getTripById(tenantId, tripId);
+    const tripData = await getTripById(tenantId, tripId);
+    return scheduleConflicts.length > 0 ? { ...tripData, scheduleWarnings: scheduleConflicts } : tripData;
   }
 
   fields.push('updated_at = NOW()');
@@ -1217,7 +1240,8 @@ export async function updateTrip(
     }
   }
 
-  return getTripById(tenantId, tripId);
+  const updatedTrip = await getTripById(tenantId, tripId);
+  return scheduleConflicts.length > 0 ? { ...updatedTrip, scheduleWarnings: scheduleConflicts } : updatedTrip;
 }
 
 export async function cancelTrip(tenantId: string, tripId: string, input: CancelTripInput) {

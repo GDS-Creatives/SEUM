@@ -41,6 +41,7 @@ import { DEFAULT_TRIP_SETTINGS } from '../services/companySettingsService';
 import { createNotification } from '../services/notificationService';
 import { lookupTravelTime } from '../services/locationTravelTimeService';
 import { updateLegFlightSchema } from '../validators/operations';
+import { scheduleIntervalsOverlap } from '../utils/time';
 
 const mockGetTripSettings = require('../services/companySettingsService').getTripSettings as jest.Mock;
 const mockNotify = createNotification as jest.Mock;
@@ -161,6 +162,27 @@ function legUpdateCalls() {
 
 function auditCall() {
   return mockQuery.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO audit_logs'));
+}
+
+const CONFLICT_SQL = 'SELECT DISTINCT tl.id AS leg_id';
+
+function conflictLegRow(overrides: Record<string, any> = {}) {
+  return {
+    leg_id: 'leg-other',
+    leg_code: 'TR-2-S1',
+    trip_id: 'trip-2',
+    trip_number: 'TR-2026-0002',
+    leg_date: '2026-12-20',
+    departure_time: '11:15:00',
+    arrival_time: '13:00:00',
+    origin: 'Jeddah',
+    destination: 'Makkah',
+    bus_id: 'bus-1',
+    plate_number: 'ABC-123',
+    driver_id: 'driver-1',
+    driver_name: 'Ahmed Ali',
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
@@ -502,7 +524,7 @@ describe('updateTrip — server-side leg recalculation', () => {
     },
   ];
 
-  function setupTripUpdate() {
+  function setupTripUpdate(options: { legAssignments?: any[]; conflicts?: any[] } = {}) {
     mockGetTripSettings.mockResolvedValue(settings({ exitBufferMin: { JED: 90, default: 60 } }));
     mockQuery.mockImplementation(async (sql: string) => {
       const text = String(sql);
@@ -514,6 +536,12 @@ describe('updateTrip — server-side leg recalculation', () => {
       }
       if (text.includes('SELECT DISTINCT a.trip_leg_id, a.driver_id')) {
         return [{ trip_leg_id: 'leg-arr', driver_id: 'driver-1' }];
+      }
+      if (text.includes('SELECT a.trip_leg_id, a.bus_id, b.plate_number')) {
+        return options.legAssignments || [];
+      }
+      if (text.includes('SELECT DISTINCT tl.id AS leg_id')) {
+        return options.conflicts || [];
       }
       return [];
     });
@@ -590,5 +618,116 @@ describe('updateTrip — server-side leg recalculation', () => {
         legDate: '2026-12-20', departureTime: '15:00',
       }],
     });
+  });
+
+  it('returns scheduleWarnings for recalculated legs that now overlap another leg', async () => {
+    setupTripUpdate({
+      legAssignments: [{
+        trip_leg_id: 'leg-arr', bus_id: 'bus-1', plate_number: 'ABC-123',
+        driver_id: 'driver-1', driver_name: 'Ahmed Ali',
+      }],
+      conflicts: [conflictLegRow({ departure_time: '14:30:00', arrival_time: '16:00:00' })],
+    });
+    const newFlights = [{
+      _key: 'fl-arr', flightNo: 'SV100', airline: 'Saudia', from: 'Cairo', to: 'Jeddah',
+      date: '2026-12-20', time: '13:30', flightType: 'arrival',
+    }];
+
+    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR);
+
+    expect(result.scheduleWarnings).toHaveLength(2);
+    expect(result.scheduleWarnings.map((w: any) => w.code).sort()).toEqual(['bus_clash', 'driver_clash']);
+    expect(result.scheduleWarnings[0]).toEqual(expect.objectContaining({
+      legDate: '2026-12-20', departureTime: '14:30', tripNumber: 'TR-2026-0002',
+    }));
+  });
+
+  it('omits scheduleWarnings when no recalculated leg clashes', async () => {
+    setupTripUpdate({ conflicts: [] });
+    const newFlights = [{
+      _key: 'fl-arr', flightNo: 'SV100', airline: 'Saudia', from: 'Cairo', to: 'Jeddah',
+      date: '2026-12-20', time: '13:30', flightType: 'arrival',
+    }];
+
+    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR);
+    expect(result.scheduleWarnings).toBeUndefined();
+  });
+});
+
+describe('D5 schedule clash warnings', () => {
+  it('updateLegFlight flags bus and driver when the shifted pickup overlaps another leg', async () => {
+    setupLeg(legRow({
+      assignment_json: [
+        { busId: 'bus-1', plateNumber: 'ABC-123', driverId: 'driver-1', driverName: 'Ahmed Ali' },
+      ],
+    }));
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes(CONFLICT_SQL)) return [conflictLegRow()];
+      return [];
+    });
+
+    const result: any = await updateLegFlight(TID, 'leg-1', { landingTime: '2026-12-20T10:30:00' }, ACTOR);
+
+    const conflictCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes(CONFLICT_SQL));
+    expect(conflictCall).toBeDefined();
+    expect(conflictCall![1]).toEqual([TID, 'leg-1', '2026-12-20', ['bus-1'], ['driver-1']]);
+    expect(result.scheduleConflicts).toHaveLength(2);
+    expect(result.scheduleConflicts).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: 'bus_clash', busId: 'bus-1', plateNumber: 'ABC-123',
+        legId: 'leg-other', legCode: 'TR-2-S1', tripNumber: 'TR-2026-0002',
+        legDate: '2026-12-20', departureTime: '11:15', arrivalTime: '13:00',
+        origin: 'Jeddah', destination: 'Makkah',
+        message: expect.stringContaining('Bus ABC-123 is already assigned'),
+      }),
+      expect.objectContaining({
+        code: 'driver_clash', driverId: 'driver-1', driverName: 'Ahmed Ali',
+        legId: 'leg-other', legCode: 'TR-2-S1',
+        message: expect.stringContaining('Driver Ahmed Ali is already assigned'),
+      }),
+    ]));
+    expect(result.warnings.filter((w: any) => w.code === 'bus_clash' || w.code === 'driver_clash')).toHaveLength(2);
+  });
+
+  it('does not flag a leg whose window does not overlap the shifted pickup', async () => {
+    setupLeg(legRow({ assignment_json: [{ busId: 'bus-1', driverId: 'driver-1' }] }));
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (String(sql).includes(CONFLICT_SQL)) {
+        return [conflictLegRow({ departure_time: '14:00:00', arrival_time: '16:00:00' })];
+      }
+      return [];
+    });
+
+    const result: any = await updateLegFlight(TID, 'leg-1', { landingTime: '2026-12-20T10:30:00' }, ACTOR);
+    expect(result.scheduleConflicts).toEqual([]);
+    expect(result.warnings.some((w: any) => w.code === 'bus_clash' || w.code === 'driver_clash')).toBe(false);
+  });
+
+  it('skips the clash lookup when the flight time did not change', async () => {
+    setupLeg(legRow({ assignment_json: [{ busId: 'bus-1', driverId: 'driver-1' }] }));
+    const result: any = await updateLegFlight(TID, 'leg-1', { landingTime: '2026-12-20T10:00:00' }, ACTOR);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes(CONFLICT_SQL))).toBe(false);
+    expect(result.scheduleConflicts).toEqual([]);
+  });
+});
+
+describe('scheduleIntervalsOverlap', () => {
+  it('checks same-day intervals and treats touching endpoints as not overlapping', () => {
+    expect(scheduleIntervalsOverlap('2026-12-20', '10:00', '12:00', '2026-12-20', '11:00', '13:00')).toBe(true);
+    expect(scheduleIntervalsOverlap('2026-12-20', '10:00', '12:00', '2026-12-20', '12:00', '14:00')).toBe(false);
+    expect(scheduleIntervalsOverlap('2026-12-20', '10:00', '12:00', '2026-12-21', '10:00', '12:00')).toBe(false);
+  });
+
+  it('rolls an end time at/before the start into the next day', () => {
+    expect(scheduleIntervalsOverlap('2026-12-20', '23:00', '01:00', '2026-12-21', '00:30', '02:00')).toBe(true);
+    expect(scheduleIntervalsOverlap('2026-12-20', '00:30', '02:00', '2026-12-19', '23:30', '01:00')).toBe(true);
+    expect(scheduleIntervalsOverlap('2026-12-20', '23:00', '01:00', '2026-12-21', '01:00', '03:00')).toBe(false);
+  });
+
+  it('treats a missing departure time as blocking the whole day and a missing end as 2 hours', () => {
+    expect(scheduleIntervalsOverlap('2026-12-20', null, null, '2026-12-20', '10:00', '11:00')).toBe(true);
+    expect(scheduleIntervalsOverlap('2026-12-20', null, null, '2026-12-21', '10:00', '11:00')).toBe(false);
+    expect(scheduleIntervalsOverlap('2026-12-20', '10:00', null, '2026-12-20', '11:30', '12:00')).toBe(true);
+    expect(scheduleIntervalsOverlap('2026-12-20', '10:00', null, '2026-12-20', '12:30', '13:00')).toBe(false);
   });
 });

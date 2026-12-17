@@ -332,6 +332,10 @@ export const tripsEn: Record<string, string> = {
   "trips.detail.saveFlightTime": "Save flight time",
   "trips.detail.savingFlightTime": "Saving...",
   "trips.detail.flightUpdateFailed": "Failed to update flight time",
+  "trips.detail.scheduleClashTitle": "Flight time saved — pickup clashes with another leg",
+  "trips.detail.busClash": "Bus {{resource}} is already assigned to {{trip}} · {{leg}} ({{date}} {{time}}, {{from}} → {{to}})",
+  "trips.detail.driverClash": "Driver {{resource}} is already assigned to {{trip}} · {{leg}} ({{date}} {{time}}, {{from}} → {{to}})",
+  "trips.detail.dismissWarning": "Dismiss",
   "trips.detail.bulkAssign": "Bulk assign legs",
 
   // â”€â”€â”€ Trip detail (dashboard/trips/[id]/page) â”€â”€â”€
@@ -927,6 +931,10 @@ export const tripsAr: Record<string, string> = {
   "trips.detail.saveFlightTime": "حفظ موعد الرحلة",
   "trips.detail.savingFlightTime": "جارٍ الحفظ...",
   "trips.detail.flightUpdateFailed": "تعذر تحديث موعد الرحلة",
+  "trips.detail.scheduleClashTitle": "تم حفظ موعد الرحلة — وقت الاستلام يتعارض مع مرحلة أخرى",
+  "trips.detail.busClash": "الحافلة {{resource}} مخصصة بالفعل لـ {{trip}} · {{leg}} ({{date}} {{time}}، {{from}} ← {{to}})",
+  "trips.detail.driverClash": "السائق {{resource}} مخصص بالفعل لـ {{trip}} · {{leg}} ({{date}} {{time}}، {{from}} ← {{to}})",
+  "trips.detail.dismissWarning": "إغلاق",
   "trips.detail.bulkAssign": "تعيين المراحل جماعيًا",
 
   // ─── تفاصيل الرحلة ───

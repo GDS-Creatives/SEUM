@@ -9,6 +9,7 @@ import ProgressRing from "@/components/ProgressRing";
 import BulkAssignModal from "@/components/BulkAssignModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { takeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
 import styles from "./page.module.css";
 import "./print.css";
 
@@ -125,6 +126,7 @@ export default function TripDetailPage() {
   const [flightForm, setFlightForm] = useState({ flightNumber: "", flightAirline: "", flightDateTime: "" });
   const [flightSaving, setFlightSaving] = useState(false);
   const [flightError, setFlightError] = useState("");
+  const [flightWarnings, setFlightWarnings] = useState<any[]>([]);
 
   async function fetchTrip() {
     setLoading(true);
@@ -145,8 +147,12 @@ export default function TripDetailPage() {
           return;
         }
       }
-      if (json.success) { setTrip(json.data.trip || json.data); setPassengers(json.data.passengers || []); }
-      else { setError(json.error?.message || t("trips.detail.notFound")); }
+      if (json.success) {
+        setTrip(json.data.trip || json.data);
+        setPassengers(json.data.passengers || []);
+        const storedWarnings = takeTripScheduleWarnings(String(id));
+        if (storedWarnings.length > 0) setFlightWarnings(storedWarnings);
+      } else { setError(json.error?.message || t("trips.detail.notFound")); }
     } catch (err) { setError(t("trips.detail.notFound")); } finally { setLoading(false); }
   }
 
@@ -248,6 +254,7 @@ export default function TripDetailPage() {
     }
     setFlightSaving(true);
     setFlightError("");
+    setFlightWarnings([]);
     try {
       const token = localStorage.getItem("seum_access_token");
       const routeType = legRouteType(leg);
@@ -270,6 +277,8 @@ export default function TripDetailPage() {
         setFlightError(json.error?.message || json.message || t("trips.detail.flightUpdateFailed"));
         return;
       }
+      const conflicts = Array.isArray(json.data?.scheduleConflicts) ? json.data.scheduleConflicts : [];
+      setFlightWarnings(conflicts);
       setFlightEditLegId(null);
       await fetchTrip();
     } catch {
@@ -277,6 +286,18 @@ export default function TripDetailPage() {
     } finally {
       setFlightSaving(false);
     }
+  }
+
+  function scheduleConflictText(conflict: any): string {
+    const isDriver = conflict?.code === "driver_clash";
+    return t(isDriver ? "trips.detail.driverClash" : "trips.detail.busClash")
+      .replace("{{resource}}", String((isDriver ? conflict?.driverName : conflict?.plateNumber) || "—"))
+      .replace("{{trip}}", String(conflict?.tripNumber || conflict?.tripId || "—"))
+      .replace("{{leg}}", String(conflict?.legCode || conflict?.legId || "—"))
+      .replace("{{date}}", String(conflict?.legDate || "—"))
+      .replace("{{time}}", String(conflict?.departureTime || "—"))
+      .replace("{{from}}", String(conflict?.origin || "—"))
+      .replace("{{to}}", String(conflict?.destination || "—"));
   }
 
   function openAddExpense() {
@@ -436,6 +457,27 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
 
       <div className={styles.contentGrid}>
         <div className={styles.column}>
+          {flightWarnings.length > 0 && (
+            <div className={styles.scheduleWarning} role="alert">
+              <div className={styles.scheduleWarningTitle}>
+                <AlertTriangle size={14} /> {t("trips.detail.scheduleClashTitle")}
+              </div>
+              <ul className={styles.scheduleWarningList}>
+                {flightWarnings.map((conflict: any, i: number) => (
+                  <li key={`${conflict?.code || "clash"}-${conflict?.legId || i}-${i}`}>
+                    {scheduleConflictText(conflict)}
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className={styles.scheduleWarningDismiss}
+                onClick={() => setFlightWarnings([])}
+              >
+                {t("trips.detail.dismissWarning")}
+              </button>
+            </div>
+          )}
           {trip.legs && trip.legs.length > 0 && (
             <div className={styles.card}>
               <div className={styles.cardTitleRow}>

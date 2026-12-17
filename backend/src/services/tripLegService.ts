@@ -7,6 +7,7 @@ import {
   formatFlightDateTime,
   intervalsOverlap,
   parseFlightDateTime,
+  scheduleIntervalsOverlap,
 } from '../utils/time';
 import { createAuditLog } from '../middleware/audit';
 import { createNotification } from './notificationService';
@@ -185,6 +186,181 @@ function legWarnings(row: LegRow, assignments: ReturnType<typeof mapAssignment>[
     }
   }
   return warnings;
+}
+
+export interface ScheduleConflict {
+  code: 'bus_clash' | 'driver_clash';
+  busId?: string | null;
+  plateNumber?: string | null;
+  driverId?: string | null;
+  driverName?: string | null;
+  legId: string;
+  legCode: string | null;
+  tripId: string | null;
+  tripNumber: string | null;
+  legDate: string;
+  departureTime: string | null;
+  arrivalTime: string | null;
+  origin: string;
+  destination: string;
+  message: string;
+}
+
+interface ConflictLeg {
+  id: string;
+  leg_date: string | null;
+  departure_time: string | null;
+  arrival_time?: string | null;
+  origin?: string | null;
+  destination?: string | null;
+  assignment_json?: any[] | null;
+}
+
+function idList(values: any[]): string[] {
+  return Array.from(new Set(
+    values.filter((value): value is string => typeof value === 'string' && value.length > 0)
+  ));
+}
+
+function conflictBase(row: any) {
+  return {
+    legId: row.leg_id,
+    legCode: row.leg_code || null,
+    tripId: row.trip_id || null,
+    tripNumber: row.trip_number || null,
+    legDate: String(row.leg_date || '').slice(0, 10),
+    departureTime: row.departure_time ? String(row.departure_time).slice(0, 5) : null,
+    arrivalTime: row.arrival_time ? String(row.arrival_time).slice(0, 5) : null,
+    origin: row.origin || '',
+    destination: row.destination || '',
+  };
+}
+
+/**
+ * D5: after a flight-time change, warn when the new pickup window overlaps
+ * another open leg assigned to the same bus or the same driver. Returns one
+ * entry per clashing resource so dispatch can see both bus and driver clashes.
+ */
+export async function findLegScheduleConflicts(
+  tenantId: string,
+  leg: ConflictLeg,
+  override: { legDate?: string | null; departureTime?: string | null; arrivalTime?: string | null } = {},
+): Promise<ScheduleConflict[]> {
+  const assignments = Array.isArray(leg.assignment_json) ? leg.assignment_json : [];
+  const busIds = idList(assignments.map((a: any) => a?.busId ?? a?.bus_id));
+  const driverIds = idList(assignments.map((a: any) => a?.driverId ?? a?.driver_id));
+  if (busIds.length === 0 && driverIds.length === 0) return [];
+
+  const legDate = String(override.legDate ?? leg.leg_date ?? '').slice(0, 10);
+  if (!legDate) return [];
+  const departureTime = override.departureTime !== undefined ? override.departureTime : leg.departure_time;
+  const arrivalTime = override.arrivalTime !== undefined ? override.arrivalTime : (leg.arrival_time ?? null);
+
+  const rows = await query<any>(
+    `SELECT DISTINCT tl.id AS leg_id, tl.leg_code, tl.trip_id, tl.leg_date, tl.departure_time,
+            tl.arrival_time, tl.origin, tl.destination, t.trip_number,
+            a.bus_id, b.plate_number, a.driver_id, u.name AS driver_name
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN users u ON u.id = a.driver_id
+      WHERE a.tenant_id = $1
+        AND tl.tenant_id = $1
+        AND tl.id <> $2
+        AND tl.status NOT IN ('completed', 'cancelled')
+        AND t.status NOT IN ('completed', 'cancelled')
+        AND tl.leg_date BETWEEN $3::date - 2 AND $3::date + 2
+        AND (
+          (cardinality($4::uuid[]) > 0 AND a.bus_id = ANY($4::uuid[]))
+          OR (cardinality($5::uuid[]) > 0 AND a.driver_id = ANY($5::uuid[]))
+        )`,
+    [tenantId, leg.id, legDate, busIds, driverIds],
+  );
+
+  const conflicts: ScheduleConflict[] = [];
+  for (const row of rows || []) {
+    if (!scheduleIntervalsOverlap(
+      legDate, departureTime, arrivalTime,
+      row.leg_date, row.departure_time, row.arrival_time,
+    )) continue;
+
+    const base = conflictBase(row);
+    if (row.bus_id && busIds.includes(row.bus_id)) {
+      const plate = row.plate_number || row.bus_id;
+      conflicts.push({
+        code: 'bus_clash',
+        busId: row.bus_id,
+        plateNumber: row.plate_number || null,
+        ...base,
+        message: `Bus ${plate} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
+      });
+    }
+    if (row.driver_id && driverIds.includes(row.driver_id)) {
+      const driver = row.driver_name || row.driver_id;
+      conflicts.push({
+        code: 'driver_clash',
+        driverId: row.driver_id,
+        driverName: row.driver_name || null,
+        ...base,
+        message: `Driver ${driver} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
+      });
+    }
+  }
+  return conflicts;
+}
+
+export interface LegScheduleChange {
+  legId: string;
+  legDate: string | null;
+  departureTime: string | null;
+  arrivalTime?: string | null;
+  origin?: string | null;
+  destination?: string | null;
+}
+
+/** Batch variant used by trip edits: load assignments once, then check each changed leg. */
+export async function findScheduleConflictsForLegChanges(
+  tenantId: string,
+  changes: LegScheduleChange[],
+): Promise<ScheduleConflict[]> {
+  if (changes.length === 0) return [];
+  const legIds = changes.map((change) => change.legId);
+  const assignmentRows = await query<any>(
+    `SELECT a.trip_leg_id, a.bus_id, b.plate_number, a.driver_id, u.name AS driver_name
+       FROM trip_leg_assignments a
+       LEFT JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN users u ON u.id = a.driver_id
+      WHERE a.tenant_id = $1 AND a.trip_leg_id = ANY($2::uuid[])`,
+    [tenantId, legIds],
+  );
+
+  const byLeg = new Map<string, any[]>();
+  for (const row of assignmentRows || []) {
+    const list = byLeg.get(row.trip_leg_id) || [];
+    list.push({
+      busId: row.bus_id,
+      plateNumber: row.plate_number,
+      driverId: row.driver_id,
+      driverName: row.driver_name,
+    });
+    byLeg.set(row.trip_leg_id, list);
+  }
+
+  const conflicts: ScheduleConflict[] = [];
+  for (const change of changes) {
+    const found = await findLegScheduleConflicts(tenantId, {
+      id: change.legId,
+      leg_date: change.legDate,
+      departure_time: change.departureTime,
+      arrival_time: change.arrivalTime ?? null,
+      origin: change.origin ?? '',
+      destination: change.destination ?? '',
+      assignment_json: byLeg.get(change.legId) || [],
+    });
+    conflicts.push(...found);
+  }
+  return conflicts;
 }
 
 function mapLeg(row: LegRow) {
@@ -901,7 +1077,21 @@ export async function updateLegFlight(
     userAgent: null,
   });
 
-  return getLegById(tenantId, legId);
+  const updatedLeg = await getLegById(tenantId, legId);
+  // D5: surface a clash with another leg of the same bus/driver after the
+  // pickup actually moved. Warnings are additive and do not block the save.
+  const scheduleConflicts = timeChanged
+    ? await findLegScheduleConflicts(tenantId, leg, {
+        legDate: nextLegDate,
+        departureTime: nextDepartureTime,
+        arrivalTime: leg.arrival_time,
+      })
+    : [];
+  return {
+    ...updatedLeg,
+    warnings: [...(updatedLeg.warnings || []), ...scheduleConflicts],
+    scheduleConflicts,
+  };
 }
 
 export async function listLegAssignments(tenantId: string, legId: string) {

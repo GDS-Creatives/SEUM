@@ -9,6 +9,7 @@ import { COUNTRIES, countryLabel } from "@/lib/countries";
 import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
 import { api } from "@/services/api";
+import { storeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
 import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource, routeTypeForLeg } from "./tripLegs";
 import styles from "./TripForm.module.css";
 
@@ -572,8 +573,14 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         return;
       }
       try { localStorage.removeItem(DRAFT_KEY); } catch {}
-      if (isEdit) router.push(`/dashboard/trips/${tripId}`);
-      else router.push(`/dashboard/trips/${json.data.id}`);
+      if (isEdit) {
+        // D5: show any pickup/schedule clashes found after flight recalculation
+        // on the trip detail page we are about to open.
+        if (tripId) storeTripScheduleWarnings(tripId, json.data?.scheduleWarnings);
+        router.push(`/dashboard/trips/${tripId}`);
+      } else {
+        router.push(`/dashboard/trips/${json.data.id}`);
+      }
     } catch { setError(t("trips.new.networkError")); } finally { setSubmitting(false); }
   }
 

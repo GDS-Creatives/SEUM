@@ -35,6 +35,43 @@ export function intervalsOverlap(
   return a.start < bEndM && b.start < aEndM;
 }
 
+function dayNumber(date: string | null | undefined): number | null {
+  if (!date) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(date));
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isFinite(ms) ? Math.floor(ms / 86_400_000) : null;
+}
+
+/**
+ * Date-aware overlap for two scheduled legs. A leg without a departure time
+ * blocks its whole day; a leg without an arrival time is treated as 2 hours
+ * long, and an arrival at/before the departure rolls into the next day.
+ */
+export function scheduleIntervalsOverlap(
+  aDate: string | null | undefined,
+  aStart: string | null | undefined,
+  aEnd: string | null | undefined,
+  bDate: string | null | undefined,
+  bStart: string | null | undefined,
+  bEnd: string | null | undefined
+): boolean {
+  const range = (date: string | null | undefined, start: string | null | undefined, end: string | null | undefined) => {
+    const day = dayNumber(date);
+    if (day === null) return null;
+    const s = timeToMinutes(start);
+    if (s === null) return { start: day * 1440, end: (day + 1) * 1440 };
+    let e = timeToMinutes(end);
+    if (e === null) e = s + 120;
+    else if (e <= s) e += 1440;
+    return { start: day * 1440 + s, end: day * 1440 + e };
+  };
+  const a = range(aDate, aStart, aEnd);
+  const b = range(bDate, bStart, bEnd);
+  if (!a || !b) return false;
+  return a.start < b.end && b.start < a.end;
+}
+
 /** True when an ISO timestamp falls outside the allowed start window. */
 export function isBeforeWindow(
   pickupAt: string | Date | null | undefined,

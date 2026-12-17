@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TripDetailPage from "@/app/dashboard/trips/[id]/page";
 import { translate } from "@/lib/i18n";
+import { storeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "trip-1" }),
@@ -55,6 +56,7 @@ const financialsResponse = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  try { sessionStorage.clear(); } catch {}
   vi.stubGlobal("localStorage", {
     getItem: () => "mock-token",
     setItem: () => {},
@@ -215,5 +217,62 @@ describe("TripDetailPage flight time update", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save flight time" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Cannot edit a leg on a closed trip");
     expect(screen.getByRole("button", { name: "Save flight time" })).toBeInTheDocument();
+  });
+
+  it("shows bus and driver clash warnings after saving a clashing flight time and lets dispatch dismiss them", async () => {
+    mockTripWithLeg(arrivalLeg, {
+      success: true,
+      data: {
+        leg: { id: "leg-arr" },
+        scheduleConflicts: [
+          {
+            code: "bus_clash", busId: "bus-1", plateNumber: "ABC-123",
+            legId: "leg-other", legCode: "TR-9-S2", tripId: "trip-9", tripNumber: "TR-9",
+            legDate: "2026-12-20", departureTime: "14:30", arrivalTime: "16:00",
+            origin: "Jeddah", destination: "Makkah", message: "bus clash",
+          },
+          {
+            code: "driver_clash", driverId: "drv-1", driverName: "Ahmed Ali",
+            legId: "leg-other", legCode: "TR-9-S2", tripId: "trip-9", tripNumber: "TR-9",
+            legDate: "2026-12-20", departureTime: "14:30", arrivalTime: "16:00",
+            origin: "Jeddah", destination: "Makkah", message: "driver clash",
+          },
+        ],
+      },
+    });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update flight time" }));
+    fireEvent.change(screen.getByLabelText("Landing date & time"), { target: { value: "2026-12-20T13:30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save flight time" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Flight time saved — pickup clashes with another leg");
+    expect(alert).toHaveTextContent("Bus ABC-123 is already assigned to TR-9 · TR-9-S2 (2026-12-20 14:30, Jeddah → Makkah)");
+    expect(alert).toHaveTextContent("Driver Ahmed Ali is already assigned to TR-9 · TR-9-S2 (2026-12-20 14:30, Jeddah → Makkah)");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows schedule warnings stored by the trip edit form and clears them once taken", async () => {
+    storeTripScheduleWarnings("trip-1", [{
+      code: "bus_clash", busId: "bus-1", plateNumber: "XYZ-999",
+      legId: "leg-other", legCode: "TR-7-S1", tripId: "trip-7", tripNumber: "TR-7",
+      legDate: "2026-12-21", departureTime: "09:00", origin: "Makkah", destination: "Madinah",
+    }]);
+    mockTripWithLeg(arrivalLeg);
+    render(<TripDetailPage />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Bus XYZ-999 is already assigned to TR-7 · TR-7-S1 (2026-12-21 09:00, Makkah → Madinah)");
+    expect(sessionStorage.getItem("seum_trip_schedule_warnings_trip-1")).toBeNull();
+  });
+
+  it("provides Arabic labels for schedule clash warnings", () => {
+    expect(translate("ar", "trips.detail.scheduleClashTitle")).toContain("يتعارض");
+    expect(translate("ar", "trips.detail.busClash")).toContain("{{resource}}");
+    expect(translate("ar", "trips.detail.driverClash")).toContain("{{resource}}");
+    expect(translate("ar", "trips.detail.dismissWarning")).toBe("إغلاق");
   });
 });
