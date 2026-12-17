@@ -9,5 +9,6 @@ const router = Router();
 const AGENT_READ = CAP.agentsRead;
 
 router.get('/', authenticate, requireRole(...AGENT_READ), agentController.listAgents);
+router.post('/:id/portal-login', authenticate, requireRole(...CAP.userAdmin), agentController.provisionPortalLogin);
 
 export default router;

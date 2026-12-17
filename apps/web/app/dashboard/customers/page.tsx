@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { Plus, Search, Pencil, Trash2, X, Building2, User, Phone, Mail, MapPin } from "lucide-react";
+import { Plus, Search, Pencil, Trash2, X, Building2, User, Phone, Mail, MapPin, KeyRound } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
 
@@ -29,6 +29,13 @@ export default function CustomersPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  // D9: company customers (agents) can be given a portal login that only sees
+  // their own trips, invoices and payments.
+  const [portalCustomer, setPortalCustomer] = useState<any>(null);
+  const [portalForm, setPortalForm] = useState({ name: "", email: "", password: "" });
+  const [portalError, setPortalError] = useState("");
+  const [portalSaving, setPortalSaving] = useState(false);
 
   const fetchCustomers = useCallback(async () => {
     setLoading(true);
@@ -99,6 +106,52 @@ export default function CustomersPage() {
       fetchCustomers();
     } catch { setSubmitError(t("customers.list.networkError")); }
     setSubmitting(false);
+  }
+
+  function openPortalLogin(c: any) {
+    setPortalCustomer(c);
+    setPortalForm({ name: c.companyName || c.name || "", email: c.email || "", password: "" });
+    setPortalError("");
+  }
+
+  async function handlePortalSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!portalCustomer) return;
+    setPortalError("");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(portalForm.email.trim())) {
+      setPortalError(t("agent.provision.emailRequired"));
+      return;
+    }
+    if (portalForm.password.length < 8) {
+      setPortalError(t("agent.provision.passwordRequired"));
+      return;
+    }
+    setPortalSaving(true);
+    const token = getToken();
+    try {
+      const payload: any = {
+        email: portalForm.email.trim(),
+        password: portalForm.password,
+      };
+      if (portalForm.name.trim()) payload.name = portalForm.name.trim();
+      const res = await fetch(`${API}/agents/${portalCustomer.id}/portal-login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!data.success) {
+        const detail = data.error?.details?.[0]?.message;
+        setPortalError(detail || data.error?.message || t("agent.provision.failed"));
+        return;
+      }
+      setPortalCustomer(null);
+      window.alert(t("agent.provision.success"));
+    } catch {
+      setPortalError(t("agent.provision.failed"));
+    } finally {
+      setPortalSaving(false);
+    }
   }
 
   async function handleDelete(c: any) {
@@ -173,6 +226,9 @@ export default function CustomersPage() {
                   </td>
                   <td>
                     <div className={styles.rowActions}>
+                      {c.isCompany && (
+                        <button className={styles.iconBtn} title={t("agent.provision.buttonTitle")} onClick={() => openPortalLogin(c)}><KeyRound size={14} /></button>
+                      )}
                       <button className={styles.iconBtn} title={t("customers.list.editTitle")} onClick={() => openEdit(c)}><Pencil size={14} /></button>
                       <button className={styles.iconBtn} title={t("customers.list.deleteTitle")} onClick={() => handleDelete(c)}><Trash2 size={14} /></button>
                     </div>
@@ -184,6 +240,41 @@ export default function CustomersPage() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {portalCustomer && (
+        <div className={styles.modalOverlay} onClick={() => !portalSaving && setPortalCustomer(null)}>
+          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHead}>
+              <h2>{t("agent.provision.title")}</h2>
+              <button className={styles.iconBtn} onClick={() => setPortalCustomer(null)} disabled={portalSaving}><X size={16} /></button>
+            </div>
+            <p className={styles.cellSub}>{t("agent.provision.subtitle")}</p>
+            <form onSubmit={handlePortalSubmit}>
+              {portalError && <div className={styles.error}>{portalError}</div>}
+              <div className={styles.formRow}>
+                <div className={`${styles.field} ${styles.fieldFull}`}>
+                  <label>{t("agent.provision.name")}</label>
+                  <input value={portalForm.name} onChange={(e) => setPortalForm({ ...portalForm, name: e.target.value })} />
+                </div>
+                <div className={styles.field}>
+                  <label>{t("agent.provision.email")}</label>
+                  <input type="email" value={portalForm.email} onChange={(e) => setPortalForm({ ...portalForm, email: e.target.value })} />
+                </div>
+                <div className={styles.field}>
+                  <label>{t("agent.provision.password")}</label>
+                  <input type="password" minLength={8} value={portalForm.password} onChange={(e) => setPortalForm({ ...portalForm, password: e.target.value })} />
+                </div>
+              </div>
+              <div className={styles.formActions}>
+                <button type="button" className={styles.cancelBtn} onClick={() => setPortalCustomer(null)} disabled={portalSaving}>{t("agent.provision.cancel")}</button>
+                <button type="submit" className={styles.primaryBtn} disabled={portalSaving}>
+                  {portalSaving ? t("agent.provision.saving") : t("agent.provision.submit")}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

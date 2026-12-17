@@ -27,3 +27,4 @@ export { bookingsEn, bookingsAr, customersEn, customersAr } from "./dict.booking
 export { adminEn, adminAr, homeEn, homeAr, authEn, authAr } from "./dict.admin";
 export { bookingsImportEn, bookingsImportAr, miscEn, miscAr } from "./dict.misc";
 export { settingsEn, settingsAr } from "./dict.settings";
+export { agentEn, agentAr } from "./dict.agent";

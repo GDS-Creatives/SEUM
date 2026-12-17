@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { query, queryOne } from '../db';
 import { sendSuccess } from '../utils/response';
-import { NotFoundError, ForbiddenError, ConflictError } from '../utils/errors';
+import { NotFoundError, ForbiddenError, ConflictError, ValidationError } from '../utils/errors';
 
 const listQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -18,6 +18,7 @@ const updateUserSchema = z.object({
   email: z.string().email().optional(),
   roles: z.array(z.string()).min(1).optional(),
   isActive: z.boolean().optional(),
+  agentId: z.string().uuid().nullable().optional(),
 });
 
 const ROLE_QUERY = `COALESCE(
@@ -76,7 +77,7 @@ export async function listUsers(req: Request, res: Response, next: NextFunction)
 
     const offset = (queryParams.page - 1) * queryParams.pageSize;
     const rows = await query(
-      `SELECT u.id, u.tenant_id, u.email, u.name,
+      `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id,
               COALESCE(
                 (SELECT array_agg(r.name ORDER BY r.name) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id),
                 '{}'
@@ -127,8 +128,8 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
       const { tenantId, roles, userId } = req.user!;
       const isSuperAdmin = roles.includes('super_admin');
 
-      const target = await queryOne<{ id: string; tenant_id: string; email: string; roles: string[] }>(
-        `SELECT u.id, u.tenant_id, u.email, ${ROLE_QUERY}
+      const target = await queryOne<{ id: string; tenant_id: string; email: string; roles: string[]; agent_id: string | null }>(
+        `SELECT u.id, u.tenant_id, u.email, u.agent_id, ${ROLE_QUERY}
          FROM users u WHERE u.id = $1 AND u.deleted_at IS NULL`,
         [req.params.id]
       );
@@ -161,16 +162,36 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
         }
       }
 
+      if (data.agentId) {
+        const agent = await queryOne<{ id: string }>(
+          `SELECT id FROM customers
+            WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND is_company = true`,
+          [data.agentId, target.tenant_id]
+        );
+        if (!agent) {
+          return next(new ValidationError([{ field: 'agentId', message: 'Agent not found or not a company customer' }]));
+        }
+      }
+      const finalRoles = data.roles ?? target.roles;
+      const finalAgentId = data.agentId !== undefined ? data.agentId : target.agent_id;
+      if (finalRoles.includes('agent') && !finalAgentId) {
+        return next(new ValidationError([{ field: 'agentId', message: 'agentId is required for agent users' }]));
+      }
+
       const nextName = data.name ?? undefined;
       const nextEmail = data.email ?? undefined;
       const nextActive = data.isActive ?? undefined;
-      if (nextName !== undefined || nextEmail !== undefined || nextActive !== undefined) {
+      if (
+        nextName !== undefined || nextEmail !== undefined || nextActive !== undefined ||
+        data.agentId !== undefined
+      ) {
         const sets: string[] = [];
         const values: any[] = [];
         let p = 1;
         if (nextName !== undefined) { sets.push(`name = $${p++}`); values.push(nextName); }
         if (nextEmail !== undefined) { sets.push(`email = $${p++}`); values.push(nextEmail); }
         if (nextActive !== undefined) { sets.push(`is_active = $${p++}`); values.push(nextActive); }
+        if (data.agentId !== undefined) { sets.push(`agent_id = $${p++}`); values.push(data.agentId); }
         sets.push(`updated_at = NOW()`);
         values.push(target.id);
         await query(
@@ -192,7 +213,7 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
       }
 
       const updated = await queryOne<any>(
-        `SELECT u.id, u.tenant_id, u.email, u.name, u.is_active, u.created_at, ${ROLE_QUERY}
+        `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id, u.is_active, u.created_at, ${ROLE_QUERY}
          FROM users u WHERE u.id = $1`,
         [target.id]
       );

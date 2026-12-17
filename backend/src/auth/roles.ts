@@ -45,6 +45,7 @@ export const MAINTENANCE_WORKSHOP = 'maintenance_workshop';
 export const EXECUTIVE = 'executive';
 export const DRIVER = 'driver';
 export const EMPLOYEE = 'employee';
+export const AGENT = 'agent';
 
 /** The three roles the client can assign right now, in display order. */
 export const TOP_LEVEL_ROLES = [SUPER_ADMIN, COMPANY_ADMIN, OPERATIONS_MANAGER] as const;
@@ -67,6 +68,7 @@ export const HIDDEN_ROLES = [
   EXECUTIVE,
   DRIVER,
   EMPLOYEE,
+  AGENT,
 ] as const;
 
 /** Every role name that exists in the `roles` table. */
@@ -118,6 +120,8 @@ export const CAPABILITIES = {
   leaveManagerApprove: [SUPER_ADMIN, COMPANY_ADMIN, HR_MANAGER, OPERATIONS_MANAGER],
   /** A driver may see their own schedule/safety score and answer trip assignments. */
   driverSelfService: [...ALL_TENANT, DRIVER],
+  /** An agent login may see only their own trips, invoices and payments. */
+  agentSelfService: [AGENT],
 
   // ── Bookings & customers ──
   bookingsRead: [...ALL_TENANT, CUSTOMER_SERVICE, FINANCE_ACCOUNTANT, EXECUTIVE],

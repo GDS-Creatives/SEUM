@@ -131,6 +131,33 @@ export class ApiError extends Error {
   }
 }
 
+async function download(endpoint: string, fallbackName: string): Promise<void> {
+  const res = await fetch(`${API_URL}${endpoint}`, { credentials: "include" });
+  if (res.status === 401) {
+    localStorage.removeItem("seum_user");
+    if (typeof window !== "undefined") window.location.href = "/login";
+    throw new ApiError("Session expired. Please log in again.", [], 401);
+  }
+  if (!res.ok) {
+    throw new ApiError("Download failed", [], res.status);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers?.get?.("content-disposition") || "";
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match?.[1] || fallbackName;
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const api = {
   get: <T>(endpoint: string) => request<T>(endpoint),
   post: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "POST", body }),
@@ -138,6 +165,7 @@ export const api = {
   patch: <T>(endpoint: string, body: unknown) => request<T>(endpoint, { method: "PATCH", body }),
   delete: <T>(endpoint: string) => request<T>(endpoint, { method: "DELETE" }),
   upload: <T>(endpoint: string, body: FormData) => request<T>(endpoint, { method: "POST", body }),
+  download,
 };
 
 export { API_URL };

@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS roles (
 INSERT INTO roles (name) VALUES
   ('super_admin'), ('company_admin'), ('operations_manager'), ('fleet_manager'),
   ('driver'), ('hr_manager'), ('finance_accountant'), ('monitoring_control'),
-  ('customer_service'), ('executive'), ('maintenance_workshop')
+  ('customer_service'), ('executive'), ('maintenance_workshop'), ('agent')
 ON CONFLICT (name) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS user_roles (

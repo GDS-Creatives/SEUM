@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import { config } from '../config';
 import { query, queryOne } from '../db';
-import { ConflictError, UnauthorizedError, NotFoundError } from '../utils/errors';
+import { ConflictError, UnauthorizedError, NotFoundError, ValidationError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { capabilitiesFor } from '../auth/roles';
 import { sendEmailAsync } from './emailService';
@@ -51,20 +51,35 @@ export async function registerUser(
   email: string,
   password: string,
   name: string,
-  roles: string[]
+  roles: string[],
+  agentId?: string | null
 ) {
   const existing = await queryOne<UserRow>('SELECT id FROM users WHERE email = $1', [email]);
   if (existing) {
     throw new ConflictError('A user with this email already exists');
   }
 
+  if (roles.includes('agent') && !agentId) {
+    throw new ValidationError([{ field: 'agentId', message: 'agentId is required for agent users' }]);
+  }
+  if (agentId) {
+    const agent = await queryOne<{ id: string }>(
+      `SELECT id FROM customers
+        WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL AND is_company = true`,
+      [agentId, tenantId]
+    );
+    if (!agent) {
+      throw new ValidationError([{ field: 'agentId', message: 'Agent not found or not a company customer' }]);
+    }
+  }
+
   const passwordHash = await bcrypt.hash(password, 12);
   const id = uuid();
 
   await query(
-    `INSERT INTO users (id, tenant_id, email, name, password_hash)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [id, tenantId, email, name, passwordHash]
+    `INSERT INTO users (id, tenant_id, email, name, password_hash, agent_id)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [id, tenantId, email, name, passwordHash, agentId || null]
   );
 
   // Assign roles via junction table
@@ -77,7 +92,7 @@ export async function registerUser(
     );
   }
 
-  return { id, tenantId, email, name, roles, capabilities: capabilitiesFor(roles) };
+  return { id, tenantId, email, name, roles, agentId: agentId || null, capabilities: capabilitiesFor(roles) };
 }
 
 export async function loginUser(email: string, password: string, ipAddress?: string, userAgent?: string) {
@@ -151,6 +166,7 @@ export async function loginUser(email: string, password: string, ipAddress?: str
       // The web sidebar is built from this list — one source of truth for
       // "what may this user see", shared with the route gates above.
       capabilities: capabilitiesFor(user.roles),
+      agentId: user.agent_id || null,
       isActive: user.is_active,
       createdAt: user.created_at,
     },
@@ -280,7 +296,7 @@ export async function resetPassword(token: string, newPassword: string) {
 
 export async function getUserProfile(userId: string) {
   const user = await queryOne<any>(
-    `SELECT u.id, u.tenant_id, u.email, u.name,
+    `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id,
             ${ROLE_QUERY},
             u.is_active, u.created_at,
             t.name as tenant_name
@@ -301,6 +317,7 @@ export async function getUserProfile(userId: string) {
     name: user.name,
     roles: user.roles,
     capabilities: capabilitiesFor(user.roles),
+    agentId: user.agent_id || null,
     tenantName: user.tenant_name,
     isActive: user.is_active,
     createdAt: user.created_at,

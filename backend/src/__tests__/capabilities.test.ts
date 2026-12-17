@@ -14,6 +14,7 @@ jest.mock('../db', () => ({
 }));
 
 import {
+  AGENT,
   CAPABILITIES,
   COMPANY_ADMIN,
   DRIVER,
@@ -60,6 +61,7 @@ describe('role catalogue', () => {
       EXECUTIVE,
       DRIVER,
       EMPLOYEE,
+      AGENT,
     ]);
     for (const [capability, roles] of Object.entries(CAPABILITIES)) {
       for (const role of roles) {
@@ -210,6 +212,14 @@ describe('legacy roles keep the access they had before', () => {
 
   it('employee can only file their own leave', () => {
     expect(capabilitiesFor([EMPLOYEE])).toEqual(['employeeSelfService']);
+  });
+
+  it('agent can only reach the agent portal', () => {
+    const caps = capabilitiesFor([AGENT]);
+    expect(caps).toEqual(['agentSelfService']);
+    expect(caps).not.toContain('operationsRead');
+    expect(caps).not.toContain('financeRead');
+    expect(caps).not.toContain('userAdmin');
   });
 });
 

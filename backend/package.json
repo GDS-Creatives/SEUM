@@ -20,6 +20,7 @@
     "migrate:phase11": "tsx src/migrate-phase11.ts",
     "migrate:phase12": "tsx src/migrate-phase12.ts",
     "migrate:phase20": "tsx src/migrate-phase20.ts",
+    "migrate:phase21": "tsx src/migrate-phase21.ts",
     "seed:locations": "tsx src/scripts/seed-locations.ts",
     "verify:phase2": "tsx src/scripts/verify-phase2-foundation.ts",
     "migrate:run": "tsx src/run-migrations.ts",

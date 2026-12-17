@@ -83,6 +83,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Platform Dashboard", href: "/dashboard", icon: LayoutDashboard, capability: "platformAdmin" },
       { label: "Dashboard", href: "/dashboard/company", icon: LayoutDashboard, capability: "companyDashboard" },
       { label: "Operations Dashboard", href: "/dashboard/operations", icon: LayoutDashboard, capability: "operationsRead" },
+      { label: "Agent Portal", href: "/dashboard/agent", icon: Building2, capability: "agentSelfService" },
     ],
   },
   {
@@ -249,6 +250,7 @@ export const ROLE_LABELS: Record<string, string> = {
   executive: "Executive",
   driver: "Driver",
   employee: "Employee",
+  agent: "Agent",
 };
 
 export const ROLE_COLORS: Record<string, string> = {
@@ -264,6 +266,7 @@ export const ROLE_COLORS: Record<string, string> = {
   executive: "#6366f1",
   driver: "#06b6d4",
   employee: "#0ea5e9",
+  agent: "#f43f5e",
 };
 
 export function roleLabel(role: string): string {
@@ -335,6 +338,7 @@ export const HOME_BY_CAPABILITY: { capability: Capability; href: string }[] = [
   { capability: "hrRead", href: "/dashboard/hr/employees" },
   { capability: "financeRead", href: "/dashboard/accounts" },
   { capability: "driverSelfService", href: "/dashboard/schedules" },
+  { capability: "agentSelfService", href: "/dashboard/agent" },
 ];
 
 export function homeFor(capabilities: string[] | null | undefined): string {
