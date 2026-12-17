@@ -8,6 +8,7 @@ import TripTimeline from "@/components/TripTimeline";
 import ProgressRing from "@/components/ProgressRing";
 import BulkAssignModal from "@/components/BulkAssignModal";
 import VehicleManifestModal from "./VehicleManifestModal";
+import PartnerAssignModal from "./PartnerAssignModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import { takeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
@@ -106,6 +107,7 @@ export default function TripDetailPage() {
   const [cancelReason, setCancelReason] = useState("");
   const [showManifest, setShowManifest] = useState(false);
   const [vehicleSplitLegId, setVehicleSplitLegId] = useState<string | null>(null);
+  const [partnerAssignLegId, setPartnerAssignLegId] = useState<string | null>(null);
   const [showBulkAssign, setShowBulkAssign] = useState(false);
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [showClosing, setShowClosing] = useState(false);
@@ -516,7 +518,13 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                         ) : (
                           (leg.assignments || []).map((a: any) => (
                             <span key={a.id} className={styles.legAssignChip}>
+                              {a.isPartner && (
+                                <span className={styles.partnerTag}>{t("trips.detail.partnerBadge")}</span>
+                              )}
                               {a.plateNumber || "—"}{a.driverName ? ` · ${a.driverName}` : ""}
+                              {a.isPartner && a.partnerCost != null
+                                ? ` · ${formatCurrency(Number(a.partnerCost), lang)}`
+                                : ""}
                             </span>
                           ))
                         )}
@@ -527,6 +535,15 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                             onClick={() => setVehicleSplitLegId(leg.id)}
                           >
                             <ClipboardList size={11} /> {t("trips.detail.splitPassengers")}
+                          </button>
+                        )}
+                        {canModify && (
+                          <button
+                            type="button"
+                            className={styles.splitPassengersBtn}
+                            onClick={() => setPartnerAssignLegId(leg.id)}
+                          >
+                            <Bus size={11} /> {t("trips.detail.assignPartner")}
                           </button>
                         )}
                         <span className={styles.legPaxInfo}>
@@ -800,6 +817,10 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                   <div className={styles.finLabel}>{t("trips.detail.driverAllowances")}</div>
                   <div className={styles.finValue}>{formatCurrency(financials.summary.totalAllowances, lang)}</div>
                 </div>
+                <div className={styles.finStat}>
+                  <div className={styles.finLabel}>{t("trips.detail.partnerCostSummary")}</div>
+                  <div className={styles.finValue}>{formatCurrency(financials.summary.partnerCosts || 0, lang)}</div>
+                </div>
                 <div className={`${styles.finStat} ${styles.finProfit}`}>
                   <div className={styles.finLabel}>{t("trips.detail.tripProfit")}</div>
                   <div className={styles.finValue}>{formatCurrency(financials.summary.profit, lang)}</div>
@@ -904,6 +925,36 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                             </tr>
                           );
                         })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+
+                <div className={styles.financeSection}>
+                  <h4 className={styles.financeSectionTitle}>{t("trips.detail.partnerCosts")}</h4>
+                  {(!financials.partnerAssignments || financials.partnerAssignments.length === 0) ? (
+                    <p className={styles.emptyText}>{t("trips.detail.noPartnerCosts")}</p>
+                  ) : (
+                    <table className={styles.finTable}>
+                      <thead>
+                        <tr>
+                          <th>{t("trips.detail.colLeg")}</th>
+                          <th>{t("trips.detail.colPartnerCompany")}</th>
+                          <th>{t("trips.detail.colVehicle")}</th>
+                          <th>{t("trips.detail.colDriver")}</th>
+                          <th>{t("trips.detail.colAmount")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {financials.partnerAssignments.map((pa: any) => (
+                          <tr key={pa.id}>
+                            <td className={styles.muted}>{pa.legCode}</td>
+                            <td>{pa.partnerCompanyName || "—"}</td>
+                            <td>{pa.plateNumber || "—"}</td>
+                            <td>{pa.driverName || "—"}</td>
+                            <td className={styles.mono}>{formatCurrency(pa.cost, lang)}</td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   )}
@@ -1121,6 +1172,13 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
         <VehicleManifestModal
           legId={vehicleSplitLegId}
           onClose={() => setVehicleSplitLegId(null)}
+        />
+      )}
+      {partnerAssignLegId && (
+        <PartnerAssignModal
+          leg={trip.legs.find((leg: any) => leg.id === partnerAssignLegId)}
+          onClose={() => setPartnerAssignLegId(null)}
+          onAssigned={fetchTrip}
         />
       )}
       {showBulkAssign && trip.legs?.length > 0 && (

@@ -41,11 +41,15 @@ export interface StatusLeg {
   overnight_flag?: boolean | null;
   assignment_json: Array<{
     id: string;
-    busId: string;
+    busId: string | null;
     plateNumber: string | null;
     capacitySeated: number;
     driverId: string | null;
     driverName: string | null;
+    driverLicenseExpiry?: string | null;
+    isPartner?: boolean;
+    partnerDriverId?: string | null;
+    partnerVehicleId?: string | null;
   }> | null;
 }
 
@@ -113,13 +117,28 @@ async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
       `${assignments.length} of ${required} required vehicles assigned.`
     );
   }
-  if (assignments.some((a) => !a.driverId)) {
+  if (assignments.some((a) => !a.driverId && !a.partnerDriverId)) {
     throw new CodedError('ASSIGN_DRIVER_FIRST', 422, 'Assign a driver to every vehicle first.');
   }
 
-  const drivers = assignments.map((a) => a.driverId!) as string[];
-  if (new Set(drivers).size !== drivers.length) {
+  const drivers = assignments
+    .map((a) => a.driverId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const partnerDriverIds = assignments
+    .map((a) => a.partnerDriverId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  if (new Set(drivers).size !== drivers.length || new Set(partnerDriverIds).size !== partnerDriverIds.length) {
     throw new CodedError('DUPLICATE_DRIVER', 422, 'The same driver is assigned to more than one vehicle.');
+  }
+
+  const today = new Date().toISOString().slice(0, 10);
+  for (const assignment of assignments) {
+    if (!assignment.isPartner || !assignment.driverLicenseExpiry) continue;
+    if (String(assignment.driverLicenseExpiry).slice(0, 10) < today) {
+      throw new CodedError('DRIVER_LICENSE_EXPIRED', 422,
+        `Partner driver ${assignment.driverName || ''} has an expired license (${assignment.driverLicenseExpiry}).`
+      );
+    }
   }
 
   const seats = assignments.reduce((sum, a) => sum + Number(a.capacitySeated || 0), 0);
@@ -130,7 +149,7 @@ async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
     );
   }
 
-  await assertDriversAvailable(tenantId, leg, drivers);
+  if (drivers.length > 0) await assertDriversAvailable(tenantId, leg, drivers);
   await assertBusesAvailable(tenantId, leg);
 }
 
@@ -204,7 +223,9 @@ async function assertDriversAvailable(tenantId: string, leg: StatusLeg, driverUs
 }
 
 async function assertBusesAvailable(tenantId: string, leg: StatusLeg) {
-  const busIds = assignmentsOf(leg).map((a) => a.busId);
+  const busIds = assignmentsOf(leg)
+    .map((a) => a.busId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
   if (busIds.length === 0) return;
 
   const conflicts = await query<any>(

@@ -86,17 +86,25 @@ async function readVehicleManifest(db: Db, tenantId: string, legId: string) {
     `, [leg.trip_id, tenantId]),
     rows<any>(db, `
       SELECT a.id AS assignment_id, a.bus_id, a.driver_id,
-             b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated,
-             u.name AS driver_name,
+             COALESCE(b.plate_number, pv.plate_number) AS plate_number,
+             COALESCE(b.make, pv.make) AS make, COALESCE(b.model, pv.model) AS model,
+             COALESCE(b.vehicle_type, pv.vehicle_type) AS vehicle_type,
+             COALESCE(b.capacity_seated, pv.capacity_seated, 0) AS capacity_seated,
+             COALESCE(u.name, pd.name) AS driver_name,
+             a.partner_vehicle_id IS NOT NULL AS is_partner,
+             pc.name AS partner_company_name,
              v.passenger_count AS allocated_passenger_count,
              v.passengers_json
         FROM trip_leg_assignments a
-        JOIN buses b ON b.id = a.bus_id AND b.tenant_id = a.tenant_id
+        LEFT JOIN buses b ON b.id = a.bus_id AND b.tenant_id = a.tenant_id
         LEFT JOIN users u ON u.id = a.driver_id AND u.tenant_id = a.tenant_id
+        LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+        LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
+        LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
         LEFT JOIN trip_leg_vehicle_allocations v
           ON v.assignment_id = a.id AND v.trip_leg_id = a.trip_leg_id AND v.tenant_id = a.tenant_id
        WHERE a.trip_leg_id = $1 AND a.tenant_id = $2
-       ORDER BY b.plate_number, a.id
+       ORDER BY COALESCE(b.plate_number, pv.plate_number), a.id
     `, [legId, tenantId]),
   ]);
 
@@ -111,6 +119,8 @@ async function readVehicleManifest(db: Db, tenantId: string, legId: string) {
     capacitySeated: Number(row.capacity_seated || 0),
     driverId: row.driver_id,
     driverName: row.driver_name,
+    isPartner: Boolean(row.is_partner),
+    partnerCompanyName: row.partner_company_name || null,
     passengerCount: Number(row.allocated_passenger_count || 0),
     passengers: jsonArray(row.passengers_json),
   }));

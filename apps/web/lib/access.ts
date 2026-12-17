@@ -111,6 +111,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Daily Dispatch", href: "/dashboard/trips/dispatch", icon: CalendarDays, capability: "operationsRead" },
       { label: "Trip Reports", href: "/dashboard/trips/reports", icon: BarChart3, capability: "operationsRead" },
       { label: "Recurring Trips", href: "/dashboard/recurring-trips", icon: Repeat, capability: "operationsRead" },
+      { label: "Partners", href: "/dashboard/partners", icon: Building2, capability: "operationsRead" },
       // Driver self-service shares this page: ops/company plan the schedule, a
       // driver opens their own (hence driverSelfService rather than operationsRead).
       { label: "Schedules", href: "/dashboard/schedules", icon: CalendarDays, capability: "driverSelfService" },

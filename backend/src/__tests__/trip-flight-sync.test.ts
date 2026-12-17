@@ -537,7 +537,7 @@ describe('updateTrip — server-side leg recalculation', () => {
       if (text.includes('SELECT DISTINCT a.trip_leg_id, a.driver_id')) {
         return [{ trip_leg_id: 'leg-arr', driver_id: 'driver-1' }];
       }
-      if (text.includes('SELECT a.trip_leg_id, a.bus_id, b.plate_number')) {
+      if (text.includes('SELECT a.trip_leg_id, a.bus_id, COALESCE')) {
         return options.legAssignments || [];
       }
       if (text.includes('SELECT DISTINCT tl.id AS leg_id')) {
@@ -670,7 +670,7 @@ describe('D5 schedule clash warnings', () => {
 
     const conflictCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes(CONFLICT_SQL));
     expect(conflictCall).toBeDefined();
-    expect(conflictCall![1]).toEqual([TID, 'leg-1', '2026-12-20', ['bus-1'], ['driver-1']]);
+    expect(conflictCall![1]).toEqual([TID, 'leg-1', '2026-12-20', ['bus-1'], ['driver-1'], [], []]);
     expect(result.scheduleConflicts).toHaveLength(2);
     expect(result.scheduleConflicts).toEqual(expect.arrayContaining([
       expect.objectContaining({

@@ -514,3 +514,163 @@ describe("TripDetailPage per-vehicle passenger manifests", () => {
     expect(translate("ar", "trips.detail.printVehicleManifests")).toBe("طباعة كشوف المركبات");
   });
 });
+
+describe("TripDetailPage D8 partner vehicles", () => {
+  const partnerLeg = {
+    id: "leg-partner",
+    legNo: 1,
+    legCode: "TR-1-S1",
+    origin: "JED",
+    destination: "Makkah",
+    legDate: "2026-12-20",
+    departureTime: "08:00",
+    arrivalTime: "10:00",
+    routeType: "transfer",
+    status: "assigned",
+    paxPlanned: 40,
+    assignments: [{
+      id: "assign-partner",
+      busId: null,
+      plateNumber: "PARTNER-1",
+      driverId: null,
+      driverName: "Partner Driver",
+      isPartner: true,
+      partnerCompanyId: "company-1",
+      partnerCompanyName: "Al Safar Rentals",
+      partnerVehicleId: "pvehicle-1",
+      partnerDriverId: "pdriver-1",
+      partnerCost: 850,
+      partnerCurrency: "SAR",
+    }],
+  };
+
+  const partnerFinancials = {
+    success: true,
+    data: {
+      summary: {
+        revenueBasis: "expected",
+        expectedRevenue: 4000,
+        postedRevenue: 0,
+        vatTotal: 0,
+        totalPaid: 0,
+        balanceDue: 0,
+        postedExpenses: 0,
+        totalAllowances: 0,
+        partnerCosts: 850,
+        profit: 3150,
+        postedInvoiceCount: 0,
+        draftInvoiceCount: 0,
+      },
+      invoices: [],
+      expenses: [],
+      allowances: [],
+      partnerAssignments: [{
+        id: "assign-partner",
+        legCode: "TR-1-S1",
+        partnerCompanyName: "Al Safar Rentals",
+        plateNumber: "PARTNER-1",
+        driverName: "Partner Driver",
+        cost: 850,
+        currency: "SAR",
+      }],
+    },
+  };
+
+  function mockPartnerApi(postResponse: any = { success: true, data: { assignmentId: "new-assign" } }) {
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes("/trip-profitability/")) {
+        return Promise.resolve({ json: () => Promise.resolve(partnerFinancials) });
+      }
+      if (u.endsWith("/operations/partners")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: [{
+              id: "company-1",
+              name: "Al Safar Rentals",
+              vehicles: [{ id: "pvehicle-1", plateNumber: "PARTNER-1", vehicleType: "Bus", capacitySeated: 45 }],
+              drivers: [{ id: "pdriver-1", name: "Partner Driver", phone: "+966500000000" }],
+              vehicleCount: 1,
+              driverCount: 1,
+            }],
+          }),
+        });
+      }
+      if (u.includes("/partner-assignments") && init?.method === "POST") {
+        return Promise.resolve({ json: () => Promise.resolve(postResponse) });
+      }
+      return Promise.resolve({
+        json: () => Promise.resolve({
+          success: true,
+          data: {
+            trip: {
+              id: "trip-1",
+              tripNumber: "TR-1",
+              tripTitle: "Partner trip",
+              status: "scheduled",
+              legs: [partnerLeg],
+            },
+            passengers: [],
+          },
+        }),
+      });
+    });
+  }
+
+  it("shows partner badge, partner leg cost and partner cost in trip financials", async () => {
+    mockPartnerApi();
+    render(<TripDetailPage />);
+
+    expect(await screen.findByText(/PARTNER-1 · Partner Driver/)).toBeInTheDocument();
+    expect(screen.getAllByText("Partner").length).toBeGreaterThan(0);
+    expect(screen.getByText("Partner vehicle costs")).toBeInTheDocument();
+    expect(screen.getByText("Al Safar Rentals")).toBeInTheDocument();
+    expect(screen.getByText("Partner costs")).toBeInTheDocument();
+    expect(screen.getAllByText(/SAR 850\.00/).length).toBeGreaterThan(0);
+  });
+
+  it("assigns a partner vehicle with cost per leg from the leg action", async () => {
+    mockPartnerApi();
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Partner vehicle" }));
+    const dialog = await screen.findByRole("dialog", { name: "Assign partner (rented) vehicle" });
+    expect(within(dialog).getByLabelText("Partner company")).toHaveValue("company-1");
+    expect(within(dialog).getByLabelText("Partner vehicle")).toHaveValue("pvehicle-1");
+    expect(within(dialog).getByLabelText("Partner driver")).toHaveValue("pdriver-1");
+    fireEvent.change(within(dialog).getAllByLabelText("Cost per leg")[0], { target: { value: "850.5" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign partner vehicle" }));
+
+    await waitFor(() => {
+      const posts = mockFetch.mock.calls.filter(([url, init]) =>
+        String(url).endsWith("/operations/trip-legs/leg-partner/partner-assignments") && init?.method === "POST"
+      );
+      expect(posts).toHaveLength(1);
+      expect(JSON.parse(posts[0][1].body)).toEqual({
+        partnerVehicleId: "pvehicle-1",
+        partnerDriverId: "pdriver-1",
+        costPerLeg: 850.5,
+        currency: "SAR",
+        notes: null,
+      });
+    });
+  });
+
+  it("validates cost per leg before submitting a partner assignment", async () => {
+    mockPartnerApi();
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Partner vehicle" }));
+    const dialog = await screen.findByRole("dialog", { name: "Assign partner (rented) vehicle" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign partner vehicle" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter a valid cost per leg");
+    expect(mockFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("provides Arabic labels for partner assignment and costs", () => {
+    expect(translate("ar", "trips.detail.assignPartner")).toBe("مركبة شريك");
+    expect(translate("ar", "trips.detail.partnerCost")).toBe("التكلفة لكل رحلة");
+    expect(translate("ar", "trips.detail.partnerCostSummary")).toBe("تكاليف الشركاء");
+  });
+});

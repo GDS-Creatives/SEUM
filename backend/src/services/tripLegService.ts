@@ -103,19 +103,35 @@ interface AssignmentRow {
 }
 
 function mapAssignment(a: any) {
+  const isPartner = Boolean(
+    a.isPartner ?? a.is_partner ?? a.partnerVehicleId ?? a.partner_vehicle_id
+  );
+  const partnerCostRaw = a.partnerCost ?? a.partner_cost ?? null;
+  const partnerCostNumber = partnerCostRaw === null || partnerCostRaw === undefined
+    ? null
+    : Number(partnerCostRaw);
+  const partnerDriverName = a.partnerDriverName ?? a.partner_driver_name ?? null;
   return {
     id: a.id,
     tripLegId: a.tripLegId ?? a.trip_leg_id,
-    busId: a.busId ?? a.bus_id,
+    busId: a.busId ?? a.bus_id ?? null,
     plateNumber: a.plateNumber ?? a.plate_number ?? null,
     make: a.make ?? null,
     model: a.model ?? null,
     vehicleType: a.vehicleType ?? a.vehicle_type ?? null,
     capacitySeated: Number(a.capacitySeated ?? a.capacity_seated ?? 0),
     driverId: a.driverId ?? a.driver_id ?? null,
-    driverName: a.driverName ?? a.driver_name ?? null,
-    driverLicenseExpiry: a.licenseExpiry ?? a.license_expiry ?? null,
+    driverName: a.driverName ?? a.driver_name ?? partnerDriverName,
+    driverLicenseExpiry: a.licenseExpiry ?? a.driverLicenseExpiry ?? a.license_expiry ?? null,
     notes: a.notes ?? null,
+    isPartner,
+    partnerCompanyId: a.partnerCompanyId ?? a.partner_company_id ?? null,
+    partnerCompanyName: a.partnerCompanyName ?? a.partner_company_name ?? null,
+    partnerVehicleId: a.partnerVehicleId ?? a.partner_vehicle_id ?? null,
+    partnerDriverId: a.partnerDriverId ?? a.partner_driver_id ?? null,
+    partnerDriverName,
+    partnerCost: Number.isFinite(partnerCostNumber as number) ? partnerCostNumber : null,
+    partnerCurrency: a.partnerCurrency ?? a.partner_currency ?? null,
   };
 }
 
@@ -148,11 +164,11 @@ export function licenseStatus(expiry: string | null | undefined): {
  * assignment sync and the workflow gates.
  */
 export function isFullyAssigned(
-  assignments: Array<{ driverId: string | null }>,
+  assignments: Array<{ driverId: string | null; partnerDriverId?: string | null }>,
   requiredVehicles: number | null | undefined
 ): boolean {
   const needed = Math.max(1, Number(requiredVehicles ?? 1) || 1);
-  return assignments.length >= needed && assignments.every((a) => !!a.driverId);
+  return assignments.length >= needed && assignments.every((a) => !!(a.driverId || a.partnerDriverId));
 }
 
 function legWarnings(row: LegRow, assignments: ReturnType<typeof mapAssignment>[]) {
@@ -194,6 +210,9 @@ export interface ScheduleConflict {
   plateNumber?: string | null;
   driverId?: string | null;
   driverName?: string | null;
+  isPartner?: boolean;
+  partnerVehicleId?: string | null;
+  partnerDriverId?: string | null;
   legId: string;
   legCode: string | null;
   tripId: string | null;
@@ -249,7 +268,12 @@ export async function findLegScheduleConflicts(
   const assignments = Array.isArray(leg.assignment_json) ? leg.assignment_json : [];
   const busIds = idList(assignments.map((a: any) => a?.busId ?? a?.bus_id));
   const driverIds = idList(assignments.map((a: any) => a?.driverId ?? a?.driver_id));
-  if (busIds.length === 0 && driverIds.length === 0) return [];
+  const partnerVehicleIds = idList(assignments.map((a: any) => a?.partnerVehicleId ?? a?.partner_vehicle_id));
+  const partnerDriverIds = idList(assignments.map((a: any) => a?.partnerDriverId ?? a?.partner_driver_id));
+  if (
+    busIds.length === 0 && driverIds.length === 0
+    && partnerVehicleIds.length === 0 && partnerDriverIds.length === 0
+  ) return [];
 
   const legDate = String(override.legDate ?? leg.leg_date ?? '').slice(0, 10);
   if (!legDate) return [];
@@ -259,12 +283,16 @@ export async function findLegScheduleConflicts(
   const rows = await query<any>(
     `SELECT DISTINCT tl.id AS leg_id, tl.leg_code, tl.trip_id, tl.leg_date, tl.departure_time,
             tl.arrival_time, tl.origin, tl.destination, t.trip_number,
-            a.bus_id, b.plate_number, a.driver_id, u.name AS driver_name
+            a.bus_id, COALESCE(b.plate_number, pv.plate_number) AS plate_number,
+            a.driver_id, COALESCE(u.name, pd.name) AS driver_name,
+            a.partner_vehicle_id, a.partner_driver_id
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
        LEFT JOIN buses b ON b.id = a.bus_id
        LEFT JOIN users u ON u.id = a.driver_id
+       LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+       LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
       WHERE a.tenant_id = $1
         AND tl.tenant_id = $1
         AND tl.id <> $2
@@ -274,8 +302,10 @@ export async function findLegScheduleConflicts(
         AND (
           (cardinality($4::uuid[]) > 0 AND a.bus_id = ANY($4::uuid[]))
           OR (cardinality($5::uuid[]) > 0 AND a.driver_id = ANY($5::uuid[]))
+          OR (cardinality($6::uuid[]) > 0 AND a.partner_vehicle_id = ANY($6::uuid[]))
+          OR (cardinality($7::uuid[]) > 0 AND a.partner_driver_id = ANY($7::uuid[]))
         )`,
-    [tenantId, leg.id, legDate, busIds, driverIds],
+    [tenantId, leg.id, legDate, busIds, driverIds, partnerVehicleIds, partnerDriverIds],
   );
 
   const conflicts: ScheduleConflict[] = [];
@@ -296,6 +326,17 @@ export async function findLegScheduleConflicts(
         message: `Bus ${plate} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
       });
     }
+    if (row.partner_vehicle_id && partnerVehicleIds.includes(row.partner_vehicle_id)) {
+      const plate = row.plate_number || row.partner_vehicle_id;
+      conflicts.push({
+        code: 'bus_clash',
+        isPartner: true,
+        partnerVehicleId: row.partner_vehicle_id,
+        plateNumber: row.plate_number || null,
+        ...base,
+        message: `Partner vehicle ${plate} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
+      });
+    }
     if (row.driver_id && driverIds.includes(row.driver_id)) {
       const driver = row.driver_name || row.driver_id;
       conflicts.push({
@@ -304,6 +345,17 @@ export async function findLegScheduleConflicts(
         driverName: row.driver_name || null,
         ...base,
         message: `Driver ${driver} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
+      });
+    }
+    if (row.partner_driver_id && partnerDriverIds.includes(row.partner_driver_id)) {
+      const driver = row.driver_name || row.partner_driver_id;
+      conflicts.push({
+        code: 'driver_clash',
+        isPartner: true,
+        partnerDriverId: row.partner_driver_id,
+        driverName: row.driver_name || null,
+        ...base,
+        message: `Partner driver ${driver} is already assigned to ${base.tripNumber || 'a trip'} ${base.legCode || base.legId} (${base.legDate} ${base.departureTime || '—'}, ${base.origin} → ${base.destination})`,
       });
     }
   }
@@ -327,10 +379,14 @@ export async function findScheduleConflictsForLegChanges(
   if (changes.length === 0) return [];
   const legIds = changes.map((change) => change.legId);
   const assignmentRows = await query<any>(
-    `SELECT a.trip_leg_id, a.bus_id, b.plate_number, a.driver_id, u.name AS driver_name
+    `SELECT a.trip_leg_id, a.bus_id, COALESCE(b.plate_number, pv.plate_number) AS plate_number,
+            a.driver_id, COALESCE(u.name, pd.name) AS driver_name,
+            a.partner_vehicle_id, a.partner_driver_id
        FROM trip_leg_assignments a
        LEFT JOIN buses b ON b.id = a.bus_id
        LEFT JOIN users u ON u.id = a.driver_id
+       LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+       LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
       WHERE a.tenant_id = $1 AND a.trip_leg_id = ANY($2::uuid[])`,
     [tenantId, legIds],
   );
@@ -343,6 +399,8 @@ export async function findScheduleConflictsForLegChanges(
       plateNumber: row.plate_number,
       driverId: row.driver_id,
       driverName: row.driver_name,
+      partnerVehicleId: row.partner_vehicle_id,
+      partnerDriverId: row.partner_driver_id,
     });
     byLeg.set(row.trip_leg_id, list);
   }
@@ -445,18 +503,31 @@ const LEG_SELECT = `
     ) pass ON true
     LEFT JOIN LATERAL (
       SELECT COUNT(*)::int AS assigned_bus_count,
-             COALESCE(SUM(b.capacity_seated), 0)::int AS assigned_capacity,
+             COALESCE(SUM(COALESCE(b.capacity_seated, pv.capacity_seated, 0)), 0)::int AS assigned_capacity,
              json_agg(json_build_object(
-               'id', a.id, 'tripLegId', a.trip_leg_id, 'busId', b.id,
-               'plateNumber', b.plate_number, 'make', b.make, 'model', b.model,
-               'vehicleType', b.vehicle_type, 'capacitySeated', b.capacity_seated,
-               'driverId', a.driver_id, 'driverName', du.name,
-               'licenseExpiry', d.license_expiry, 'notes', a.notes
-             ) ORDER BY b.plate_number) AS assignment_json
+               'id', a.id, 'tripLegId', a.trip_leg_id, 'busId', a.bus_id,
+               'plateNumber', COALESCE(b.plate_number, pv.plate_number),
+               'make', COALESCE(b.make, pv.make), 'model', COALESCE(b.model, pv.model),
+               'vehicleType', COALESCE(b.vehicle_type, pv.vehicle_type),
+               'capacitySeated', COALESCE(b.capacity_seated, pv.capacity_seated, 0),
+               'driverId', a.driver_id, 'driverName', COALESCE(du.name, pd.name),
+               'licenseExpiry', COALESCE(d.license_expiry, pd.license_expiry), 'notes', a.notes,
+               'isPartner', a.partner_vehicle_id IS NOT NULL,
+               'partnerCompanyId', a.partner_company_id,
+               'partnerCompanyName', pc.name,
+               'partnerVehicleId', a.partner_vehicle_id,
+               'partnerDriverId', a.partner_driver_id,
+               'partnerDriverName', pd.name,
+               'partnerCost', a.partner_cost,
+               'partnerCurrency', a.partner_currency
+             ) ORDER BY COALESCE(b.plate_number, pv.plate_number)) AS assignment_json
         FROM trip_leg_assignments a
-        JOIN buses b ON b.id = a.bus_id
+        LEFT JOIN buses b ON b.id = a.bus_id
+        LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+        LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
         LEFT JOIN users du ON du.id = a.driver_id
         LEFT JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+        LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
        WHERE a.trip_leg_id = tl.id
     ) agg ON true
 `;
@@ -1102,15 +1173,24 @@ export async function listLegAssignments(tenantId: string, legId: string) {
 export async function getTripLegAssignments(tenantId: string, tripId: string) {
   const rows = await query<any>(
     `SELECT a.*, tl.leg_no, tl.leg_code, tl.origin, tl.destination, tl.leg_date,
-            b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated,
-            du.name AS driver_name, d.license_expiry
+            COALESCE(b.plate_number, pv.plate_number) AS plate_number,
+            COALESCE(b.make, pv.make) AS make, COALESCE(b.model, pv.model) AS model,
+            COALESCE(b.vehicle_type, pv.vehicle_type) AS vehicle_type,
+            COALESCE(b.capacity_seated, pv.capacity_seated, 0) AS capacity_seated,
+            COALESCE(du.name, pd.name) AS driver_name,
+            COALESCE(d.license_expiry, pd.license_expiry) AS license_expiry,
+            a.partner_vehicle_id IS NOT NULL AS is_partner,
+            pc.name AS partner_company_name, pd.name AS partner_driver_name
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
-       JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN buses b ON b.id = a.bus_id
        LEFT JOIN users du ON du.id = a.driver_id
        LEFT JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+       LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+       LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
+       LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
       WHERE a.tenant_id = $1 AND tl.trip_id = $2
-      ORDER BY tl.leg_no, b.plate_number`,
+      ORDER BY tl.leg_no, COALESCE(b.plate_number, pv.plate_number)`,
     [tenantId, tripId],
   );
   return rows.map((r: any) => ({
@@ -1845,6 +1925,7 @@ export async function syncTripRollup(tenantId: string, tripId: string) {  // tri
            FROM trip_leg_assignments a
            JOIN trip_legs l ON l.id = a.trip_leg_id
           WHERE l.trip_id = $1 AND l.tenant_id = $2
+            AND a.bus_id IS NOT NULL
           ORDER BY l.trip_id, l.leg_no, a.created_at
        ) sub
       WHERE sub.trip_id = t.id
@@ -1864,7 +1945,7 @@ export async function syncTripRollup(tenantId: string, tripId: string) {  // tri
         AND NOT EXISTS (
           SELECT 1 FROM trip_leg_assignments a
             JOIN trip_legs l ON l.id = a.trip_leg_id
-           WHERE l.trip_id = t.id
+           WHERE l.trip_id = t.id AND a.bus_id IS NOT NULL
         )`,
     [tripId, tenantId],
   );
@@ -1874,7 +1955,7 @@ export async function syncTripRollup(tenantId: string, tripId: string) {  // tri
  * Keep the leg status in step with its assignments: a fully assigned leg is
  * `assigned`, and losing an assignment sends it back to `scheduled`.
  */
-async function syncLegAssignmentStatus(
+export async function syncLegAssignmentStatus(
   tenantId: string,
   legId: string,
   actor?: StatusActor
@@ -1941,8 +2022,8 @@ export async function addLegAssignment(
     throw new ConflictError(`This leg is dated ${leg.leg_date}, which is already past.`);
   }
 
-  // Check if adding another bus would exceed vehicles_required
-  const currentAssignments = (leg.assignment_json || []).filter((a: any) => a.busId);
+  // Check if adding another vehicle would exceed vehicles_required
+  const currentAssignments = (leg.assignment_json || []);
   if (currentAssignments.length >= (leg.trip_vehicles_required || 1)) {
     throw new ConflictError(`This leg already has ${currentAssignments.length} of ${leg.trip_vehicles_required} vehicle(s) assigned`);
   }
@@ -2670,7 +2751,7 @@ export async function getTripProgress(tenantId: string, tripId: string): Promise
               WHERE tl.status <> 'cancelled'
                 AND EXISTS (
                   SELECT 1 FROM trip_leg_assignments a
-                   WHERE a.trip_leg_id = tl.id AND a.driver_id IS NOT NULL
+                   WHERE a.trip_leg_id = tl.id AND (a.driver_id IS NOT NULL OR a.partner_driver_id IS NOT NULL)
                 )
             )::int AS leg_assigned
        FROM trip_legs tl

@@ -87,6 +87,22 @@ describe('listTripProfitability', () => {
     expect(result.data[0].agentName).toBe('SEUM DEMO');
     expect(mockQuery.mock.calls[0][0]).toContain('driver_allowances');
     expect(mockQuery.mock.calls[0][0]).toContain('c.name AS agent_name');
+    expect(mockQuery.mock.calls[0][0]).toContain('partner_leg.trip_id = t.id');
+  });
+
+  it('includes partner cost per leg in posted expenses and profit (D8)', async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 1 });
+    mockQuery.mockResolvedValueOnce([
+      makeTripRow({
+        estimated_revenue: '2000', posted_revenue: '0', invoice_count: 0,
+        posted_expenses: '850', total_expenses: '850', partner_cost: '850',
+      }),
+    ]);
+
+    const result = await listTripProfitability(TID, { page: 1, pageSize: 20 });
+    expect(result.data[0].partnerCost).toBe(850);
+    expect(result.data[0].postedExpenses).toBe(850);
+    expect(result.data[0].profit).toBe(1150);
   });
 
   it('prefers posted invoice revenue when an invoice exists', async () => {
@@ -176,6 +192,37 @@ describe('getTripFinancials (B3)', () => {
 
     expect(result.invoices.map((inv) => inv.priceIncludesVat)).toEqual([true, false, null]);
     expect(mockQuery.mock.calls[0][0]).toContain('i.price_includes_vat');
+  });
+
+  it('deducts partner (rented) vehicle cost per leg from trip profit (D8)', async () => {
+    mockQueryOne.mockResolvedValueOnce(tripRow({ selling_price: '4500.00' }));
+    mockQuery
+      .mockResolvedValueOnce([{
+        id: 'inv-20', invoice_number: 'INV-2026-0020', customer_name: 'Al Noor',
+        invoice_date: '2026-12-01', due_date: '2026-12-16', status: 'issued',
+        subtotal: '4000.00', tax_amount: '600.00', total: '4600.00', paid_amount: '0',
+        trip_revenue: '4000.00',
+      }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{
+        id: 'pa-1', leg_code: 'TR-2026-0034-S1', partner_company_name: 'Al Safar Rentals',
+        plate_number: 'PARTNER-1', partner_driver_name: 'Partner Driver',
+        partner_cost: '850.00', partner_currency: 'SAR', notes: null,
+      }]);
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.summary.partnerCosts).toBe(850);
+    expect(result.summary.profit).toBe(3150); // 4000 - 0 - 0 - 850
+    expect(result.partnerAssignments).toEqual([expect.objectContaining({
+      legCode: 'TR-2026-0034-S1',
+      partnerCompanyName: 'Al Safar Rentals',
+      plateNumber: 'PARTNER-1',
+      cost: 850,
+      currency: 'SAR',
+    })]);
+    expect(mockQuery.mock.calls[3][0]).toContain('partner_vehicle_id IS NOT NULL');
   });
 });
 

@@ -4,6 +4,7 @@ import * as legService from '../services/tripLegService';
 import * as tripService from '../services/tripService';
 import * as expenseService from '../services/expenseService';
 import * as vehicleManifestService from '../services/legVehicleManifestService';
+import * as partnerService from '../services/partnerService';
 import {
   bulkLegAssignmentSchema,
   bulkTripAssignSchema,
@@ -11,12 +12,21 @@ import {
   driverAvailabilityQuerySchema,
   driverCalendarQuerySchema,
   legAssignmentSchema,
+  partnerAssignmentSchema,
+  partnerCompanySchema,
+  partnerDriverSchema,
+  partnerQuerySchema,
+  partnerVehicleSchema,
   programStatusSchema,
   suggestVehiclesQuerySchema,
   tripLegQuerySchema,
   updateLegAssignmentSchema,
   updateLegFlightSchema,
   updateLegStatusSchema,
+  updatePartnerAssignmentSchema,
+  updatePartnerCompanySchema,
+  updatePartnerDriverSchema,
+  updatePartnerVehicleSchema,
   updateTripLegSchema,
   vehiclePassengerAllocationsSchema,
 } from '../validators/operations';
@@ -123,6 +133,110 @@ export async function removeAssignment(req: Request, res: Response, next: NextFu
       req.user!.tenantId, req.params.id, req.params.assignmentId, actorOf(req),
     );
     sendSuccess(res, result, 'Leg assignment removed');
+  } catch (err) { next(err); }
+}
+
+// ─── D8: Partner (rented) companies, vehicles, drivers and leg costs ───
+
+export async function listPartnerCompanies(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = partnerQuerySchema.parse(req.query);
+    const partners = await partnerService.listPartnerCompanies(req.user!.tenantId, query);
+    sendSuccess(res, partners, 'Partner companies retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function createPartnerCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = partnerCompanySchema.parse(req.body);
+    const partner = await partnerService.createPartnerCompany(req.user!.tenantId, input, req.user!.userId);
+    sendSuccess(res, partner, 'Partner company created', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function getPartnerCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    const partner = await partnerService.getPartnerCompany(req.user!.tenantId, req.params.id);
+    sendSuccess(res, partner, 'Partner company retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function updatePartnerCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = updatePartnerCompanySchema.parse(req.body);
+    const partner = await partnerService.updatePartnerCompany(req.user!.tenantId, req.params.id, input, req.user!.userId);
+    sendSuccess(res, partner, 'Partner company updated');
+  } catch (err) { next(err); }
+}
+
+export async function deletePartnerCompany(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await partnerService.deletePartnerCompany(req.user!.tenantId, req.params.id, req.user!.userId);
+    sendSuccess(res, result, 'Partner company deleted');
+  } catch (err) { next(err); }
+}
+
+export async function createPartnerVehicle(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = partnerVehicleSchema.parse(req.body);
+    const vehicle = await partnerService.createPartnerVehicle(req.user!.tenantId, req.params.id, input, req.user!.userId);
+    sendSuccess(res, vehicle, 'Partner vehicle added', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function updatePartnerVehicle(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = updatePartnerVehicleSchema.parse(req.body);
+    const vehicle = await partnerService.updatePartnerVehicle(req.user!.tenantId, req.params.vehicleId, input, req.user!.userId);
+    sendSuccess(res, vehicle, 'Partner vehicle updated');
+  } catch (err) { next(err); }
+}
+
+export async function deletePartnerVehicle(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await partnerService.deletePartnerVehicle(req.user!.tenantId, req.params.vehicleId, req.user!.userId);
+    sendSuccess(res, result, 'Partner vehicle deleted');
+  } catch (err) { next(err); }
+}
+
+export async function createPartnerDriver(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = partnerDriverSchema.parse(req.body);
+    const driver = await partnerService.createPartnerDriver(req.user!.tenantId, req.params.id, input, req.user!.userId);
+    sendSuccess(res, driver, 'Partner driver added', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function updatePartnerDriver(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = updatePartnerDriverSchema.parse(req.body);
+    const driver = await partnerService.updatePartnerDriver(req.user!.tenantId, req.params.driverId, input, req.user!.userId);
+    sendSuccess(res, driver, 'Partner driver updated');
+  } catch (err) { next(err); }
+}
+
+export async function deletePartnerDriver(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await partnerService.deletePartnerDriver(req.user!.tenantId, req.params.driverId, req.user!.userId);
+    sendSuccess(res, result, 'Partner driver deleted');
+  } catch (err) { next(err); }
+}
+
+export async function addPartnerAssignment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = partnerAssignmentSchema.parse(req.body);
+    const result = await partnerService.addPartnerLegAssignment(req.user!.tenantId, req.params.id, input, req.user!.userId);
+    sendSuccess(res, result, 'Partner vehicle assigned to leg', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function updatePartnerAssignment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = updatePartnerAssignmentSchema.parse(req.body);
+    const result = await partnerService.updatePartnerLegAssignment(
+      req.user!.tenantId, req.params.id, req.params.assignmentId, input, req.user!.userId,
+    );
+    sendSuccess(res, result, 'Partner leg assignment updated');
   } catch (err) { next(err); }
 }
 

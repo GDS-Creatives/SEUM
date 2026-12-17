@@ -273,6 +273,7 @@ export async function getEmptyKilometres(tenantId: string, startDate: string, en
          JOIN trip_legs tl ON tl.id = a.trip_leg_id
          JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
         WHERE a.tenant_id = $1 AND tl.tenant_id = $1
+          AND a.bus_id IS NOT NULL
           AND tl.status <> 'cancelled'
           AND tl.leg_date >= $2 AND tl.leg_date <= $3
      ), deadhead AS (

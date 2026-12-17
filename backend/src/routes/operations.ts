@@ -45,6 +45,21 @@ router.post('/trips/:id/assign-legs-bulk', authenticate, requireRole(...OPS_WRIT
 router.get('/buses/availability', authenticate, requireRole(...OPS_READ), tripLegController.busAvailability);
 router.patch('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updateAssignment);
 router.delete('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.removeAssignment);
+
+// ─── D8: Partner (rented) companies, vehicles, drivers and leg costs ───
+router.get('/partners', authenticate, requireRole(...OPS_READ), tripLegController.listPartnerCompanies);
+router.post('/partners', authenticate, requireRole(...OPS_WRITE), tripLegController.createPartnerCompany);
+router.get('/partners/:id', authenticate, requireRole(...OPS_READ), tripLegController.getPartnerCompany);
+router.patch('/partners/:id', authenticate, requireRole(...OPS_WRITE), tripLegController.updatePartnerCompany);
+router.delete('/partners/:id', authenticate, requireRole(...OPS_WRITE), tripLegController.deletePartnerCompany);
+router.post('/partners/:id/vehicles', authenticate, requireRole(...OPS_WRITE), tripLegController.createPartnerVehicle);
+router.patch('/partners/vehicles/:vehicleId', authenticate, requireRole(...OPS_WRITE), tripLegController.updatePartnerVehicle);
+router.delete('/partners/vehicles/:vehicleId', authenticate, requireRole(...OPS_WRITE), tripLegController.deletePartnerVehicle);
+router.post('/partners/:id/drivers', authenticate, requireRole(...OPS_WRITE), tripLegController.createPartnerDriver);
+router.patch('/partners/drivers/:driverId', authenticate, requireRole(...OPS_WRITE), tripLegController.updatePartnerDriver);
+router.delete('/partners/drivers/:driverId', authenticate, requireRole(...OPS_WRITE), tripLegController.deletePartnerDriver);
+router.post('/trip-legs/:id/partner-assignments', authenticate, requireRole(...OPS_WRITE), tripLegController.addPartnerAssignment);
+router.patch('/trip-legs/:id/partner-assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updatePartnerAssignment);
 router.get('/drivers/availability', authenticate, requireRole(...OPS_READ), tripLegController.driverAvailability);
 router.get('/drivers/calendar', authenticate, requireRole(...OPS_READ), tripLegController.driverCalendar);
 router.get('/drivers/:id/driving-rest', authenticate, requireRole(...OPS_READ), tripLegController.driverDrivingRestCompliance);

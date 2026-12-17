@@ -12,6 +12,7 @@ interface TripProfitRow {
   estimated_revenue: string;
   fuel_cost: string; maintenance_cost: string; toll_cost: string;
   total_expenses?: string; posted_revenue?: string; posted_expenses?: string;
+  partner_cost?: string;
   invoice_count?: number; expense_count?: number;
 }
 
@@ -37,6 +38,7 @@ function mapProfit(r: TripProfitRow) {
     fuelCost: money(r.fuel_cost),
     maintenanceCost: money(r.maintenance_cost),
     tollCost: money(r.toll_cost),
+    partnerCost: money(r.partner_cost),
     totalExpenses: postedExpenses,
     postedExpenses,
     invoiceCount: Number(r.invoice_count || 0),
@@ -94,7 +96,8 @@ export async function listTripProfitability(
             COALESCE(tolls.total, 0)::text AS toll_cost,
             COALESCE(rev.revenue, 0)::text AS posted_revenue,
             COALESCE(rev.invoice_count, 0)::int AS invoice_count,
-            (COALESCE(exp.total, 0) + COALESCE(allowances.total, 0))::text AS posted_expenses,
+            (COALESCE(exp.total, 0) + COALESCE(allowances.total, 0) + COALESCE(partner.total, 0))::text AS posted_expenses,
+            COALESCE(partner.total, 0)::text AS partner_cost,
             COALESCE(exp.expense_count, 0)::int AS expense_count,
             COALESCE(pass.count, 0)::int AS passenger_count
      FROM trips t
@@ -149,6 +152,13 @@ export async function listTripProfitability(
          AND da.status IN ('pending', 'included', 'paid')
      ) allowances ON true
      LEFT JOIN LATERAL (
+       SELECT COALESCE(SUM(pa.partner_cost), 0) AS total
+       FROM trip_leg_assignments pa
+       JOIN trip_legs partner_leg ON partner_leg.id = pa.trip_leg_id AND partner_leg.tenant_id = pa.tenant_id
+       WHERE pa.tenant_id = t.tenant_id AND partner_leg.trip_id = t.id
+         AND pa.partner_vehicle_id IS NOT NULL AND pa.partner_cost IS NOT NULL
+     ) partner ON true
+     LEFT JOIN LATERAL (
        SELECT COUNT(*) FROM trip_passengers WHERE trip_id = t.id
      ) pass ON true
      WHERE ${where}
@@ -199,12 +209,19 @@ export async function getProfitAnalytics(tenantId: string, params: {
       FROM expenses e
       WHERE e.tenant_id = t.tenant_id AND e.deleted_at IS NULL
         AND e.status IN ('approved', 'reimbursed') AND e.trip_id = t.id
-    ) exp ON true`;
+    ) exp ON true
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(SUM(pa.partner_cost), 0) AS total
+      FROM trip_leg_assignments pa
+      JOIN trip_legs partner_leg ON partner_leg.id = pa.trip_leg_id AND partner_leg.tenant_id = pa.tenant_id
+      WHERE pa.tenant_id = t.tenant_id AND partner_leg.trip_id = t.id
+        AND pa.partner_vehicle_id IS NOT NULL AND pa.partner_cost IS NOT NULL
+    ) partner ON true`;
 
   const kpiRow = await queryOne<any>(
     `SELECT COUNT(*)::int AS trip_count,
             COALESCE(AVG(rev.revenue), 0)::text AS avg_revenue,
-            COALESCE(AVG(rev.revenue - COALESCE(exp.total, 0)), 0)::text AS avg_profit
+            COALESCE(AVG(rev.revenue - COALESCE(exp.total, 0) - COALESCE(partner.total, 0)), 0)::text AS avg_profit
      FROM trips t
      ${revenueJoin}
      WHERE ${where}`,
@@ -220,7 +237,7 @@ export async function getProfitAnalytics(tenantId: string, params: {
     `SELECT ${groupField} AS label,
             COUNT(*)::int AS trip_count,
             COALESCE(SUM(rev.revenue), 0)::text AS total_revenue,
-            COALESCE(SUM(rev.revenue - COALESCE(exp.total, 0)), 0)::text AS total_profit
+            COALESCE(SUM(rev.revenue - COALESCE(exp.total, 0) - COALESCE(partner.total, 0)), 0)::text AS total_profit
      FROM trips t
      ${groupJoin}
      ${revenueJoin}
@@ -319,6 +336,22 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     [tenantId, tripId],
   );
 
+  const partnerRows = await query<any>(
+    `SELECT a.id, a.partner_cost, a.partner_currency, a.notes,
+            tl.leg_code, tl.leg_no,
+            pc.name AS partner_company_name, pv.plate_number,
+            pd.name AS partner_driver_name
+       FROM trip_leg_assignments a
+       JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
+       LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id
+       LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id
+       LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id
+      WHERE a.tenant_id = $1 AND tl.trip_id = $2
+        AND a.partner_vehicle_id IS NOT NULL
+      ORDER BY tl.leg_no, pv.plate_number`,
+    [tenantId, tripId],
+  );
+
   const invoices = invoiceRows.map((r: any) => {
     const posted = POSTED_INVOICE_STATUSES.includes(r.status);
     return {
@@ -371,6 +404,17 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     };
   });
 
+  const partnerAssignments = (partnerRows || []).map((r: any) => ({
+    id: r.id,
+    legCode: r.leg_code,
+    partnerCompanyName: r.partner_company_name,
+    plateNumber: r.plate_number,
+    driverName: r.partner_driver_name,
+    cost: money(r.partner_cost),
+    currency: r.partner_currency || 'SAR',
+    notes: r.notes,
+  }));
+
   const postedRevenue = invoices.filter((i) => i.posted).reduce((s, i) => s + i.revenueExVat, 0);
   const draftRevenue = invoices.filter((i) => i.status === 'draft').reduce((s, i) => s + i.revenueExVat, 0);
   const postedExpenses = expenses.filter((e) => e.posted).reduce((s, e) => s + e.amount, 0);
@@ -381,6 +425,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   const totalAllowances = allowances
     .filter((a) => ['pending', 'included', 'paid'].includes(a.status))
     .reduce((s, a) => s + a.amountRaw, 0);
+  const totalPartnerCosts = partnerAssignments.reduce((s, a) => s + a.cost, 0);
 
   // One revenue basis for both screens: posted invoices win; until then the
   // trip's selling price is the expected revenue (B3, 13 Dec report).
@@ -390,7 +435,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   const postedInvoiceCount = invoices.filter((i) => i.posted).length;
   const revenueBasis = postedInvoiceCount > 0 ? 'posted' : (expectedRevenue > 0 ? 'expected' : 'none');
   const effectiveRevenue = revenueBasis === 'posted' ? postedRevenue : expectedRevenue;
-  const profit = effectiveRevenue - postedExpenses - totalAllowances;
+  const profit = effectiveRevenue - postedExpenses - totalAllowances - totalPartnerCosts;
 
   return {
     trip: {
@@ -412,6 +457,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
       revenueBasis,
       postedExpenses: Math.round(postedExpenses * 100) / 100,
       totalAllowances: Math.round(totalAllowances * 100) / 100,
+      partnerCosts: Math.round(totalPartnerCosts * 100) / 100,
       profit: Math.round(profit * 100) / 100,
       marginPercent: effectiveRevenue > 0 ? Math.round((profit / effectiveRevenue) * 10000) / 100 : 0,
       vatTotal: Math.round(vatTotal * 100) / 100,
@@ -427,6 +473,7 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     invoices,
     expenses,
     allowances,
+    partnerAssignments,
   };
 }
 

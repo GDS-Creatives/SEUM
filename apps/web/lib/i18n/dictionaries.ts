@@ -32,6 +32,7 @@ import { bookingsEn, bookingsAr, customersEn, customersAr } from "./dict.booking
 import { adminEn, adminAr, homeEn, homeAr, authEn, authAr } from "./dict.admin";
 import { bookingsImportEn, bookingsImportAr, miscEn, miscAr } from "./dict.misc";
 import { settingsEn, settingsAr } from "./dict.settings";
+import { partnersEn, partnersAr } from "./dict.partners";
 
 const en: Record<string, string> = {
   // ─── Sidebar sections ───
@@ -408,6 +409,7 @@ for (const [english, arabic] of [
   [bookingsImportEn, bookingsImportAr],
   [miscEn, miscAr],
   [settingsEn, settingsAr],
+  [partnersEn, partnersAr],
 ] as Array<[Record<string, string>, Record<string, string>]>) {
   Object.assign(dictionaries.en, english);
   Object.assign(dictionaries.ar, arabic);

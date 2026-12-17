@@ -432,3 +432,64 @@ export const suggestVehiclesQuerySchema = z.object({
   excludeLegId: z.string().uuid().optional(),
 });
 export type SuggestVehiclesQuery = z.infer<typeof suggestVehiclesQuerySchema>;
+
+// ─── D8: Partner (rented) companies, vehicles, drivers and leg costs ───
+export const partnerCompanySchema = z.object({
+  name: z.string().trim().min(1, 'Partner company name is required').max(255),
+  contactName: z.string().trim().max(255).nullable().optional(),
+  contactPhone: z.string().trim().max(50).nullable().optional(),
+  contactEmail: z.string().trim().email('Enter a valid email').max(255).nullable().optional().or(z.literal('')),
+  notes: z.string().max(2000).nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export const updatePartnerCompanySchema = partnerCompanySchema.partial();
+export type PartnerCompanyInput = z.infer<typeof partnerCompanySchema>;
+export type UpdatePartnerCompanyInput = z.infer<typeof updatePartnerCompanySchema>;
+
+export const partnerVehicleSchema = z.object({
+  plateNumber: z.string().trim().min(1, 'Plate number is required').max(50),
+  vehicleType: z.string().trim().max(100).nullable().optional(),
+  make: z.string().trim().max(100).nullable().optional(),
+  model: z.string().trim().max(100).nullable().optional(),
+  year: z.coerce.number().int().min(1980).max(2100).nullable().optional(),
+  capacitySeated: z.coerce.number().int().min(0).max(200).optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export const updatePartnerVehicleSchema = partnerVehicleSchema.partial();
+export type PartnerVehicleInput = z.infer<typeof partnerVehicleSchema>;
+export type UpdatePartnerVehicleInput = z.infer<typeof updatePartnerVehicleSchema>;
+
+export const partnerDriverSchema = z.object({
+  name: z.string().trim().min(1, 'Driver name is required').max(255),
+  phone: z.string().trim().max(50).nullable().optional(),
+  licenseNumber: z.string().trim().max(100).nullable().optional(),
+  licenseExpiry: z.string().regex(DATE_REGEX, 'License expiry must be YYYY-MM-DD').nullable().optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export const updatePartnerDriverSchema = partnerDriverSchema.partial();
+export type PartnerDriverInput = z.infer<typeof partnerDriverSchema>;
+export type UpdatePartnerDriverInput = z.infer<typeof updatePartnerDriverSchema>;
+
+export const partnerQuerySchema = z.object({
+  search: z.string().trim().max(200).optional(),
+  includeInactive: z.enum(['true', 'false']).optional(),
+});
+export type PartnerQuery = z.infer<typeof partnerQuerySchema>;
+
+export const partnerAssignmentSchema = z.object({
+  partnerVehicleId: z.string().uuid('Select a partner vehicle'),
+  partnerDriverId: z.string().uuid('Select a partner driver'),
+  costPerLeg: z.coerce.number().min(0, 'Cost per leg cannot be negative').max(100000000),
+  currency: z.string().trim().length(3).optional(),
+  notes: z.string().max(500).nullable().optional(),
+});
+export const updatePartnerAssignmentSchema = z.object({
+  partnerDriverId: z.string().uuid().optional(),
+  costPerLeg: z.coerce.number().min(0, 'Cost per leg cannot be negative').max(100000000).optional(),
+  currency: z.string().trim().length(3).optional(),
+  notes: z.string().max(500).nullable().optional(),
+});
+export type PartnerAssignmentInput = z.infer<typeof partnerAssignmentSchema>;
+export type UpdatePartnerAssignmentInput = z.infer<typeof updatePartnerAssignmentSchema>;

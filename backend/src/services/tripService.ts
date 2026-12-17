@@ -695,7 +695,7 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
             (SELECT COUNT(*)::int FROM trip_legs tl WHERE tl.trip_id = t.id AND tl.status = 'cancelled') AS leg_cancelled,
             (SELECT COUNT(*)::int FROM trip_legs tl
               WHERE tl.trip_id = t.id AND tl.status <> 'cancelled'
-                AND EXISTS (SELECT 1 FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id AND a.driver_id IS NOT NULL)
+                AND EXISTS (SELECT 1 FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id AND (a.driver_id IS NOT NULL OR a.partner_driver_id IS NOT NULL))
             ) AS leg_assigned
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
@@ -754,16 +754,31 @@ export async function getTripById(tenantId: string, tripId: string) {
        FROM trip_legs tl
        LEFT JOIN LATERAL (
          SELECT json_agg(json_build_object(
-                  'id', a.id, 'busId', b.id, 'plateNumber', b.plate_number,
-                  'make', b.make, 'model', b.model, 'vehicleType', b.vehicle_type,
-                  'capacitySeated', b.capacity_seated, 'driverId', a.driver_id,
-                  'driverName', du.name, 'driverLicenseExpiry', d.license_expiry,
-                  'notes', a.notes
-                ) ORDER BY b.plate_number) AS assignment_json
+                  'id', a.id, 'busId', a.bus_id,
+                  'plateNumber', COALESCE(b.plate_number, pv.plate_number),
+                  'make', COALESCE(b.make, pv.make), 'model', COALESCE(b.model, pv.model),
+                  'vehicleType', COALESCE(b.vehicle_type, pv.vehicle_type),
+                  'capacitySeated', COALESCE(b.capacity_seated, pv.capacity_seated, 0),
+                  'driverId', a.driver_id,
+                  'driverName', COALESCE(du.name, pd.name),
+                  'driverLicenseExpiry', COALESCE(d.license_expiry, pd.license_expiry),
+                  'notes', a.notes,
+                  'isPartner', a.partner_vehicle_id IS NOT NULL,
+                  'partnerCompanyId', a.partner_company_id,
+                  'partnerCompanyName', pc.name,
+                  'partnerVehicleId', a.partner_vehicle_id,
+                  'partnerDriverId', a.partner_driver_id,
+                  'partnerDriverName', pd.name,
+                  'partnerCost', a.partner_cost,
+                  'partnerCurrency', a.partner_currency
+                ) ORDER BY COALESCE(b.plate_number, pv.plate_number)) AS assignment_json
            FROM trip_leg_assignments a
-           JOIN buses b ON b.id = a.bus_id
+           LEFT JOIN buses b ON b.id = a.bus_id
            LEFT JOIN users du ON du.id = a.driver_id
            LEFT JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+           LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+           LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
+           LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
           WHERE a.trip_leg_id = tl.id
        ) agg ON true
       WHERE tl.trip_id = $1
@@ -778,7 +793,7 @@ export async function getTripById(tenantId: string, tripId: string) {
     leg_assigned: legList.filter((l: any) =>
       l.status !== 'cancelled'
       && Array.isArray(l.assignment_json)
-      && l.assignment_json.some((a: any) => a.driverId),
+      && l.assignment_json.some((a: any) => a.driverId || a.partnerDriverId),
     ).length,
   });
 
@@ -1915,12 +1930,25 @@ export async function getTripCalendar(tenantId: string, startDate: string, endDa
        LEFT JOIN users u ON u.id = t.driver_id
        LEFT JOIN LATERAL (
          SELECT json_agg(json_build_object(
-                  'id', a.id, 'busId', b2.id, 'plateNumber', b2.plate_number,
-                  'driverId', a.driver_id, 'driverName', du.name
-                ) ORDER BY b2.plate_number) AS assignment_json
+                  'id', a.id, 'busId', a.bus_id,
+                  'plateNumber', COALESCE(b2.plate_number, pv.plate_number),
+                  'driverId', a.driver_id,
+                  'driverName', COALESCE(du.name, pd.name),
+                  'isPartner', a.partner_vehicle_id IS NOT NULL,
+                  'partnerCompanyId', a.partner_company_id,
+                  'partnerCompanyName', pc.name,
+                  'partnerVehicleId', a.partner_vehicle_id,
+                  'partnerDriverId', a.partner_driver_id,
+                  'partnerDriverName', pd.name,
+                  'partnerCost', a.partner_cost,
+                  'partnerCurrency', a.partner_currency
+                ) ORDER BY COALESCE(b2.plate_number, pv.plate_number)) AS assignment_json
            FROM trip_leg_assignments a
-           JOIN buses b2 ON b2.id = a.bus_id
+           LEFT JOIN buses b2 ON b2.id = a.bus_id
            LEFT JOIN users du ON du.id = a.driver_id
+           LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
+           LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
+           LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
           WHERE a.trip_leg_id = tl.id
        ) agg ON true
       WHERE tl.tenant_id = $1 AND tl.leg_date >= $2 AND tl.leg_date <= $3
