@@ -339,6 +339,29 @@ export const vehiclePassengerAllocationsSchema = z.object({
 export type AddPassengerInput = z.infer<typeof addPassengerSchema>;
 export type VehiclePassengerAllocationsInput = z.infer<typeof vehiclePassengerAllocationsSchema>;
 
+// ─── D7: Optimisation-based day dispatch plan ───
+export const dispatchPlanQuerySchema = z.object({
+  date: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),
+});
+
+export const approveDispatchPlanSchema = z.object({
+  date: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),
+  legs: z.array(
+    z.object({
+      legId: z.string().min(1, 'A leg id is required'),
+      slots: z.array(
+        z.object({
+          busId: z.string().min(1, 'A bus id is required'),
+          driverId: z.string().min(1, 'A driver id is required'),
+        })
+      ).min(1, 'Each submitted leg needs at least one slot').max(100),
+    })
+  ).min(1, 'At least one leg is required').max(500),
+});
+
+export type DispatchPlanQuery = z.infer<typeof dispatchPlanQuerySchema>;
+export type ApproveDispatchPlanInput = z.infer<typeof approveDispatchPlanSchema>;
+
 // ─── Driver Assignment ───
 export const assignDriverSchema = z.object({
   driverId: z.string().min(1, 'Driver ID is required'),

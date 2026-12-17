@@ -5,10 +5,13 @@ import * as tripService from '../services/tripService';
 import * as expenseService from '../services/expenseService';
 import * as vehicleManifestService from '../services/legVehicleManifestService';
 import * as partnerService from '../services/partnerService';
+import * as dispatchPlanService from '../services/dispatchPlanService';
 import {
+  approveDispatchPlanSchema,
   bulkLegAssignmentSchema,
   bulkTripAssignSchema,
   DATE_REGEX,
+  dispatchPlanQuerySchema,
   driverAvailabilityQuerySchema,
   driverCalendarQuerySchema,
   legAssignmentSchema,
@@ -40,6 +43,27 @@ export async function listDispatch(req: Request, res: Response, next: NextFuncti
     const query = tripLegQuerySchema.parse(req.query);
     const result = await legService.listDispatchLegs(req.user!.tenantId, query);
     sendPaginated(res, result.data, result.meta.total, result.meta.page, result.meta.pageSize, 'Dispatch legs retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function getDispatchPlan(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = dispatchPlanQuerySchema.parse(req.query);
+    const result = await dispatchPlanService.getDayPlan(req.user!.tenantId, query.date);
+    sendSuccess(res, result, 'Dispatch plan proposal generated');
+  } catch (err) { next(err); }
+}
+
+export async function approveDispatchPlan(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = approveDispatchPlanSchema.parse(req.body);
+    const result = await dispatchPlanService.approveDayPlan(
+      req.user!.tenantId,
+      input.date,
+      input.legs,
+      actorOf(req),
+    );
+    sendSuccess(res, result, 'Dispatch plan approved and applied');
   } catch (err) { next(err); }
 }
 

@@ -2,11 +2,12 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus } from "lucide-react";
+import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus, Sparkles } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
 import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
 import LegAssignModal from "@/components/LegAssignModal";
 import DriverCalendarView from "@/components/DriverCalendarView";
+import DispatchPlanModal from "@/components/DispatchPlanModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { rangeForView, groupLegsByBus, groupLegsByDay, timelinePosition, type DispatchViewMode } from "./viewUtils";
 import styles from "./page.module.css";
@@ -55,6 +56,7 @@ export default function DailyDispatchPage() {
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignLeg, setAssignLeg] = useState<Leg | null>(null);
   const [showCalendar, setShowCalendar] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [showScrollHint, setShowScrollHint] = useState(true);
   const [busAvailability, setBusAvailability] = useState<BusAvailability[]>([]);
   const [busLoading, setBusLoading] = useState(false);
@@ -356,6 +358,12 @@ export default function DailyDispatchPage() {
           </button>
           <button
             className={styles.secondaryBtn}
+            onClick={() => setPlanOpen(true)}
+          >
+            <Sparkles size={12} /> {t("trips.dispatch.proposePlan")}
+          </button>
+          <button
+            className={styles.secondaryBtn}
             onClick={() => setShowCalendar((prev) => !prev)}
           >
             <UserRound size={12} /> {t("trips.dispatch.driverCalendar")}
@@ -533,6 +541,13 @@ export default function DailyDispatchPage() {
           onAssigned={() => { setAssignOpen(false); setAssignLeg(null); fetchLegs(); }}
         />
       )}
+
+      <DispatchPlanModal
+        open={planOpen}
+        date={selectedDate}
+        onClose={() => setPlanOpen(false)}
+        onApproved={() => { setPlanOpen(false); fetchLegs(); }}
+      />
     </div>
   );
 }

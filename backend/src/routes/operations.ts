@@ -33,6 +33,8 @@ router.get('/trips/calendar', authenticate, requireRole(...OPS_READ), tripContro
 
 // ─── Daily Dispatch (leg-level) ───
 router.get('/dispatch', authenticate, requireRole(...OPS_READ), tripLegController.listDispatch);
+router.get('/dispatch-plan', authenticate, requireRole(...OPS_READ), tripLegController.getDispatchPlan);
+router.post('/dispatch-plan/approve', authenticate, requireRole(...OPS_WRITE), tripLegController.approveDispatchPlan);
 router.get('/trip-legs/:id', authenticate, requireRole(...OPS_READ), tripLegController.getLeg);
 router.patch('/trip-legs/:id', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLeg);
 router.patch('/trip-legs/:id/status', authenticate, requireRole(...OPS_WRITE), tripLegController.updateLegStatus);
