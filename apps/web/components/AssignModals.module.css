@@ -328,6 +328,20 @@
   background: var(--color-surface);
 }
 
+.footerColumn {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.footerAlert {
+  margin-top: 0;
+}
+
+.footerActionsRow {
+  display: flex;
+  gap: 10px;
+}
+
 .btn {
   flex: 1;
   display: inline-flex;

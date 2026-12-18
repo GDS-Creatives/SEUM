@@ -78,7 +78,10 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const [error, setError] = useState("");
 
   const requiredSlots = Math.max(1, Number(leg.requiredVehicleCount || 1));
-  const allSlotsFilled = slots.every((s) => !!s.busId && !!s.driverId);
+  // B13: partial assignments (fewer filled slots than required vehicles) need
+  // an override reason, whether the missing slot is empty or was removed.
+  const filledSlotsCount = slots.filter((s) => !!s.busId && !!s.driverId).length;
+  const needsOverride = filledSlotsCount < requiredSlots;
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +92,11 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     loadDrivers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, leg.id]);
+
+  // B13: stale submit errors must disappear as soon as the form changes.
+  useEffect(() => {
+    setError("");
+  }, [slots, overrideReason]);
 
   function initSlots() {
     const existing = leg.assignments || [];
@@ -280,14 +288,6 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     }
 
     if (bus && driver) {
-      const pax = Number(leg.passengerCount || 0);
-      const cap = Number(bus.capacitySeated || 0);
-      if (pax > 0 && cap < pax) {
-        w.push(
-          interpolate(t("trips.dispatch.warnCapacityShortfall"), { cap, pax }) ||
-            `Capacity ${cap} below ${pax} passengers`
-        );
-      }
       const reqType = leg.vehicleType || bus.vehicleType;
       if (reqType && bus.vehicleType && !typesMatch(reqType, bus.vehicleType)) {
         w.push(
@@ -300,6 +300,25 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
       }
     }
     return w;
+  }
+
+  /** B13: capacity is checked against the combined seats of all selected buses. */
+  function totalSelectedCapacity(): number {
+    const selectedIds = new Set(slots.map((s) => s.busId).filter(Boolean) as string[]);
+    let total = 0;
+    for (const id of selectedIds) {
+      const bus = buses.find((b) => b.id === id);
+      total += Number(bus?.capacitySeated || 0);
+    }
+    return total;
+  }
+
+  function capacityWarning(): string | null {
+    const pax = Number(leg.passengerCount || 0);
+    if (pax <= 0 || !slots.some((s) => !!s.busId)) return null;
+    const cap = totalSelectedCapacity();
+    if (cap >= pax) return null;
+    return interpolate(t("trips.dispatch.warnCapacityShortfall"), { cap, pax });
   }
 
   function typesMatch(a: string, b: string): boolean {
@@ -461,6 +480,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   if (!open) return null;
 
   const slotWarnings = allWarnings();
+  const capacityMsg = capacityWarning();
 
   return (
     <div className={styles.overlay} role="dialog" aria-modal="true" aria-labelledby="leg-assign-title">
@@ -614,7 +634,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             </div>
           </div>
 
-          {!allSlotsFilled && (
+          {needsOverride && (
             <div className={styles.section}>
               <div className={styles.field}>
                 <label className={styles.fieldLabel}>{t("trips.dispatch.overrideReason")}</label>
@@ -630,41 +650,43 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             </div>
           )}
 
-          {slotWarnings.length > 0 && (
+          {(slotWarnings.length > 0 || capacityMsg) && (
             <div className={styles.alert}>
               <AlertTriangle size={14} className={styles.alertIcon} />
               <div className={styles.alertList}>
                 {slotWarnings.map((msg, i) => (
                   <span key={i}>{msg}</span>
                 ))}
+                {capacityMsg && <span>{capacityMsg}</span>}
               </div>
-            </div>
-          )}
-
-          {error && (
-            <div className={styles.alert}>
-              <AlertTriangle size={14} className={styles.alertIcon} />
-              <span>{error}</span>
             </div>
           )}
         </div>
 
-        <div className={styles.footer}>
-          <button type="button" onClick={onClose} disabled={loading} className={styles.btn}>
-            {t("common.cancel")}
-          </button>
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={
-              loading ||
-              hardBlocked ||
-              (!allSlotsFilled && !overrideReason.trim())
-            }
-            className={`${styles.btn} ${styles.primaryBtn}`}
-          >
-            {loading ? t("common.saving") : t("trips.dispatch.assign")}
-          </button>
+        <div className={`${styles.footer} ${styles.footerColumn}`}>
+          {error && (
+            <div role="alert" className={`${styles.alert} ${styles.footerAlert}`}>
+              <AlertTriangle size={14} className={styles.alertIcon} />
+              <span>{error}</span>
+            </div>
+          )}
+          <div className={styles.footerActionsRow}>
+            <button type="button" onClick={onClose} disabled={loading} className={styles.btn}>
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={
+                loading ||
+                hardBlocked ||
+                (needsOverride && !overrideReason.trim())
+              }
+              className={`${styles.btn} ${styles.primaryBtn}`}
+            >
+              {loading ? t("common.saving") : t("trips.dispatch.assign")}
+            </button>
+          </div>
         </div>
       </div>
     </div>

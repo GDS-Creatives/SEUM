@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import LegAssignModal from "../LegAssignModal";
 
 const mockFetch = vi.fn();
@@ -145,5 +145,108 @@ describe("LegAssignModal vehicle suggestions (B12)", () => {
     fireEvent.click(button);
 
     expect(await screen.findByText(/Insufficient combined capacity: 29 seats/)).toBeInTheDocument();
+  });
+});
+
+describe("LegAssignModal assignment UX (B13)", () => {
+  const leg50 = {
+    ...leg,
+    requiredVehicleCount: 2,
+    passengerCount: 50,
+  };
+
+  beforeEach(() => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/operations/buses/availability")) {
+        return ok([
+          { id: "bus-53", plateNumber: "STU 9012", vehicleType: "Bus", capacitySeated: 53, status: "available" },
+          { id: "bus-45", plateNumber: "XYZ 5678", vehicleType: "Bus", capacitySeated: 45, status: "available" },
+        ]);
+      }
+      if (url.includes("/operations/drivers/availability")) {
+        return ok({
+          drivers: [
+            { id: "d1", name: "Ahmed Farouk", availability: "available", licenseStatus: "valid", medicalStatus: "valid" },
+            { id: "d2", name: "Bilal Khan", availability: "available", licenseStatus: "valid", medicalStatus: "valid" },
+          ],
+        });
+      }
+      if (url.includes("/operations/trip-legs/")) return ok({});
+      return ok([]);
+    });
+  });
+
+  async function renderReady() {
+    const utils = render(
+      <LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg50} />,
+    );
+    await screen.findAllByRole("option", { name: /STU 9012/ });
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+    return utils;
+  }
+
+  it("checks capacity against the total of all slots", async () => {
+    await renderReady();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+
+    fireEvent.change(selects[0], { target: { value: "bus-53" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+    fireEvent.change(selects[2], { target: { value: "bus-45" } });
+    fireEvent.change(selects[3], { target: { value: "d2" } });
+
+    // 53 + 45 = 98 seats for 50 passengers: no shortfall warning.
+    expect(screen.queryByText(/Capacity \d+ below 50 passengers/)).not.toBeInTheDocument();
+  });
+
+  it("shows the combined capacity shortfall once when selected buses cannot carry all pax", async () => {
+    await renderReady();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+
+    fireEvent.change(selects[0], { target: { value: "bus-45" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+
+    expect(screen.getAllByText("Capacity 45 below 50 passengers")).toHaveLength(1);
+  });
+
+  it("shows submit errors next to the Assign button and clears them when the form changes", async () => {
+    await renderReady();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+
+    fireEvent.change(selects[0], { target: { value: "bus-53" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+    fireEvent.change(selects[2], { target: { value: "bus-45" } });
+    fireEvent.change(selects[3], { target: { value: "d1" } });
+
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    fireEvent.click(assignBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The same driver cannot be assigned to two slots");
+    // The alert lives in the fixed footer next to the Assign button, not below the slots.
+    expect(assignBtn.parentElement?.parentElement).toContainElement(alert);
+
+    fireEvent.change(selects[3], { target: { value: "d2" } });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
+  it("keeps the override box visible after removing a slot below the required count", async () => {
+    await renderReady();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    fireEvent.change(selects[0], { target: { value: "bus-53" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+
+    // Delete slot 2: one filled slot remains for two required vehicles.
+    const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
+    fireEvent.click(deleteButtons[1]);
+
+    const override = screen.getByPlaceholderText("Why are not all slots filled?");
+    expect(override).toBeInTheDocument();
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(assignBtn).toBeDisabled();
+
+    fireEvent.change(override, { target: { value: "Second bus unavailable" } });
+    expect(assignBtn).toBeEnabled();
   });
 });
