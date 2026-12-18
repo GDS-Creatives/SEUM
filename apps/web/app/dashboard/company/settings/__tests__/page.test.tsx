@@ -30,6 +30,7 @@ const settings = {
   fatooraApiUrl: null,
   fatooraClientId: null,
   fatooraClientSecret: null,
+  fatooraClientSecretSet: false,
   fatooraEnvironment: "sandbox",
   timezone: "Asia/Riyadh",
 };
@@ -68,5 +69,20 @@ describe("CompanySettingsPage — B9 no duplicate buffer sections", () => {
     expect(screen.getByLabelText("Client ID")).toBeDisabled();
     expect(screen.getByLabelText("Environment")).toBeDisabled();
     expect(screen.getAllByText(/edited by SEUM Super Admin/).length).toBeGreaterThanOrEqual(2);
+    expect((screen.getByLabelText("Client secret") as HTMLInputElement).value).toBe("Not set");
+  });
+
+  it("shows only whether the Fatoora secret is set, never the secret itself (B17)", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url.startsWith("/settings/company")) {
+        return Promise.resolve({ trip: { ...settings, fatooraClientSecret: null, fatooraClientSecretSet: true } });
+      }
+      return Promise.resolve([]);
+    });
+    render(<CompanySettingsPage />);
+
+    const secret = (await screen.findByLabelText("Client secret")) as HTMLInputElement;
+    expect(secret.value).toBe("Set (hidden)");
+    expect(secret).toBeDisabled();
   });
 });

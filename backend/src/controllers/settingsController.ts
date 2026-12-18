@@ -34,9 +34,14 @@ export function stripSuperAdminOnlyFields<T extends Record<string, unknown>>(
 }
 
 function redactFatooraClientSecret(settings: { trip: companySettingsService.TripSettings }) {
+  // B17(2): never return the secret itself — only whether one is configured.
   return {
     ...settings,
-    trip: { ...settings.trip, fatooraClientSecret: null },
+    trip: {
+      ...settings.trip,
+      fatooraClientSecret: null,
+      fatooraClientSecretSet: Boolean(settings.trip?.fatooraClientSecret),
+    },
   };
 }
 

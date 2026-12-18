@@ -126,6 +126,8 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [priceError, setPriceError] = useState("");
+  // B17(1): server-previewed leg time changes awaiting user confirmation.
+  const [timeChangePrompt, setTimeChangePrompt] = useState<null | { body: any; changes: any[] }>(null);
   const [priceSuggestion, setPriceSuggestion] = useState<
     null | {
       total: number;
@@ -537,7 +539,6 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     const firstLeg = ordered[0];
     setSubmitting(true);
     try {
-      const token = localStorage.getItem("seum_access_token");
       const legs = ordered.map((l: any) => ({
         origin: l.origin, destination: l.destination, legDate: l.legDate,
         departureTime: l.departureTime || undefined,
@@ -603,30 +604,55 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         body.sellingPrice = form.sellingPrice !== "" && form.sellingPrice != null ? Number(form.sellingPrice) : null;
       }
 
-      const res = await fetch(isEdit ? `${API}/operations/trips/${tripId}` : `${API}/operations/trips`, {
-        method: isEdit ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-      });
-      const json = await res.json();
-      if (!json.success) {
-        setError(json.error?.message || json.message || t(isEdit ? "trips.edit.failedUpdate" : "trips.new.failedCreate"));
+      await sendTripBody(body);
+    } catch { setError(t("trips.new.networkError")); } finally { setSubmitting(false); }
+  }
+
+  async function sendTripBody(body: any) {
+    const token = localStorage.getItem("seum_access_token");
+    const res = await fetch(isEdit ? `${API}/operations/trips/${tripId}` : `${API}/operations/trips`, {
+      method: isEdit ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json();
+    if (!json.success) {
+      // B17(1): never move leg times silently — show what will change and ask.
+      if (isEdit && json.error?.code === "LEG_TIME_CHANGES_CONFIRMATION_REQUIRED") {
+        const changes = json.error?.details?.changes;
+        setTimeChangePrompt({ body, changes: Array.isArray(changes) ? changes : [] });
         return;
       }
-      try { localStorage.removeItem(DRAFT_KEY); } catch {}
-      if (isEdit) {
-        // D5: show any pickup/schedule clashes found after flight recalculation
-        // on the trip detail page we are about to open.
-        if (tripId) {
-          storeTripScheduleWarnings(tripId, json.data?.scheduleWarnings);
-          // B2: tell the user whether the draft invoice followed the new price.
-          storeTripInvoiceSync(tripId, json.data?.invoiceSync);
-        }
-        router.push(`/dashboard/trips/${tripId}`);
-      } else {
-        router.push(`/dashboard/trips/${json.data.id}`);
+      setError(json.error?.message || json.message || t(isEdit ? "trips.edit.failedUpdate" : "trips.new.failedCreate"));
+      return;
+    }
+    setTimeChangePrompt(null);
+    try { localStorage.removeItem(DRAFT_KEY); } catch {}
+    if (isEdit) {
+      // D5: show any pickup/schedule clashes found after flight recalculation
+      // on the trip detail page we are about to open.
+      if (tripId) {
+        storeTripScheduleWarnings(tripId, json.data?.scheduleWarnings);
+        // B2: tell the user whether the draft invoice followed the new price.
+        storeTripInvoiceSync(tripId, json.data?.invoiceSync);
       }
-    } catch { setError(t("trips.new.networkError")); } finally { setSubmitting(false); }
+      router.push(`/dashboard/trips/${tripId}`);
+    } else {
+      router.push(`/dashboard/trips/${json.data.id}`);
+    }
+  }
+
+  async function confirmTimeChanges() {
+    if (!timeChangePrompt) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      await sendTripBody({ ...timeChangePrompt.body, confirmLegTimeChanges: true });
+    } catch {
+      setError(t("trips.new.networkError"));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   if (loadingData) return <div className={styles.page}><p>{t("common.loading")}</p></div>;
@@ -1027,6 +1053,47 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             </div>
           )}
         </div>
+
+        {timeChangePrompt && (
+          <div
+            role="alert"
+            style={{
+              border: "1px solid #f59e0b", background: "#fffbeb", borderRadius: 8,
+              padding: 12, marginTop: 12, fontSize: 12,
+            }}
+          >
+            <strong style={{ display: "block", marginBottom: 4 }}>{t("trips.edit.timeChangesTitle")}</strong>
+            <p style={{ margin: "0 0 8px" }}>{t("trips.edit.timeChangesDesc")}</p>
+            <ul style={{ margin: "0 0 10px", paddingInlineStart: 18 }}>
+              {timeChangePrompt.changes.map((c: any, i: number) => (
+                <li key={c.legId || i} style={{ marginBottom: 2 }}>
+                  <strong>{c.legCode || `${c.origin} → ${c.destination}`}</strong>
+                  {c.legCode ? ` ${c.origin} → ${c.destination}: ` : ": "}
+                  {`${c.before?.legDate || "—"} ${c.before?.departureTime || "—"} → ${c.after?.legDate || "—"} ${c.after?.departureTime || "—"}`}
+                  {c.assigned ? ` (${t("trips.edit.timeChangeAssigned")})` : ""}
+                </li>
+              ))}
+            </ul>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={() => setTimeChangePrompt(null)}
+                disabled={submitting}
+              >
+                {t("trips.edit.timeChangesCancel")}
+              </button>
+              <button
+                type="button"
+                className={styles.submitBtn}
+                onClick={confirmTimeChanges}
+                disabled={submitting}
+              >
+                {t("trips.edit.timeChangesConfirm")}
+              </button>
+            </div>
+          </div>
+        )}
 
         {draftNote && !isEdit && (
           <div className={styles.draftNote}>

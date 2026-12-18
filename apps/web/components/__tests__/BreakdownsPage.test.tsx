@@ -366,6 +366,41 @@ describe("BreakdownsPage", () => {
     });
   });
 
+  it("shows a readable trip label without an empty route (B17)", async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/maintenance/breakdowns")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BREAKDOWNS, meta: { total: 2 } }) });
+      }
+      if (url.includes("/fleet/buses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BUSES }) });
+      }
+      if (url.includes("/operations/trips")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: [{
+              id: "t35", tripNumber: "TR-2026-0035", tripTitle: "Umrah group",
+              origin: null, destination: null, scheduledDate: "2026-12-20",
+            }],
+          }),
+        });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<BreakdownsPage />);
+    await waitFor(() => expect(screen.getByText("Report Breakdown")).toBeDefined());
+    fireEvent.click(screen.getByText("Report Breakdown"));
+
+    await waitFor(() => {
+      const tripSelect = document.querySelector('select[name="trip_id"]') as HTMLSelectElement;
+      const options = Array.from(tripSelect.options).map((o) => o.textContent);
+      expect(options).toContain("TR-2026-0035 — Umrah group");
+      expect(options.some((o) => o?.includes("→"))).toBe(false);
+      expect(options).toContain("Select a trip (optional)");
+    });
+  });
+
   it("shows empty state when no breakdowns", async () => {
     mockFetch.mockImplementation((url: string) => {
       if (url.includes("/maintenance/breakdowns")) {

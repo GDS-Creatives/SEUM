@@ -882,6 +882,84 @@ const legTimeKey = (value: any): string | null => {
   return time.slice(0, 5) || null;
 };
 
+/** Shared incoming→existing leg matcher (apply + B17 time-change preview). */
+function matchIncomingLeg(existingLegs: any[], used: Set<string>, leg: any) {
+  const sameDate = (a: any, b: any) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
+  const incomingId = leg.id || leg.legId;
+  let match = incomingId
+    ? existingLegs.find((e) => e.id === incomingId && !used.has(e.id))
+    : null;
+  if (!match && leg.srcId) {
+    match = existingLegs.find((e) => e.src_id && e.src_id === leg.srcId && !used.has(e.id));
+  }
+  if (!match && leg.autoSig) {
+    match = existingLegs.find((e) => e.auto_sig && e.auto_sig === leg.autoSig && !used.has(e.id));
+  }
+  if (!match && leg.autoKey) {
+    match = existingLegs.find((e) => e.auto_key && e.auto_key === leg.autoKey && !used.has(e.id));
+  }
+  if (!match && leg.autoKey) {
+    const wanted = autoKeyIdentity(leg.autoKey);
+    if (wanted) {
+      match = existingLegs.find((e) => !used.has(e.id) && e.auto_key && autoKeyIdentity(e.auto_key) === wanted);
+    }
+  }
+  if (!match) {
+    match = existingLegs.find((e) =>
+      !used.has(e.id)
+      && (e.route_type || null) === (leg.routeType || null)
+      && e.origin === leg.origin
+      && e.destination === leg.destination
+      && sameDate(e.leg_date, leg.legDate)
+    );
+  }
+  return match;
+}
+
+/** B17(1): compute leg pickup/date moves before anything is written. */
+async function previewTripLegTimeChanges(
+  tenantId: string,
+  tripId: string,
+  incomingLegs: any[],
+): Promise<Array<TripLegChange & { assigned: boolean }>> {
+  const existingLegs = await query<any>(
+    `SELECT tl.id, tl.leg_no, tl.leg_code, tl.src_id, tl.auto_key, tl.auto_sig, tl.origin, tl.destination,
+            tl.leg_date, tl.departure_time, tl.arrival_time, tl.route_type, tl.status,
+            (SELECT COUNT(*)::int FROM trip_leg_assignments a WHERE a.trip_leg_id = tl.id) AS assignment_count
+       FROM trip_legs tl WHERE tl.trip_id = $1 AND tl.tenant_id = $2 ORDER BY tl.leg_no`,
+    [tripId, tenantId]
+  );
+  const used = new Set<string>();
+  const changes: Array<TripLegChange & { assigned: boolean }> = [];
+  for (const leg of incomingLegs || []) {
+    const match = matchIncomingLeg(existingLegs || [], used, leg);
+    if (!match) continue;
+    used.add(match.id);
+    const before = {
+      legDate: legDateKey(match.leg_date),
+      departureTime: legTimeKey(match.departure_time),
+      arrivalTime: legTimeKey(match.arrival_time),
+    };
+    const after = {
+      legDate: legDateKey(leg.legDate),
+      departureTime: legTimeKey(leg.departureTime),
+      arrivalTime: legTimeKey(leg.arrivalTime),
+    };
+    if (before.legDate !== after.legDate || before.departureTime !== after.departureTime) {
+      changes.push({
+        legId: match.id,
+        legCode: match.leg_code || null,
+        origin: leg.origin,
+        destination: leg.destination,
+        before,
+        after,
+        assigned: Number(match.assignment_count || 0) > 0,
+      });
+    }
+  }
+  return changes;
+}
+
 /**
  * Merge incoming legs into the trip by identity/source instead of deleting the
  * whole set. Existing IDs survive whenever the same leg is still present, so
@@ -919,45 +997,12 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
       return Math.max(max, suffix ? Number(suffix[1]) : Number(leg.leg_no || 0));
     }, 0) + 1;
 
-    const sameDate = (a: any, b: any) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
-    const findMatch = (leg: any) => {
-      const incomingId = leg.id || leg.legId;
-      let match = incomingId
-        ? existingLegs.find((e) => e.id === incomingId && !used.has(e.id))
-        : null;
-      if (!match && leg.srcId) {
-        match = existingLegs.find((e) => e.src_id && e.src_id === leg.srcId && !used.has(e.id));
-      }
-      if (!match && leg.autoSig) {
-        match = existingLegs.find((e) => e.auto_sig && e.auto_sig === leg.autoSig && !used.has(e.id));
-      }
-      if (!match && leg.autoKey) {
-        match = existingLegs.find((e) => e.auto_key && e.auto_key === leg.autoKey && !used.has(e.id));
-      }
-      if (!match && leg.autoKey) {
-        const wanted = autoKeyIdentity(leg.autoKey);
-        if (wanted) {
-          match = existingLegs.find((e) => !used.has(e.id) && e.auto_key && autoKeyIdentity(e.auto_key) === wanted);
-        }
-      }
-      if (!match) {
-        match = existingLegs.find((e) =>
-          !used.has(e.id)
-          && (e.route_type || null) === (leg.routeType || null)
-          && e.origin === leg.origin
-          && e.destination === leg.destination
-          && sameDate(e.leg_date, leg.legDate)
-        );
-      }
-      return match;
-    };
-
     for (let i = 0; i < incoming.length; i++) {
       const leg = incoming[i] as any;
       const legVehicleType = leg.vehicleType ?? parent?.vehicle_type ?? null;
       const legPax = leg.paxPlanned ?? leg.passengerCount ?? parent?.no_of_pax ?? null;
       const legVehiclesRequired = leg.requiredVehicleCount ?? requiredVehiclesForPax(legPax, legVehicleType);
-      const match = findMatch(leg);
+      const match = matchIncomingLeg(existingLegs, used, leg);
       if (match) {
         used.add(match.id);
         const before = {
@@ -1200,6 +1245,20 @@ export async function updateTrip(
         toLegDrafts(input.legs),
         (existing as any).flights,
         settings?.timezone || 'Asia/Riyadh',
+      );
+    }
+
+    // B17(1): never move a leg (especially an assigned one) silently. The
+    // client must review the exact before/after times and resubmit with
+    // `confirmLegTimeChanges: true` before any row is written.
+    const timeChanges = await previewTripLegTimeChanges(tenantId, tripId, legsToApply);
+    if (timeChanges.length > 0 && !(input as any).confirmLegTimeChanges) {
+      throw new CodedError(
+        'LEG_TIME_CHANGES_CONFIRMATION_REQUIRED',
+        409,
+        'Leg pickup times will change. Review the new times and confirm before saving.',
+        undefined,
+        { changes: timeChanges },
       );
     }
 

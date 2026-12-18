@@ -31,6 +31,7 @@ interface TripSettings {
   fatooraApiUrl: string | null;
   fatooraClientId: string | null;
   fatooraClientSecret: string | null;
+  fatooraClientSecretSet?: boolean;
   fatooraEnvironment: "sandbox" | "production";
   timezone: string;
 }
@@ -490,8 +491,9 @@ export default function CompanySettingsPage() {
               <TextField
                 id="fatoora-client-secret"
                 label={t("settings.trip.fatoora.clientSecret")}
-                value={null}
-                type="password"
+                value={form.fatooraClientSecretSet
+                  ? t("settings.trip.fatoora.secretSet")
+                  : t("settings.trip.fatoora.secretNotSet")}
                 disabled
                 onChange={(value) => update({ fatooraClientSecret: value })}
               />

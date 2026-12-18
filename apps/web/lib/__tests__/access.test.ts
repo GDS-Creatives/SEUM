@@ -74,6 +74,18 @@ const labels = (caps: string[]) =>
   visibleSections(caps).flatMap((section) => section.items.map((i) => i.label));
 
 describe("visibleSections", () => {
+  it("hides platform-only links from a company admin (B17)", () => {
+    const items = labels(COMPANY_ADMIN);
+    expect(items).not.toContain("Platform Dashboard");
+    expect(items).not.toContain("Companies");
+    expect(items).not.toContain("Subscriptions");
+    expect(items).not.toContain("Archived");
+    // Plans stay visible because planRead really can open them (no redirect).
+    expect(items).toContain("Plans");
+    expect(canAccess(COMPANY_ADMIN, "/dashboard/plans")).toBe(true);
+    expect(canAccess(COMPANY_ADMIN, "/dashboard/companies")).toBe(false);
+  });
+
   it("gives company admin the Finance and HR sections", () => {
     const keys = visibleSections(COMPANY_ADMIN).map((s) => s.key);
     expect(keys).toContain("finance");

@@ -165,6 +165,52 @@ describe("TripForm rate-card suggestion (B6)", () => {
     });
   });
 
+  it("shows leg time changes and asks before saving (B17)", async () => {
+    const patches: any[] = [];
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes("/operations/trips/trip-35") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        patches.push(body);
+        if (!body.confirmLegTimeChanges) {
+          return reply({
+            success: false,
+            error: {
+              code: "LEG_TIME_CHANGES_CONFIRMATION_REQUIRED",
+              message: "Leg pickup times will change.",
+              details: {
+                changes: [{
+                  legId: "l1", legCode: "TR-2026-0035-S1", origin: "Jeddah", destination: "Makkah",
+                  before: { legDate: "2026-12-20", departureTime: "11:30", arrivalTime: null },
+                  after: { legDate: "2026-12-20", departureTime: "11:20", arrivalTime: null },
+                  assigned: true,
+                }],
+              },
+            },
+          }, false);
+        }
+        return reply({ success: true, data: { id: "trip-35" } });
+      }
+      if (u.includes("/operations/trips/trip-35")) return reply({ success: true, data: { trip: trip35 } });
+      if (u.includes("/agents")) return reply({ success: true, data: [] });
+      if (u.includes("/settings/company")) return reply({ success: true, data: {} });
+      return reply({ success: true, data: [] });
+    });
+
+    render(<TripForm mode="edit" tripId="trip-35" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByText("Pickup times will change")).toBeInTheDocument();
+    expect(screen.getByText(/11:30 → 2026-12-20 11:20 \(assigned\)/)).toBeInTheDocument();
+    expect(patches).toHaveLength(1);
+    expect(patches[0].confirmLegTimeChanges).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save with new times" }));
+
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1].confirmLegTimeChanges).toBe(true);
+  });
+
   it("shows a price-preview error next to the suggestion button", async () => {
     previewResponse = () => reply({
       success: false,

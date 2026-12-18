@@ -29,6 +29,7 @@ import {
   readStoredUser,
   roleLabel,
   storedCapabilities,
+  visibleSections,
 } from "@/lib/access";
 import {
   useLanguage,
@@ -155,11 +156,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     router.push("/login");
   }
 
-  const capabilities = useMemo(() => getCapabilitiesFromUser(), []);
+  const [capabilitiesVersion, setCapabilitiesVersion] = useState(0);
+  const capabilities = useMemo(() => getCapabilitiesFromUser(), [capabilitiesVersion]);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
   // Render every non-placeholder nav section on the initial (server) render so the
   // sidebar HTML matches between server and client. Capabilities come from
   // localStorage (client-only), so filtering by them here causes a hydration
-  // mismatch on every refresh. The route guard below still protects page access.
+  // mismatch on every refresh. After mount, B17(3): hide items the role cannot
+  // open instead of showing links that only redirect.
   const allSections = useMemo(() => {
     const seen = new Set<string>();
     return NAV_SECTIONS.map((section) => ({
@@ -172,6 +177,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       }),
     }));
   }, []);
+  const sections = mounted ? visibleSections(capabilities) : allSections;
   const user = useMemo(() => getUserFromStorage(), []);
   const { lang, toggleLang, t } = useLanguage();
   const roleLabel = useMemo(() => getRoleLabelFromUser(lang), [lang]);
@@ -197,6 +203,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         const fresh = data.data;
         const stored = readStoredUser();
         localStorage.setItem("seum_user", JSON.stringify({ ...stored, ...fresh }));
+        setCapabilitiesVersion((v) => v + 1);
       } catch {
         /* keep the cached capabilities */
       }
@@ -248,7 +255,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
         {/* Navigation */}
         <nav className={styles.sidebarNav}>
-          {allSections.map((section) => (
+          {sections.map((section) => (
             <div key={section.key} className={styles.navSection}>
               <span className={styles.navSectionLabel}>{navSectionLabel(section.key, section.label, lang)}</span>
               {section.items.map((item) => {

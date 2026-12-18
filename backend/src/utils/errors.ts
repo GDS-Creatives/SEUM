@@ -53,7 +53,9 @@ export class CodedError extends AppError {
     public code: string,
     statusCode: number,
     message: string,
-    errors?: { field?: string; message: string }[]
+    errors?: { field?: string; message: string }[],
+    /** Structured machine-readable payload (e.g. leg time changes). */
+    public details?: unknown,
   ) {
     super(statusCode, message, errors);
     this.name = 'CodedError';

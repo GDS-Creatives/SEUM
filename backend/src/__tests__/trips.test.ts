@@ -211,6 +211,7 @@ describe("createTrip", () => {
         { origin: "Jeddah", destination: "Madinah", legDate: "2026-08-01" },
         { origin: "Madinah", destination: "Makkah", legDate: "2026-08-03" },
       ],
+      confirmLegTimeChanges: true,
     } as any);
     expect(legInserts).toHaveLength(0);
     expect(legUpdates).toHaveLength(2);
@@ -246,6 +247,7 @@ describe("createTrip", () => {
         { origin: "Madinah", destination: "Makkah", legDate: "2026-08-02", routeType: "transfer", srcId: "hotel:checkout" },
         { origin: "Madinah", destination: "Jeddah", legDate: "2026-08-03", routeType: "departure", srcId: "flight:departure", autoSig: "d" },
       ],
+      confirmLegTimeChanges: true,
     } as any);
     expect(legUpdates.map((u) => u[20])).toEqual(["leg-1", "leg-2"]);
     expect(legInserts).toHaveLength(1);
@@ -309,6 +311,7 @@ describe("createTrip", () => {
         { origin: "D", destination: "E", legDate: "2026-08-04", routeType: "transfer" },
         { origin: "E", destination: "F", legDate: "2026-08-05", routeType: "transfer" },
       ],
+      confirmLegTimeChanges: true,
     } as any);
 
     expect(parkedNegative).toBe(true);

@@ -878,7 +878,7 @@ export async function generateQuotationPdf(
       throw new CodedError(
         'ZATCA_SELLER_CONFIG_REQUIRED',
         422,
-        'Seller legal name and VAT number must be configured in Trip Settings before generating a ZATCA QR code.',
+        'Seller legal name and VAT number must be configured by SEUM Super Admin before generating a ZATCA QR code.',
       );
     }
 
@@ -914,7 +914,7 @@ export async function generateQuotationPdf(
       throw new CodedError(
         'ZATCA_SELLER_CONFIG_REQUIRED',
         422,
-        'Seller legal name and VAT number must be configured in Trip Settings before generating ZATCA XML.',
+        'Seller legal name and VAT number must be configured by SEUM Super Admin before generating ZATCA XML.',
       );
     }
 

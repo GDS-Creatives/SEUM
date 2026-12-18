@@ -565,7 +565,7 @@ describe('updateTrip — server-side leg recalculation', () => {
       date: '2026-12-20', time: '13:30', flightType: 'arrival',
     }];
 
-    await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR);
+    await updateTrip(TID, TRIP_ID, { flights: newFlights, confirmLegTimeChanges: true } as any, ACTOR);
 
     // Fresh arrival leg: 13:30 + JED 90 min = 15:00 local (12:00 UTC); landing 10:30 UTC.
     const legUpdates = legUpdateCalls();
@@ -633,7 +633,7 @@ describe('updateTrip — server-side leg recalculation', () => {
       date: '2026-12-20', time: '13:30', flightType: 'arrival',
     }];
 
-    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR);
+    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights, confirmLegTimeChanges: true } as any, ACTOR);
 
     expect(result.scheduleWarnings).toHaveLength(2);
     expect(result.scheduleWarnings.map((w: any) => w.code).sort()).toEqual(['bus_clash', 'driver_clash']);
@@ -649,8 +649,30 @@ describe('updateTrip — server-side leg recalculation', () => {
       date: '2026-12-20', time: '13:30', flightType: 'arrival',
     }];
 
-    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR);
+    const result: any = await updateTrip(TID, TRIP_ID, { flights: newFlights, confirmLegTimeChanges: true } as any, ACTOR);
     expect(result.scheduleWarnings).toBeUndefined();
+  });
+
+  it('requires confirmation before moving leg times and flags assigned legs (B17)', async () => {
+    setupTripUpdate();
+    const newFlights = [{
+      _key: 'fl-arr', flightNo: 'SV100', airline: 'Saudia', from: 'Cairo', to: 'Jeddah',
+      date: '2026-12-20', time: '13:30', flightType: 'arrival',
+    }];
+
+    const err = await updateTrip(TID, TRIP_ID, { flights: newFlights } as any, ACTOR).catch((e) => e);
+
+    expect(err).toMatchObject({ code: 'LEG_TIME_CHANGES_CONFIRMATION_REQUIRED', statusCode: 409 });
+    expect(err.details.changes).toEqual([
+      expect.objectContaining({
+        legId: 'leg-arr', legCode: 'TR-2026-0001-S1', assigned: true,
+        before: expect.objectContaining({ legDate: '2026-12-20', departureTime: '10:30' }),
+        after: expect.objectContaining({ legDate: '2026-12-20', departureTime: '15:00' }),
+      }),
+    ]);
+    // Nothing was written: no leg updates and no trip field update.
+    expect(legUpdateCalls()).toHaveLength(0);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips SET'))).toBe(false);
   });
 });
 

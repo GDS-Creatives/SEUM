@@ -53,6 +53,7 @@ describe('C1 — seller and ZATCA details are Super Admin only', () => {
       fatooraApiUrl: 'https://fatoora.example/api',
       fatooraClientId: 'client-1',
       fatooraClientSecret: null,
+      fatooraClientSecretSet: true,
       fatooraEnvironment: 'production',
     });
     expect(JSON.stringify(response)).not.toContain('stored-secret-must-not-leak');
@@ -67,8 +68,19 @@ describe('C1 — seller and ZATCA details are Super Admin only', () => {
     await handler(fakeReq({ trip: { vatRate: 15 } }, ['company_admin']), res, next);
 
     expect(res.json.mock.calls[0][0].data.trip.fatooraClientSecret).toBeNull();
+    expect(res.json.mock.calls[0][0].data.trip.fatooraClientSecretSet).toBe(true);
     expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain('stored-secret-must-not-leak');
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it('reports an unset Fatoora secret without inventing one', async () => {
+    mockGet.mockResolvedValue({ trip: { fatooraClientSecret: null } });
+    const res = fakeRes();
+
+    await getHandler(fakeReq({}, ['company_admin']), res, jest.fn());
+
+    expect(res.json.mock.calls[0][0].data.trip.fatooraClientSecret).toBeNull();
+    expect(res.json.mock.calls[0][0].data.trip.fatooraClientSecretSet).toBe(false);
   });
 
   it('strips seller and Fatoora fields for a company admin', () => {

@@ -41,6 +41,18 @@ function heatColor(strength: number) {
   return `hsl(${hue}, 82%, ${52 - strength * 18}%)`;
 }
 
+/** B17(5): trip options must never show an empty "TR-… — → …" route. */
+function tripOptionLabel(trip: any): string {
+  const route = trip.routeName
+    || (trip.origin && trip.destination ? `${trip.origin} → ${trip.destination}` : null)
+    || trip.tripTitle
+    || trip.agent
+    || trip.agentName
+    || trip.scheduledDate
+    || "";
+  return `${trip.tripNumber || trip.id}${route ? ` — ${route}` : ""}`;
+}
+
 export default function BreakdownsPage() {
   const { lang, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<"list" | "report" | "heatmap">("list");
@@ -513,7 +525,7 @@ export default function BreakdownsPage() {
               <label>{t("maintenance.breakdowns.formTrip")}</label>
               <select name="trip_id" value={form.trip_id} onChange={(e) => setForm({ ...form, trip_id: e.target.value })}>
                 <option value="">{t("maintenance.breakdowns.phTrip")}</option>
-                {trips.map((t: any) => <option key={t.id} value={t.id}>{t.tripNumber || t.id} — {t.origin || ""} → {t.destination || t.tripTitle || ""}</option>)}
+                {trips.map((t: any) => <option key={t.id} value={t.id}>{tripOptionLabel(t)}</option>)}
               </select>
             </div>
             <div className={styles.field}>
