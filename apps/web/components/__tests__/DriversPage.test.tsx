@@ -55,6 +55,25 @@ describe("DriversPage", () => {
     expect(screen.getByText("Add your first driver to get started")).toBeTruthy();
   });
 
+  it("shows expired and expiring licence and medical dates in Expiry Alerts (B5)", async () => {
+    mockDriversList([
+      { id: "d1", name: "Ahmed Farouk", email: "ahmed.f@test.com", employeeCode: "EMP-010", status: "active" },
+      { id: "d2", name: "Mohammed Ali", email: "m.ali@test.com", employeeCode: "EMP-011", status: "active" },
+    ], 2);
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: [{ id: "d1", licenseExpiry: "2026-09-20" }] }),
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: [{ id: "d2", medicalFitnessExpiry: "2025-12-31" }] }),
+    });
+
+    render(<DriversPage />);
+    expect(await screen.findByText(/License expired/)).toBeTruthy();
+    expect(screen.getByText(/Medical expired/)).toBeTruthy();
+  });
+
   it("filters drivers by search on Enter", async () => {
     mockDriversList(mockDrivers);
     mockEmptyAlerts();

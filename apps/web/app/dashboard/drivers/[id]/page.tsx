@@ -139,8 +139,14 @@ export default function DriverProfilePage() {
         </a>
       </div>
 
+      {licDays !== null && licDays <= 0 && (
+        <div className={styles.expiryBanner}><AlertTriangle size={14} /> {t("drivers.profile.licenseExpiredOn")} {formatDate(driver.licenseExpiry, lang)}</div>
+      )}
       {licDays !== null && licDays <= 30 && licDays > 0 && (
         <div className={styles.expiryBanner}><AlertTriangle size={14} /> {t("drivers.profile.licenseExpiresIn")} {licDays} {licDays !== 1 ? t("drivers.profile.dayPl") : t("drivers.profile.daySg")} ({formatDate(driver.licenseExpiry, lang)})</div>
+      )}
+      {medDays !== null && medDays <= 0 && (
+        <div className={styles.expiryBanner}><AlertTriangle size={14} /> {t("drivers.profile.medicalExpiredOn")} {formatDate(driver.medicalFitnessExpiry, lang)}</div>
       )}
       {medDays !== null && medDays <= 30 && medDays > 0 && (
         <div className={styles.expiryBanner}><AlertTriangle size={14} /> {t("drivers.profile.medicalExpiresIn")} {medDays} {medDays !== 1 ? t("drivers.profile.dayPl") : t("drivers.profile.daySg")} ({formatDate(driver.medicalFitnessExpiry, lang)})</div>

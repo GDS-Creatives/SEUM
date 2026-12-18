@@ -322,7 +322,6 @@ export async function getExpiringLicenses(tenantId: string, days?: number) {
      WHERE d.tenant_id = $1 AND d.deleted_at IS NULL AND d.status = 'active'
        AND d.license_expiry IS NOT NULL
        AND d.license_expiry <= CURRENT_DATE + $2::integer
-       AND d.license_expiry >= CURRENT_DATE
      ORDER BY d.license_expiry`,
     [tenantId, warningDays]
   );
@@ -339,7 +338,6 @@ export async function getExpiringMedicalFitness(tenantId: string, days?: number)
      WHERE d.tenant_id = $1 AND d.deleted_at IS NULL AND d.status = 'active'
        AND d.medical_fitness_expiry IS NOT NULL
        AND d.medical_fitness_expiry <= CURRENT_DATE + $2::integer
-       AND d.medical_fitness_expiry >= CURRENT_DATE
      ORDER BY d.medical_fitness_expiry`,
     [tenantId, warningDays]
   );

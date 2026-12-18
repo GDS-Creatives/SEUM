@@ -54,6 +54,7 @@ const activeDriver = (id = DRIVER_A, over: Record<string, unknown> = {}) => ({
   driver_id: `drv-${id}`,
   driver_status: 'active',
   license_expiry: '2030-01-01',
+  medical_fitness_expiry: '2030-01-01',
   ...over,
 });
 
@@ -252,6 +253,13 @@ describe('leg status transitions — driver and bus checks', () => {
     expect(
       await refusal(workflow.assertLegTransition(TID, baseLeg(), { status: 'en_route' }, DISPATCHER))
     ).toBe('DRIVER_LICENSE_EXPIRED');
+  });
+
+  it('refuses a driver with an expired medical fitness certificate', async () => {
+    mockDb({ drivers: [activeDriver(DRIVER_A, { medical_fitness_expiry: '2025-12-31' })] });
+    expect(
+      await refusal(workflow.assertLegTransition(TID, baseLeg(), { status: 'en_route' }, DISPATCHER))
+    ).toBe('DRIVER_MEDICAL_EXPIRED');
   });
 
   it('refuses a driver on approved leave covering the leg date', async () => {

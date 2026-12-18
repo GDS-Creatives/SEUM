@@ -46,6 +46,9 @@ interface DriverOption {
   conflictingLeg?: string | null;
   licenseStatus?: string;
   licenseLabel?: string | null;
+  medicalFitnessExpiry?: string | null;
+  medicalStatus?: string;
+  medicalLabel?: string | null;
 }
 
 interface BulkResult {
@@ -184,9 +187,19 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
           conflictingLeg: d.conflictingLeg || null,
           licenseStatus: d.licenseStatus,
           licenseLabel: d.licenseLabel || null,
+          medicalFitnessExpiry: d.medicalFitnessExpiry || null,
+          medicalStatus: d.medicalStatus,
+          medicalLabel: d.medicalLabel || null,
         };
         const prev = driverMap.get(next.id);
-        driverMap.set(next.id, prev ? { ...next, availability: worstDriverStatus(prev.availability, next.availability) } : next);
+        driverMap.set(next.id, prev ? {
+          ...next,
+          availability: worstDriverStatus(prev.availability, next.availability),
+          licenseStatus: prev.licenseStatus === "expired" ? prev.licenseStatus : (next.licenseStatus || prev.licenseStatus),
+          licenseLabel: prev.licenseStatus === "expired" ? prev.licenseLabel : (next.licenseLabel || prev.licenseLabel),
+          medicalStatus: prev.medicalStatus === "expired" ? prev.medicalStatus : (next.medicalStatus || prev.medicalStatus),
+          medicalLabel: prev.medicalStatus === "expired" ? prev.medicalLabel : (next.medicalLabel || prev.medicalLabel),
+        } : next);
       });
       setDrivers(Array.from(driverMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
     } catch {
@@ -209,8 +222,13 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
   function driverBlocked(driver: DriverOption): boolean {
     return (
       driver.availability !== "available" ||
-      driver.licenseStatus === "expired"
+      driver.licenseStatus === "expired" ||
+      driver.medicalStatus === "expired"
     );
+  }
+
+  function isExpiringSoon(status?: string): boolean {
+    return status === "expiring" || status === "expiring_soon";
   }
 
   function busStatusLabel(bus: BusOption): string | null {
@@ -238,8 +256,14 @@ export default function BulkAssignModal({ open, onClose, tripId, legs, onAssigne
     if (driver.availability === "expired" || driver.licenseStatus === "expired") {
       return driver.licenseLabel || t("trips.dispatch.driverLicenseExpired");
     }
-    if (driver.licenseStatus === "expiring" && driver.licenseLabel) {
+    if (driver.medicalStatus === "expired") {
+      return driver.medicalLabel || t("trips.dispatch.driverMedicalExpired");
+    }
+    if (isExpiringSoon(driver.licenseStatus) && driver.licenseLabel) {
       return driver.licenseLabel;
+    }
+    if (isExpiringSoon(driver.medicalStatus) && driver.medicalLabel) {
+      return driver.medicalLabel;
     }
     return t("trips.dispatch.available");
   }

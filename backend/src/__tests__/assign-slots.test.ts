@@ -155,6 +155,39 @@ describe('assignLegSlots', () => {
     expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips'))).toBe(true);
   });
 
+  it('rejects a driver whose medical fitness has expired (B14)', async () => {
+    const baseQ1 = mockQ1.getMockImplementation();
+    mockQ1.mockImplementation((sql: string, params?: any[]) => {
+      if (String(sql).includes('FROM users u')) {
+        return { ...activeDriver(), medical_fitness_expiry: '2025-12-31' };
+      }
+      return baseQ1?.(sql, params);
+    });
+
+    await expect(
+      assignLegSlots(TID, 'leg-1', {
+        slots: [
+          { slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A },
+          { slotIndex: 1, busId: 'bus-2', driverId: DRIVER_B },
+        ],
+      }, { userId: 'dispatcher-1', roles: ['operations_manager'] }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Medical fitness expired'),
+    });
+  });
+
+  it('classifies expired and expiring medical fitness like a licence', () => {
+    const { medicalFitnessStatus } = require('../services/tripLegService');
+    const past = new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10);
+    const soon = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+    const later = new Date(Date.now() + 200 * 864e5).toISOString().slice(0, 10);
+    expect(medicalFitnessStatus(past).status).toBe('expired');
+    expect(medicalFitnessStatus(soon).status).toBe('expiring_soon');
+    expect(medicalFitnessStatus(later).status).toBe('valid');
+    expect(medicalFitnessStatus(null).status).toBe('missing');
+  });
+
   it('rejects partial slots without override reason', async () => {
     await expect(
       assignLegSlots(TID, 'leg-1', {

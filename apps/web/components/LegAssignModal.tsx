@@ -26,6 +26,9 @@ interface DriverOption {
   conflictingLeg?: string | null;
   licenseStatus?: string;
   licenseLabel?: string | null;
+  medicalFitnessExpiry?: string | null;
+  medicalStatus?: string;
+  medicalLabel?: string | null;
 }
 
 interface SlotState {
@@ -188,6 +191,9 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             conflictingLeg: d.conflictingLeg || null,
             licenseStatus: d.licenseStatus,
             licenseLabel: d.licenseLabel || null,
+            medicalFitnessExpiry: d.medicalFitnessExpiry || null,
+            medicalStatus: d.medicalStatus,
+            medicalLabel: d.medicalLabel || null,
           }))
         );
       }
@@ -206,8 +212,13 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
       driver.availability === "busy" ||
       driver.availability === "on_leave" ||
       driver.availability === "expired" ||
-      driver.licenseStatus === "expired"
+      driver.licenseStatus === "expired" ||
+      driver.medicalStatus === "expired"
     );
+  }
+
+  function isExpiringSoon(status?: string): boolean {
+    return status === "expiring" || status === "expiring_soon";
   }
 
   function busStatusLabel(bus: BusOption): string | null {
@@ -237,8 +248,14 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     if (driver.availability === "expired" || driver.licenseStatus === "expired") {
       return driver.licenseLabel || t("trips.dispatch.driverLicenseExpired");
     }
-    if (driver.licenseStatus === "expiring" && driver.licenseLabel) {
+    if (driver.medicalStatus === "expired") {
+      return driver.medicalLabel || t("trips.dispatch.driverMedicalExpired");
+    }
+    if (isExpiringSoon(driver.licenseStatus) && driver.licenseLabel) {
       return driver.licenseLabel;
+    }
+    if (isExpiringSoon(driver.medicalStatus) && driver.medicalLabel) {
+      return driver.medicalLabel;
     }
     return t("trips.dispatch.available");
   }
@@ -256,6 +273,10 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     }
     if (driver && driverBlocked(driver)) {
       w.push(driverStatusLabel(driver));
+    }
+    if (driver && !driverBlocked(driver)) {
+      if (isExpiringSoon(driver.licenseStatus) && driver.licenseLabel) w.push(driver.licenseLabel);
+      if (isExpiringSoon(driver.medicalStatus) && driver.medicalLabel) w.push(driver.medicalLabel);
     }
 
     if (bus && driver) {

@@ -236,7 +236,7 @@ async function loadPlanContext(tenantId: string, date: string): Promise<PlanCont
   // Drivers: active users with the driver role, approved leaves and expired licences block.
   const driverRows = await query<any>(
     `SELECT DISTINCT u.id, u.name,
-            d.id AS driver_row_id, d.license_expiry
+            d.id AS driver_row_id, d.license_expiry, d.medical_fitness_expiry
        FROM users u
        JOIN user_roles ur ON ur.user_id = u.id
        JOIN roles r ON r.id = ur.role_id
@@ -258,10 +258,12 @@ async function loadPlanContext(tenantId: string, date: string): Promise<PlanCont
   const today = todayIso();
   const drivers: EngineDriver[] = (driverRows || []).map((row: any) => {
     const licenseExpiry = row.license_expiry ? String(row.license_expiry).slice(0, 10) : null;
+    const medicalExpiry = row.medical_fitness_expiry ? String(row.medical_fitness_expiry).slice(0, 10) : null;
     const leave = row.driver_row_id ? leaveByDriver.get(row.driver_row_id) : null;
     let blockedReason: string | null = null;
     if (leave) blockedReason = `on approved ${leave.leave_type || 'leave'} leave`;
     else if (licenseExpiry && licenseExpiry < today) blockedReason = `license expired on ${licenseExpiry}`;
+    else if (medicalExpiry && medicalExpiry < today) blockedReason = `medical fitness expired on ${medicalExpiry}`;
     return {
       id: row.id,
       name: row.name,

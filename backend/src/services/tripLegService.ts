@@ -158,6 +158,19 @@ export function licenseStatus(expiry: string | null | undefined): {
   return { status: 'valid', label: `License valid until ${expiry}` };
 }
 
+/** Medical fitness is treated like the licence: expired blocks assignment. */
+export function medicalFitnessStatus(expiry: string | null | undefined): {
+  status: 'valid' | 'expiring_soon' | 'expired' | 'missing';
+  label: string;
+} {
+  if (!expiry) return { status: 'missing', label: 'No medical fitness expiry on file' };
+  const today = new Date().toISOString().slice(0, 10);
+  if (expiry < today) return { status: 'expired', label: `Medical fitness expired on ${expiry}` };
+  const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  if (expiry <= soon) return { status: 'expiring_soon', label: `Medical fitness expires on ${expiry}` };
+  return { status: 'valid', label: `Medical fitness valid until ${expiry}` };
+}
+
 /**
  * A leg is fully assigned when every required vehicle is assigned AND each one
  * has a driver. This is the single definition used by the leg view, the
@@ -1211,6 +1224,7 @@ interface DriverRow {
   license_number: string | null;
   license_expiry: string | null;
   license_category: string | null;
+  medical_fitness_expiry: string | null;
   driver_status: string | null;
 }
 
@@ -1231,6 +1245,7 @@ export async function getDriverAvailability(tenantId: string, params: DriverAvai
   const drivers = await query<DriverRow>(
     `SELECT DISTINCT u.id, u.name, u.email,
             d.id AS driver_id, d.license_number, d.license_expiry, d.license_category,
+            d.medical_fitness_expiry,
             d.status AS driver_status
        FROM users u
        JOIN user_roles ur ON ur.user_id = u.id
@@ -1279,6 +1294,7 @@ export async function getDriverAvailability(tenantId: string, params: DriverAvai
 
   const result = drivers.map((d) => {
     const license = licenseStatus(d.license_expiry);
+    const medical = medicalFitnessStatus(d.medical_fitness_expiry);
     const leave = d.driver_id ? leaveByDriver.get(d.driver_id) : null;
     const legConflict = legConflicts.find(
       (c) => c.driver_id === d.id && intervalsOverlap(
@@ -1314,6 +1330,9 @@ export async function getDriverAvailability(tenantId: string, params: DriverAvai
       licenseExpiry: d.license_expiry,
       licenseStatus: license.status,
       licenseLabel: license.label,
+      medicalFitnessExpiry: d.medical_fitness_expiry,
+      medicalStatus: medical.status,
+      medicalLabel: medical.label,
       driverStatus: d.driver_status,
       availability: status,
       conflictingLeg,
@@ -1457,6 +1476,7 @@ export async function getDriverCalendar(
     );
 
     const license = licenseStatus(d.license_expiry);
+    const medical = medicalFitnessStatus(d.medical_fitness_expiry);
 
     // Days in range that have at least one leg or leave → not "free".
     const busyDates = new Set<string>();
@@ -1481,6 +1501,9 @@ export async function getDriverCalendar(
       licenseExpiry: d.license_expiry,
       licenseStatus: license.status,
       licenseLabel: license.label,
+      medicalFitnessExpiry: d.medical_fitness_expiry,
+      medicalStatus: medical.status,
+      medicalLabel: medical.label,
       driverStatus: d.driver_status,
       legs: driverLegs.map((leg: any) => ({
         legId: leg.leg_id,
@@ -1797,13 +1820,20 @@ async function assertDriverAssignable(
   drivingRestOverrideReason?: string,
 ) {
   const driver = await queryOne<any>(
-    `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry
+    `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry, d.medical_fitness_expiry
        FROM users u
        LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
       WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active = true`,
     [driverId, tenantId],
   );
   if (!driver) throw new NotFoundError('Driver not found');
+
+  const driverMedical = medicalFitnessStatus(
+    driver.medical_fitness_expiry ? String(driver.medical_fitness_expiry).slice(0, 10) : null,
+  );
+  if (driverMedical.status === 'expired') {
+    throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${driverMedical.label}`);
+  }
 
   const availability = await getDriverAvailability(tenantId, {
     date: leg.leg_date,

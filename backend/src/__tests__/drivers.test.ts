@@ -130,4 +130,18 @@ describe('getExpiringLicenses', () => {
     const drivers = await getExpiringLicenses(TID, 30);
     expect(drivers).toHaveLength(1);
   });
+
+  it('includes already-expired licences and medical fitness in expiry alerts (B5)', async () => {
+    mockQuery.mockResolvedValue([]);
+    const { getExpiringLicenses, getExpiringMedicalFitness } = require('../services/driverService');
+    await getExpiringLicenses(TID, 30);
+    await getExpiringMedicalFitness(TID, 30);
+    const sqls = mockQuery.mock.calls.map((c: any[]) => String(c[0]));
+    const licSql = sqls.find((s) => s.includes('d.license_expiry IS NOT NULL'));
+    const medSql = sqls.find((s) => s.includes('d.medical_fitness_expiry IS NOT NULL'));
+    expect(licSql).toBeDefined();
+    expect(medSql).toBeDefined();
+    expect(licSql).not.toContain('>= CURRENT_DATE');
+    expect(medSql).not.toContain('>= CURRENT_DATE');
+  });
 });

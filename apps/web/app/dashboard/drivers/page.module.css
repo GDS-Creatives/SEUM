@@ -53,6 +53,7 @@
 
 .expiryChips { display: flex; gap: 4px; flex-wrap: wrap; }
 .expiryChip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; background: #fffbeb; color: #92400e; }
+.expiryChipExpired { background: #fef2f2; color: #b91c1c; }
 .noAlert { color: var(--color-text-tertiary); font-size: 11px; }
 
 .viewLink { display: inline-flex; align-items: center; padding: 4px; border-radius: var(--radius-sm); color: var(--color-text-tertiary); text-decoration: none; }

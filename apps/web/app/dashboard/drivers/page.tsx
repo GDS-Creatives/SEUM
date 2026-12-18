@@ -17,6 +17,11 @@ const STATUS_KEYS: Record<string, string> = {
   active: "drivers.status.active", suspended: "drivers.status.suspended", terminated: "drivers.status.terminated", on_leave: "drivers.status.onLeave",
 };
 
+function isPastDate(date?: string | null): boolean {
+  if (!date) return false;
+  return String(date).slice(0, 10) < new Date().toISOString().slice(0, 10);
+}
+
 export default function DriversListPage() {
   const { lang, t } = useLanguage();
   const router = useRouter();
@@ -143,6 +148,8 @@ export default function DriversListPage() {
               {drivers.map((d) => {
                 const licExpiring = expiringLicense.find(e => e.id === d.id);
                 const medExpiring = expiringMedical.find(e => e.id === d.id);
+                const licExpired = isPastDate(licExpiring?.licenseExpiry);
+                const medExpired = isPastDate(medExpiring?.medicalFitnessExpiry);
                 return (
                   <tr key={d.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/drivers/${d.id}`)}>
                     <td>
@@ -171,8 +178,22 @@ export default function DriversListPage() {
                     </td>
                     <td>
                       <div className={styles.expiryChips}>
-                        {licExpiring && <span className={styles.expiryChip} title={`${t("drivers.list.licenseExpiringTitle")} ${formatDate(licExpiring.licenseExpiry, lang)}`}><FileText size={10} /> {t("drivers.list.chipLicense")}</span>}
-                        {medExpiring && <span className={styles.expiryChip} title={`${t("drivers.list.medicalExpiringTitle")} ${formatDate(medExpiring.medicalFitnessExpiry, lang)}`}><AlertTriangle size={10} /> {t("drivers.list.chipMedical")}</span>}
+                        {licExpiring && (
+                          <span
+                            className={`${styles.expiryChip} ${licExpired ? styles.expiryChipExpired : ""}`}
+                            title={`${licExpired ? t("drivers.list.licenseExpiredTitle") : t("drivers.list.licenseExpiringTitle")} ${formatDate(licExpiring.licenseExpiry, lang)}`}
+                          >
+                            <FileText size={10} /> {licExpired ? t("drivers.list.chipLicenseExpired") : t("drivers.list.chipLicenseExpiring")} {formatDate(licExpiring.licenseExpiry, lang)}
+                          </span>
+                        )}
+                        {medExpiring && (
+                          <span
+                            className={`${styles.expiryChip} ${medExpired ? styles.expiryChipExpired : ""}`}
+                            title={`${medExpired ? t("drivers.list.medicalExpiredTitle") : t("drivers.list.medicalExpiringTitle")} ${formatDate(medExpiring.medicalFitnessExpiry, lang)}`}
+                          >
+                            <AlertTriangle size={10} /> {medExpired ? t("drivers.list.chipMedicalExpired") : t("drivers.list.chipMedicalExpiring")} {formatDate(medExpiring.medicalFitnessExpiry, lang)}
+                          </span>
+                        )}
                         {!licExpiring && !medExpiring && <span className={styles.noAlert}>—</span>}
                       </div>
                     </td>

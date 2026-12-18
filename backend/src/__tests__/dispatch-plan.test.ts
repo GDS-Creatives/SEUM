@@ -98,6 +98,7 @@ const driverRow = (over: Record<string, any> = {}) => ({
   name: 'Ahmed',
   driver_row_id: 'driver-row-1',
   license_expiry: null,
+  medical_fitness_expiry: null,
   ...over,
 });
 
@@ -214,6 +215,18 @@ describe('dispatchPlanService', () => {
       expect(result.options.drivers[0]).toEqual(expect.objectContaining({
         blocked: true,
         blockedReason: 'license expired on 2020-01-01',
+      }));
+      expect(result.plan.unassigned[0].code).toBe('no_driver');
+    });
+
+    it('blocks a driver with an expired medical fitness certificate', async () => {
+      mockQueries({
+        drivers: [driverRow({ medical_fitness_expiry: '2025-12-31' })],
+      });
+      const result = await getDayPlan(TID, DATE);
+      expect(result.options.drivers[0]).toEqual(expect.objectContaining({
+        blocked: true,
+        blockedReason: 'medical fitness expired on 2025-12-31',
       }));
       expect(result.plan.unassigned[0].code).toBe('no_driver');
     });

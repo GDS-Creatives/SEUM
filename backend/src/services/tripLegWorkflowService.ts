@@ -155,7 +155,8 @@ async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
 
 async function assertDriversAvailable(tenantId: string, leg: StatusLeg, driverUserIds: string[]) {
   const drivers = await query<any>(
-    `SELECT u.id, u.name, u.is_active, d.id AS driver_id, d.status AS driver_status, d.license_expiry
+    `SELECT u.id, u.name, u.is_active, d.id AS driver_id, d.status AS driver_status, d.license_expiry,
+            d.medical_fitness_expiry
        FROM users u
        LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
       WHERE u.id = ANY($1::uuid[]) AND u.tenant_id = $2`,
@@ -176,6 +177,11 @@ async function assertDriversAvailable(tenantId: string, leg: StatusLeg, driverUs
     if (driver.license_expiry && String(driver.license_expiry).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
       throw new CodedError('DRIVER_LICENSE_EXPIRED', 422,
         `Driver ${driver.name} has an expired license (${driver.license_expiry}).`
+      );
+    }
+    if (driver.medical_fitness_expiry && String(driver.medical_fitness_expiry).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+      throw new CodedError('DRIVER_MEDICAL_EXPIRED', 422,
+        `Driver ${driver.name} has an expired medical fitness certificate (${driver.medical_fitness_expiry}).`
       );
     }
   }
