@@ -63,6 +63,7 @@ function InvoicesPageContent() {
   const [createOpen, setCreateOpen] = useState(false);
   const [detailTarget, setDetailTarget] = useState<any>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [confirmAction, setConfirmAction] = useState<{ type: string; invoice: any } | null>(null);
   const [payModal, setPayModal] = useState<any>(null);
   const [payForm, setPayForm] = useState({ amount: 0, method: "bank_transfer", date: "", reference: "" });
@@ -135,6 +136,7 @@ function InvoicesPageContent() {
 
   function openCreate() {
     fetchAccounts();
+    setActionError("");
     setForm({
       customer_name: "", customer_contact: "",
       invoice_date: new Date().toISOString().split("T")[0],
@@ -146,7 +148,7 @@ function InvoicesPageContent() {
     setCreateOpen(true);
   }
 
-  function closeCreate() { setCreateOpen(false); }
+  function closeCreate() { setCreateOpen(false); setActionError(""); }
 
   function updateLine(idx: number, field: string, value: any) {
     const lines = [...form.line_items];
@@ -185,6 +187,7 @@ function InvoicesPageContent() {
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setActionLoading(true);
+    setActionError("");
     const token = getToken();
     try {
       const res = await fetch(`${API}/accounting/invoices`, {
@@ -206,8 +209,15 @@ function InvoicesPageContent() {
         }),
       });
       const d = await res.json();
-      if (d.success) { closeCreate(); fetchInvoices(); }
-    } catch {}
+      if (d.success) {
+        closeCreate();
+        fetchInvoices();
+      } else {
+        setActionError(d.error?.message || t("finance.invoices.createFailed"));
+      }
+    } catch {
+      setActionError(t("finance.invoices.networkError"));
+    }
     setActionLoading(false);
   }
 
@@ -267,6 +277,7 @@ function InvoicesPageContent() {
   async function toggleVatBasis(invoice: any) {
     const next = !(invoice.priceIncludesVat ?? companyVat.includesVat);
     setActionLoading(true);
+    setActionError("");
     const token = getToken();
     try {
       const res = await fetch(`${API}/accounting/invoices/${invoice.id}`, {
@@ -278,8 +289,12 @@ function InvoicesPageContent() {
       if (d.success) {
         setDetailTarget(d.data);
         fetchInvoices();
+      } else {
+        setActionError(d.error?.message || t("finance.invoices.actionFailed"));
       }
-    } catch {}
+    } catch {
+      setActionError(t("finance.invoices.networkError"));
+    }
     setActionLoading(false);
   }
 
@@ -472,6 +487,7 @@ function InvoicesPageContent() {
                 <div style={{ marginTop: 8, fontSize: "1rem" }}>{t("finance.invoices.totalLabel")} <strong>{money(total)}</strong></div>
               </div>
 
+              {actionError && <div role="alert" style={{ color: "#b91c1c", marginTop: 10, fontSize: "0.8125rem" }}>{actionError}</div>}
               <div className={styles.modalActions}>
                 <button type="button" className={`${styles.actionBtn} ${styles.secondaryBtn}`} onClick={closeCreate}>{t("finance.invoices.cancel")}</button>
                 <button type="submit" className={`${styles.actionBtn} ${styles.primaryBtn}`} disabled={actionLoading || missingVatReason || form.line_items.some(l => !l.description)}>
@@ -492,6 +508,7 @@ function InvoicesPageContent() {
               <button className={styles.closeBtn} onClick={() => setDetailTarget(null)}><X size={18} /></button>
             </div>
 
+            {actionError && <div role="alert" style={{ color: "#b91c1c", marginBottom: 10, fontSize: "0.8125rem" }}>{actionError}</div>}
             <div className={styles.infoRow}>
               <span className={styles.infoLabel}>{t("finance.invoices.infoStatus")}</span>
               <span className={styles.infoValue}>
