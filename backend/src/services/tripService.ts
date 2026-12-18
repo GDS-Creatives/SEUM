@@ -654,7 +654,17 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
   };
   mapFilter('status')(queryParams.status);
   mapFilter('trip_type')(queryParams.tripType);
-  mapFilter('bus_id')(queryParams.busId);
+  // B8: a bus's trips include trips where the bus is assigned to any leg, not
+  // only the legacy trips.bus_id column (used by the breakdown report form).
+  if (queryParams.busId) {
+    conditions.push(`(t.bus_id = $${idx} OR EXISTS (
+      SELECT 1 FROM trip_legs tl
+      JOIN trip_leg_assignments a ON a.trip_leg_id = tl.id
+      WHERE tl.trip_id = t.id AND a.bus_id = $${idx}
+    ))`);
+    params.push(queryParams.busId);
+    idx++;
+  }
   mapFilter('route_id')(queryParams.routeId);
   mapFilter('driver_id')(queryParams.driverId);
   mapFilter('agent_id')(queryParams.agentId);

@@ -1,4 +1,6 @@
 import { query, queryOne } from '../db';
+import { BUS_STATUSES, BUS_OUT_OF_DISPATCH_STATUS } from '@seum/shared';
+import { updateBusSchema } from '../validators/fleet';
 
 jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn() }));
 
@@ -16,6 +18,26 @@ beforeEach(() => {
 });
 
 describe('getBusAvailability', () => {
+  it('shares one canonical bus status list with the screens (B18)', () => {
+    expect(BUS_STATUSES).toEqual(['active', 'maintenance', 'retired', 'sold']);
+    expect(BUS_OUT_OF_DISPATCH_STATUS).toBe('maintenance');
+    expect(BUS_STATUSES).not.toContain('in_maintenance');
+  });
+
+  it('rejects the display-only in_maintenance value on bus writes (B18)', () => {
+    expect(() => updateBusSchema.parse({ status: 'in_maintenance' })).toThrow();
+    expect(updateBusSchema.parse({ status: BUS_OUT_OF_DISPATCH_STATUS }).status).toBe('maintenance');
+  });
+
+  it('marks a bus whose own status is maintenance as in_maintenance (B18)', async () => {
+    mockQ.mockResolvedValueOnce([
+      { id: 'bus-1', plate_number: 'ABC 123', make: 'Toyota', model: 'Coaster', vehicle_type: 'Bus', capacity_seated: 45, status: 'maintenance' },
+    ]);
+
+    const result = await getBusAvailability(TID, '2026-12-01', '10:00', '12:00');
+    expect(result[0].status).toBe('in_maintenance');
+  });
+
   it('returns available bus when no conflicts', async () => {
     mockQ.mockResolvedValueOnce([
       { id: 'bus-1', plate_number: 'ABC 123', make: 'Toyota', model: 'Coaster', vehicle_type: 'Bus', capacity_seated: 45 },

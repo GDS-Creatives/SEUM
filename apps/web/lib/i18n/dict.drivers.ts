@@ -1039,6 +1039,7 @@ export const maintenanceEn: Record<string, string> = {
   "maintenance.breakdowns.creatingOrder": "Creating Order...",
   "maintenance.breakdowns.maintenanceOrder": "Maintenance Order",
   "maintenance.breakdowns.orderFailed": "Failed to create maintenance order",
+  "maintenance.breakdowns.outOfDispatchFailed": "Could not take the bus out of dispatch",
   "maintenance.breakdowns.reassignLeg": "Reassign",
 
   // ─── Maintenance costs (dashboard/maintenance/costs) ───
@@ -1266,6 +1267,7 @@ export const maintenanceAr: Record<string, string> = {
   "maintenance.breakdowns.creatingOrder": "جارٍ إنشاء أمر الصيانة…",
   "maintenance.breakdowns.maintenanceOrder": "أمر الصيانة",
   "maintenance.breakdowns.orderFailed": "تعذر إنشاء أمر الصيانة",
+  "maintenance.breakdowns.outOfDispatchFailed": "تعذر إخراج المركبة من الإرسال",
   "maintenance.breakdowns.reassignLeg": "إعادة التعيين",
 
   // ─── تكاليف الصيانة ───

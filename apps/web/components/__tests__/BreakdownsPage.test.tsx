@@ -107,10 +107,14 @@ describe("BreakdownsPage", () => {
           json: () => Promise.resolve({
             success: true,
             data: {
-              legs: [
-                { id: "l1", legCode: "TR-2026-0001-S1", origin: "Makkah", destination: "Madinah", status: "completed" },
-                { id: "l2", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah", status: "scheduled" },
-              ],
+              trip: {
+                id: "t1",
+                legs: [
+                  { id: "l1", legCode: "TR-2026-0001-S1", origin: "Makkah", destination: "Madinah", status: "completed" },
+                  { id: "l2", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah", status: "scheduled" },
+                ],
+              },
+              passengers: [],
             },
           }),
         });
@@ -149,7 +153,7 @@ describe("BreakdownsPage", () => {
     });
   });
 
-  it("calls fleet API when 'Out of Dispatch' is clicked", async () => {
+  it("sends the canonical maintenance status when 'Out of Dispatch' is clicked (B18)", async () => {
     render(<BreakdownsPage />);
     await waitFor(() => {
       expect(screen.getAllByText("Out of Dispatch").length).toBeGreaterThanOrEqual(1);
@@ -161,6 +165,48 @@ describe("BreakdownsPage", () => {
         expect.objectContaining({ method: "PATCH" }),
       );
     });
+    const call = mockFetch.mock.calls.find((c) => String(c[0]).includes("/fleet/buses/b1") && c[1]?.method === "PATCH");
+    expect(JSON.parse(String(call![1].body))).toEqual({ status: "maintenance" });
+  });
+
+  it("shows the server error when 'Out of Dispatch' is rejected (B18)", async () => {
+    mockFetch.mockImplementation((url: string, init?: any) => {
+      if (url.includes("/fleet/buses/b1") && init?.method === "PATCH") {
+        return Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false, error: { message: "Invalid bus status" } }) });
+      }
+      if (url.includes("/maintenance/breakdowns")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BREAKDOWNS, meta: { total: 2 } }) });
+      }
+      if (url.includes("/fleet/buses")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: MOCK_BUSES }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<BreakdownsPage />);
+    await waitFor(() => expect(screen.getAllByText("Out of Dispatch").length).toBeGreaterThanOrEqual(1));
+    fireEvent.click(screen.getAllByText("Out of Dispatch")[0]);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid bus status");
+  });
+
+  it("filters the report trip list by the selected bus (B8)", async () => {
+    render(<BreakdownsPage />);
+    await waitFor(() => expect(screen.getByText("Report Breakdown")).toBeDefined());
+    fireEvent.click(screen.getByText("Report Breakdown"));
+
+    await waitFor(() => {
+      expect(mockFetch.mock.calls.some((c) => String(c[0]).includes("/operations/trips?") && String(c[0]).includes("busId=b1"))).toBe(true);
+    });
+
+    const busSelect = document.querySelector('select[name="bus_id"]') as HTMLSelectElement;
+    fireEvent.change(busSelect, { target: { value: "b2" } });
+
+    await waitFor(() => {
+      expect(mockFetch.mock.calls.some((c) => String(c[0]).includes("/operations/trips?") && String(c[0]).includes("busId=b2"))).toBe(true);
+    });
+    const tripSelect = document.querySelector('select[name="trip_id"]') as HTMLSelectElement;
+    expect(tripSelect.value).toBe("");
   });
 
   it("calls suggest-vehicles API when 'Suggest Replacement' is clicked", async () => {
@@ -170,11 +216,15 @@ describe("BreakdownsPage", () => {
           json: () => Promise.resolve({
             success: true,
             data: {
-              legs: [{
-                id: "l2", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah",
-                status: "scheduled", legDate: "2026-12-20", departureTime: "08:00",
-                arrivalTime: "10:00", passengerCount: 10, vehicleType: "Coaster",
-              }],
+              trip: {
+                id: "t1",
+                legs: [{
+                  id: "l2", legCode: "TR-2026-0001-S2", origin: "Madinah", destination: "Jeddah",
+                  status: "scheduled", legDate: "2026-12-20", departureTime: "08:00",
+                  arrivalTime: "10:00", paxPlanned: 10, vehicleType: "Coaster",
+                }],
+              },
+              passengers: [],
             },
           }),
         });
@@ -261,7 +311,7 @@ describe("BreakdownsPage", () => {
     ];
     mockFetch.mockImplementation((url: string) => {
       if (url.includes("/operations/trips/t1")) {
-        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { legs } }) });
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { trip: { id: "t1", legs }, passengers: [] } }) });
       }
       if (url.includes("/operations/buses/availability")) {
         return Promise.resolve({

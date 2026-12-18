@@ -398,6 +398,19 @@ describe("listTrips", () => {
     expect(countSql).toContain("t.scheduled_date <= $4");
     expect(countParams.slice(0, 4)).toEqual([TID, "agent-1", "2026-07-01", "2026-07-31"]);
   });
+
+  it("filters a bus's trips including its leg assignments (B8)", async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 0 });
+    mockQuery.mockResolvedValueOnce([]);
+
+    await listTrips(TID, { page: 1, pageSize: 20, busId: "bus-9" } as any);
+
+    const countSql = String(mockQueryOne.mock.calls[0][0]);
+    expect(countSql).toContain("t.bus_id = $2");
+    expect(countSql).toContain("trip_leg_assignments");
+    expect(countSql).toContain("tl.trip_id = t.id");
+    expect(mockQueryOne.mock.calls[0][1].slice(0, 2)).toEqual([TID, "bus-9"]);
+  });
 });
 
 describe("getTripById", () => {

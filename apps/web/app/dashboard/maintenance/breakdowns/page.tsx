@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { List, Plus, Map as MapIcon, AlertTriangle, Wrench, MapPin, Truck, User2, DollarSign, CheckCircle2, Send, ClipboardList } from "lucide-react";
 import { useLanguage, formatNumber, localeOf } from "@/lib/i18n";
+import { BUS_OUT_OF_DISPATCH_STATUS } from "@seum/shared";
 import LegAssignModal from "@/components/LegAssignModal";
 import styles from "./page.module.css";
 
@@ -77,6 +78,7 @@ export default function BreakdownsPage() {
   const [replacementSuggestions, setReplacementSuggestions] = useState<any[]>([]);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [busOutOfDispatchId, setBusOutOfDispatchId] = useState<string | null>(null);
+  const [outOfDispatchError, setOutOfDispatchError] = useState("");
 
   // B8 workflow: linked maintenance order + per-leg reassignment
   const [creatingOrderId, setCreatingOrderId] = useState<string | null>(null);
@@ -92,10 +94,14 @@ export default function BreakdownsPage() {
     return new Date(d).toLocaleString(localeOf(lang), { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
-  const fetchTrips = useCallback(async () => {
+  const fetchTrips = useCallback(async (busId?: string) => {
     const token = getToken();
     try {
-      const res = await fetch(`${API}/operations/trips?page=1&pageSize=100`, { headers: { Authorization: `Bearer ${token}` } });
+      // B8: only the selected bus's trips (direct trips.bus_id or any leg
+      // assignment), not every trip in the company.
+      const params = new URLSearchParams({ page: "1", pageSize: "100" });
+      if (busId) params.set("busId", busId);
+      const res = await fetch(`${API}/operations/trips?${params}`, { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
       if (data.success) setTrips(data.data || []);
     } catch {}
@@ -114,7 +120,7 @@ export default function BreakdownsPage() {
   }, []);
 
   useEffect(() => { fetchBuses(); }, [fetchBuses]);
-  useEffect(() => { if (activeTab === "report") fetchTrips(); }, [activeTab, fetchTrips]);
+  useEffect(() => { if (activeTab === "report") fetchTrips(form.bus_id); }, [activeTab, form.bus_id, fetchTrips]);
 
   async function fetchBreakdowns() {
     setLoading(true);
@@ -231,7 +237,9 @@ export default function BreakdownsPage() {
     const token = getToken();
     const res = await fetch(`${API}/operations/trips/${tripId}`, { headers: { Authorization: `Bearer ${token}` } });
     const data = await res.json();
-    return data.success ? (data.data?.legs || []) : [];
+    if (!data.success) return [];
+    // B8: GET /operations/trips/:id returns { trip: { ..., legs }, passengers }.
+    return data.data?.trip?.legs || data.data?.legs || [];
   }
 
   async function toggleLegs(row: any) {
@@ -269,15 +277,26 @@ export default function BreakdownsPage() {
 
   async function takeBusOutOfDispatch(row: any) {
     setBusOutOfDispatchId(row.id);
+    setOutOfDispatchError("");
     const token = getToken();
     try {
-      await fetch(`${API}/fleet/buses/${row.busId}`, {
+      // B18: buses.status accepts active/maintenance/retired/sold. The derived
+      // availability value "in_maintenance" is display-only and was rejected.
+      const res = await fetch(`${API}/fleet/buses/${row.busId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ status: "in_maintenance" }),
+        body: JSON.stringify({ status: BUS_OUT_OF_DISPATCH_STATUS }),
       });
+      const data = await res.json().catch(() => null);
+      if (res.ok === false || !data?.success) {
+        setOutOfDispatchError(data?.error?.message || data?.message || t("maintenance.breakdowns.outOfDispatchFailed"));
+        setBusOutOfDispatchId(null);
+        return;
+      }
       fetchBreakdowns();
-    } catch {}
+    } catch {
+      setOutOfDispatchError(t("maintenance.common.networkError"));
+    }
     setBusOutOfDispatchId(null);
   }
 
@@ -295,7 +314,7 @@ export default function BreakdownsPage() {
       const leg = legs.find((l: any) => !["completed", "cancelled"].includes(l.status)) || legs[0];
       if (!leg) { setReplacementSuggestions([]); return; }
       const params = new URLSearchParams({
-        pax: String(leg.passengerCount || 0),
+        pax: String(leg.paxPlanned ?? leg.passengerCount ?? 0),
         legDate: leg.legDate || new Date().toISOString().slice(0, 10),
         excludeLegId: leg.id,
       });
@@ -351,6 +370,7 @@ export default function BreakdownsPage() {
           </div>
 
           {orderError && <div className={styles.error}>{orderError}</div>}
+          {outOfDispatchError && <div className={styles.error} role="alert">{outOfDispatchError}</div>}
 
           {loading ? <div className={styles.loading}>{t("maintenance.breakdowns.loading")}</div> : (
             <div className={styles.tableWrap}>
@@ -485,13 +505,13 @@ export default function BreakdownsPage() {
           <div className={styles.formRow}>
             <div className={styles.field}>
               <label>{t("maintenance.breakdowns.formBus")}</label>
-              <select value={form.bus_id} onChange={(e) => setForm({ ...form, bus_id: e.target.value })}>
+              <select name="bus_id" value={form.bus_id} onChange={(e) => setForm({ ...form, bus_id: e.target.value, trip_id: "" })}>
                 {buses.map((b) => <option key={b.id} value={b.id}>{b.plateNumber} — {b.make} {b.model}</option>)}
               </select>
             </div>
             <div className={styles.field}>
               <label>{t("maintenance.breakdowns.formTrip")}</label>
-              <select value={form.trip_id} onChange={(e) => setForm({ ...form, trip_id: e.target.value })}>
+              <select name="trip_id" value={form.trip_id} onChange={(e) => setForm({ ...form, trip_id: e.target.value })}>
                 <option value="">{t("maintenance.breakdowns.phTrip")}</option>
                 {trips.map((t: any) => <option key={t.id} value={t.id}>{t.tripNumber || t.id} — {t.origin || ""} → {t.destination || t.tripTitle || ""}</option>)}
               </select>

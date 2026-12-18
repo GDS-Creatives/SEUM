@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BUS_STATUSES } from '@seum/shared';
 
 export const createBusSchema = z.object({
   plateNumber: z.string().min(1, 'Plate number is required').max(50),
@@ -17,7 +18,7 @@ export const createBusSchema = z.object({
   vin: z.string().max(100).nullable().optional(),
   engineNumber: z.string().max(100).nullable().optional(),
   fuelType: z.enum(['diesel', 'petrol', 'electric', 'hybrid', 'cng']).default('diesel'),
-  status: z.enum(['active', 'maintenance', 'retired', 'sold']).default('active'),
+  status: z.enum(BUS_STATUSES).default('active'),
   purchaseDate: z.string().nullable().optional(),
   purchasePrice: z.number().positive().nullable().optional(),
   assignedDepot: z.string().max(255).nullable().optional(),
@@ -28,7 +29,7 @@ export const updateBusSchema = createBusSchema.partial();
 export const listBusesQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(100).default(20),
-  status: z.enum(['active', 'maintenance', 'retired', 'sold']).optional(),
+  status: z.enum(BUS_STATUSES).optional(),
   depot: z.string().optional(),
   search: z.string().optional(),
 });
