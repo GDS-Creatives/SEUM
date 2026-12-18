@@ -1,5 +1,7 @@
 import { query, queryOne } from '../db';
 import { getTripSettings } from '../services/companySettingsService';
+import { LEG_TYPES, pricingLegType, resolvePlaceCity } from '@seum/shared';
+import { TRIP_LEG_ROUTE_TYPES } from '../validators/operations';
 
 jest.mock('../db', () => ({
   query: jest.fn(),
@@ -89,6 +91,37 @@ describe('calculateTripPrice', () => {
     mockQ1.mockResolvedValueOnce(null);
 
     await expect(calculateTripPrice(TID, 'trip-missing')).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('resolves hotel names and prices a transfer leg with the intercity card', async () => {
+    mockQ1.mockResolvedValueOnce(tripRow({
+      hotels: JSON.stringify([
+        { hotel: 'TEST3 Makkah Hotel', city: 'Makkah' },
+        { hotel: 'TEST4 Madinah Hotel', city: 'Madinah' },
+      ]),
+    }));
+    mockQ.mockResolvedValueOnce([
+      {
+        id: 'leg-1', leg_no: 3, leg_code: 'TR-2026-0035-S3', route_type: 'transfer',
+        origin: 'TEST3 Makkah Hotel', destination: 'TEST4 Madinah Hotel',
+        required_vehicle_count: 2, vehicle_type: 'Bus',
+      },
+    ]);
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-1', tenant_id: TID, leg_type: 'intercity', from_city: 'Makkah', to_city: 'Madinah',
+      vehicle_type: 'Bus', season_id: null, agent_id: null, price_per_vehicle: '2200.00',
+      currency: 'SAR', is_active: true, created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+
+    const result = await calculateTripPrice(TID, TRIP_ID);
+
+    expect(result.unpriced).toBe(false);
+    expect(result.subtotal).toBe(4400);
+    expect(result.legs[0]).toMatchObject({
+      fromCity: 'Makkah', toCity: 'Madinah', legType: 'intercity', priced: true,
+    });
+    const rateCall = mockQ1.mock.calls.find(([sql]) => String(sql).includes('FROM rate_cards'));
+    expect(rateCall?.[1]).toEqual([TID, 'intercity', 'Makkah', 'Madinah', 'Bus']);
   });
 });
 
@@ -291,5 +324,77 @@ describe('previewTripPrice (B6)', () => {
     expect(result.total).toBe(0);
     expect(result.legs[0].legType).toBe('arrival');
     expect(result.legs[0].vehicleCount).toBe(2); // 50 pax ÷ 45 seats
+    expect(result.legs[0].message).toContain('No active rate card for arrival Jeddah → Makkah (Bus)');
+  });
+
+  it('accepts transfer legs, resolves hotel names to cities and lists unpriced legs', async () => {
+    // Leg 1: season lookup → none, intercity card found.
+    mockQ1.mockResolvedValueOnce(null);
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-intercity', tenant_id: TID, leg_type: 'intercity', from_city: 'Makkah',
+      to_city: 'Madinah', vehicle_type: 'Bus', season_id: null, agent_id: null,
+      price_per_vehicle: '2200.00', currency: 'SAR', is_active: true,
+      created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+    // Leg 2: season lookup → none, no rate card.
+    mockQ1.mockResolvedValueOnce(null);
+    mockQ1.mockResolvedValueOnce(null);
+
+    const result = await previewTripPrice(TID, {
+      legs: [
+        {
+          origin: 'TEST3 Makkah Hotel', destination: 'TEST4 Madinah Hotel', legDate: '2026-12-20',
+          routeType: 'transfer', vehicleType: 'Bus', requiredVehicleCount: 2,
+        },
+        {
+          origin: 'TEST4 Madinah Hotel', destination: 'Unknown Hotel', legDate: '2026-12-20',
+          routeType: 'transfer', vehicleType: 'Bus', requiredVehicleCount: 1,
+        },
+      ],
+      hotels: [
+        { hotel: 'TEST3 Makkah Hotel', city: 'Makkah' },
+        { hotel: 'TEST4 Madinah Hotel', city: 'Madinah' },
+      ],
+    });
+
+    expect(result.legs[0]).toMatchObject({
+      fromCity: 'Makkah', toCity: 'Madinah', legType: 'intercity', routeType: 'transfer',
+      priced: true, pricePerVehicle: 2200, lineTotal: 4400, message: null,
+    });
+    expect(result.legs[1]).toMatchObject({
+      fromCity: 'Madinah', toCity: 'Unknown Hotel', priced: false, lineTotal: null,
+    });
+    expect(result.legs[1].message).toContain('No active rate card for intercity Madinah → Unknown Hotel (Bus)');
+    expect(result.pricedLegCount).toBe(1);
+    expect(result.legCount).toBe(2);
+    expect(result.subtotal).toBe(4400);
+    expect(result.vatAmount).toBe(660);
+    expect(result.total).toBe(5060);
+    expect(result.unpriced).toBe(true);
+
+    const rateCall = mockQ1.mock.calls.find(([sql, params]) =>
+      String(sql).includes('FROM rate_cards') && Array.isArray(params) && params[2] === 'Makkah',
+    );
+    expect(rateCall?.[1]).toEqual([TID, 'intercity', 'Makkah', 'Madinah', 'Bus']);
+  });
+});
+
+describe('one leg vocabulary + place resolution (B6)', () => {
+  it('accepts transfer in the shared list used by validators, rate cards and allowances', () => {
+    expect(LEG_TYPES).toContain('transfer');
+    expect(TRIP_LEG_ROUTE_TYPES).toEqual(LEG_TYPES);
+    expect(pricingLegType('transfer')).toBe('intercity');
+    expect(pricingLegType('Arrival')).toBe('arrival');
+  });
+
+  it('resolves hotel names (including ZIYARAH labels) to their city', () => {
+    const hotels = [
+      { hotel: 'TEST3 Makkah Hotel', city: 'Makkah' },
+      { hotel: 'TEST4 Madinah Hotel', city: 'Madinah' },
+    ];
+    expect(resolvePlaceCity('TEST3 Makkah Hotel', hotels)).toBe('Makkah');
+    expect(resolvePlaceCity('TEST4 Madinah Hotel ZIYARAH', hotels)).toBe('Madinah');
+    expect(resolvePlaceCity('Jeddah Airport', [])).toBe('Jeddah');
+    expect(resolvePlaceCity('Makkah', [])).toBe('Makkah');
   });
 });

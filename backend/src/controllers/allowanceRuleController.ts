@@ -1,10 +1,11 @@
 import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { LEG_TYPES } from '@seum/shared';
 import * as allowanceRuleService from '../services/allowanceRuleService';
 import { sendSuccess, sendPaginated } from '../utils/response';
 
 const fields = {
-  legType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']),
+  legType: z.enum(LEG_TYPES),
   fromCity: z.string().trim().max(100).nullable().optional(),
   toCity: z.string().trim().max(100).nullable().optional(),
   amount: z.number().min(0).max(1000000),

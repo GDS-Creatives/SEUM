@@ -6,6 +6,10 @@
  * dependency-free so both the browser and the Node backend can import it.
  */
 
+/** One leg-type vocabulary shared by trips, rate cards, allowances and the web UI. */
+export const LEG_TYPES = ["arrival", "departure", "intercity", "intracity", "transfer", "ziyarah"] as const;
+export type LegType = (typeof LEG_TYPES)[number];
+
 /** Leg source values accepted by the API. Legacy drafts may still carry "flight"/"hotel". */
 export type LegSource = "auto" | "manual";
 
@@ -267,6 +271,15 @@ export function mergeAutoLegs(
 export function legCode(tripNumber: string | null | undefined, tripId: string | null | undefined, legNo: number): string {
   const base = (tripNumber || '').trim() || (tripId ? `TRIP-${String(tripId).slice(0, 8)}` : 'TRIP');
   return `${base}-S${legNo}`;
+}
+
+/** Leg type used when matching a rate card / pricing rule.
+ *  Hotel-to-hotel checkout legs are stored as "transfer" but priced as intercity. */
+export function pricingLegType(routeType: string | null | undefined): string {
+  const value = String(routeType || "").trim().toLowerCase();
+  if (!value) return "intercity";
+  if (value === "transfer") return "intercity";
+  return value;
 }
 
 const AIRPORT_HINT = /airport|terminal|^[A-Z]{3}$/i;

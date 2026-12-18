@@ -15,4 +15,12 @@ describe('operations fixed-path route ordering', () => {
     expect(paths.indexOf('/rate-cards/find')).toBeGreaterThanOrEqual(0);
     expect(paths.indexOf('/rate-cards/find')).toBeLessThan(paths.indexOf('/rate-cards/:id'));
   });
+
+  it('registers /trips/suggest-vehicles once, before /trips/:id', () => {
+    const layers = (operationsRouter as any).stack.filter((layer: any) => layer.route);
+    const paths = layers.map((layer: any) => layer.route.path);
+
+    expect(paths.filter((p: string) => p === '/trips/suggest-vehicles')).toHaveLength(1);
+    expect(paths.indexOf('/trips/suggest-vehicles')).toBeLessThan(paths.indexOf('/trips/:id'));
+  });
 });

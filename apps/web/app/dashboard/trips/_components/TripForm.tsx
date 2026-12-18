@@ -124,8 +124,24 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [departureTravelEstimated, setDepartureTravelEstimated] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [priceError, setPriceError] = useState("");
   const [priceSuggestion, setPriceSuggestion] = useState<
-    null | { total: number; unpriced: boolean; pricedLegCount: number; legCount: number }
+    null | {
+      total: number;
+      unpriced: boolean;
+      pricedLegCount: number;
+      legCount: number;
+      legs: Array<{
+        origin: string;
+        destination: string;
+        fromCity?: string;
+        toCity?: string;
+        legType?: string;
+        priced: boolean;
+        lineTotal?: number | null;
+        message?: string | null;
+      }>;
+    }
   >(null);
   const [form, setForm] = useState<any>({
     notes: "",
@@ -279,12 +295,21 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         paxPlanned: groupPax || undefined,
       }));
     if (!legs.length) {
-      setError(t("trips.new.priceNoLegs"));
+      setPriceError(t("trips.new.priceNoLegs"));
       return;
     }
+    // B6: send the trip's hotel list so the API can resolve hotel names
+    // ("Makkah Hotel") to cities before matching rate cards.
+    const hotels = (form.hotels || [])
+      .filter((h: any) => h.hotel || h.name || h.city)
+      .map((h: any) => ({
+        hotel: h.hotel || h.name || undefined,
+        city: h.city || undefined,
+      }));
 
     setSuggesting(true);
     setError("");
+    setPriceError("");
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/operations/trips/price-preview`, {
@@ -292,6 +317,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           legs,
+          hotels,
           vehicleType: form.vehicleType || null,
           vehicleCount: form.vehicleCount ? Number(form.vehicleCount) : null,
           agentId: form.agentId || null,
@@ -299,21 +325,22 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
-        setError(json.error?.message || t("trips.new.priceFailed"));
+        setPriceError(json.error?.message || json.message || t("trips.new.priceFailed"));
         return;
       }
       const data = json.data;
       setPriceSuggestion({
-        total: data.total,
+        total: Number(data.total) || 0,
         unpriced: !!data.unpriced,
-        pricedLegCount: data.pricedLegCount,
-        legCount: data.legCount,
+        pricedLegCount: Number(data.pricedLegCount) || 0,
+        legCount: Number(data.legCount) || legs.length,
+        legs: Array.isArray(data.legs) ? data.legs : [],
       });
       if (Number(data.total) > 0) {
         setForm((f: any) => ({ ...f, sellingPrice: String(data.total) }));
       }
     } catch {
-      setError(t("trips.new.priceFailed"));
+      setPriceError(t("trips.new.priceFailed"));
     } finally {
       setSuggesting(false);
     }
@@ -937,19 +964,39 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
               <RefreshCw size={13} /> {suggesting ? t("trips.new.suggesting") : t("trips.new.suggestPrice")}
             </button>
           </div>
+          {priceError && (
+            <div role="alert" style={{ marginTop: 6, fontSize: 11, color: "#b91c1c" }}>
+              {priceError}
+            </div>
+          )}
           {priceSuggestion && (
             <div style={{
               marginTop: 6, fontSize: 11,
               color: priceSuggestion.unpriced ? "#b45309" : "var(--color-text-secondary)",
             }}>
-              {priceSuggestion.unpriced
-                ? t("trips.new.pricePartial")
-                    .replace("{{priced}}", String(priceSuggestion.pricedLegCount))
-                    .replace("{{total}}", String(priceSuggestion.legCount))
-                : t("trips.new.priceFromCards").replace(
-                    "{{total}}",
-                    `${Number(priceSuggestion.total).toLocaleString(localeOf(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`,
+              <div>
+                {priceSuggestion.unpriced
+                  ? t("trips.new.pricePartial")
+                      .replace("{{priced}}", String(priceSuggestion.pricedLegCount))
+                      .replace("{{total}}", String(priceSuggestion.legCount))
+                  : t("trips.new.priceFromCards").replace(
+                      "{{total}}",
+                      `${Number(priceSuggestion.total).toLocaleString(localeOf(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`,
+                    )}
+              </div>
+              {priceSuggestion.unpriced && priceSuggestion.legs.some((l) => !l.priced) && (
+                <ul style={{ margin: "4px 0 0", paddingInlineStart: 18 }}>
+                  {priceSuggestion.legs.map((leg, i) =>
+                    leg.priced ? null : (
+                      <li key={i}>
+                        {t("trips.new.priceUnpricedLeg")
+                          .replace("{{leg}}", String(i + 1))
+                          .replace("{{route}}", `${leg.origin} → ${leg.destination}`)}
+                      </li>
+                    ),
                   )}
+                </ul>
+              )}
             </div>
           )}
         </div>

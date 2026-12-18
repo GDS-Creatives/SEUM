@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LEG_TYPES } from '@seum/shared';
 import { isValidFlightDateTime } from '../utils/time';
 
 // ISO 3166 country English names used for nationality validation.
@@ -60,7 +61,7 @@ export const routeQuerySchema = z.object({
 // ─── Trips ───
 export const TRIP_TYPES = ['single', 'round'] as const;
 export const TRIP_LEG_STATUSES = ['scheduled', 'assigned', 'en_route', 'at_pickup', 'picked_up', 'delayed', 'completed', 'cancelled'] as const;
-export const TRIP_LEG_ROUTE_TYPES = ['arrival', 'departure', 'intercity', 'intracity', 'transfer', 'ziyarah'] as const;
+export const TRIP_LEG_ROUTE_TYPES = LEG_TYPES;
 export const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 export const TIME_REGEX = /^\d{2}:\d{2}(:\d{2})?$/;
 

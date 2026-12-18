@@ -355,19 +355,51 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         return;
       }
 
-      const best = json.data?.best;
-      if (!best) {
-        setSuggestionText(json.data?.message || t("trips.dispatch.noVehicleSuggestion"));
+      const data = json.data || {};
+      const picks: any[] = (Array.isArray(data.suggestedSet) && data.suggestedSet.length
+        ? data.suggestedSet
+        : data.best ? [data.best] : []
+      ).filter((b: any) => b?.id);
+
+      if (!picks.length) {
+        setSuggestionText(data.message || t("trips.dispatch.noVehicleSuggestion"));
         return;
       }
 
-      const next = slots.length > 0 ? [...slots] : [{ busId: null, driverId: null }];
-      const targetIndex = next.findIndex((s) => !s.busId);
-      if (targetIndex >= 0) {
-        next[targetIndex] = { ...next[targetIndex], busId: best.id };
-        setSlots(next);
+      // B12: a leg may need several buses (e.g. 50 pax on 45-seat buses).
+      // Fill empty slots (adding slots up to the suggested set size when needed).
+      const next = slots.map((s) => ({ ...s }));
+      let assigned = 0;
+      for (const bus of picks) {
+        if (next.some((s) => s.busId === bus.id)) continue;
+        let idx = next.findIndex((s) => !s.busId);
+        if (idx < 0) {
+          if (next.length >= Math.max(requiredSlots, picks.length)) break;
+          next.push({ busId: null, driverId: null });
+          idx = next.length - 1;
+        }
+        next[idx] = { ...next[idx], busId: bus.id };
+        assigned++;
       }
-      setSuggestionText(`${best.plateNumber} · ${best.vehicleType} · ${best.seats} seats`);
+
+      if (assigned > 0) {
+        setSlots(next);
+        if (picks.length > 1) {
+          const seats = picks.reduce((sum: number, b: any) => sum + Number(b.seats || 0), 0);
+          setSuggestionText(
+            interpolate(t("trips.dispatch.suggestedSet"), {
+              n: picks.length,
+              seats,
+              pax: Number(data.pax ?? leg.passengerCount ?? 0),
+            }),
+          );
+        } else {
+          const best = picks[0];
+          setSuggestionText(`${best.plateNumber} · ${best.vehicleType} · ${best.seats} seats`);
+        }
+      } else {
+        setSuggestionText(data.message || t("trips.dispatch.noVehicleSuggestion"));
+      }
     } catch {
       setSuggestionText(t("trips.dispatch.networkError"));
     } finally {

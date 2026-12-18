@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { LEG_TYPES } from '@seum/shared';
 import * as legService from '../services/tripLegService';
 import * as tripService from '../services/tripService';
 import * as expenseService from '../services/expenseService';
@@ -414,14 +415,19 @@ export async function previewTripPrice(req: Request, res: Response, next: NextFu
   try {
     const input = z.object({
       legs: z.array(z.object({
-        origin: z.string().trim().min(1).max(100),
-        destination: z.string().trim().min(1).max(100),
+        origin: z.string().trim().min(1).max(255),
+        destination: z.string().trim().min(1).max(255),
         legDate: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD').optional().nullable(),
-        routeType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']).optional().nullable(),
+        routeType: z.enum(LEG_TYPES).optional().nullable(),
         vehicleType: z.string().trim().max(100).optional().nullable(),
         requiredVehicleCount: z.number().int().min(1).max(100).optional().nullable(),
         paxPlanned: z.number().int().min(0).optional().nullable(),
       })).min(1, 'At least one leg is required'),
+      hotels: z.array(z.object({
+        hotel: z.string().trim().max(255).optional().nullable(),
+        name: z.string().trim().max(255).optional().nullable(),
+        city: z.string().trim().max(255).optional().nullable(),
+      })).max(100).optional(),
       vehicleType: z.string().trim().max(100).optional().nullable(),
       vehicleCount: z.number().int().min(1).max(100).optional().nullable(),
       agentId: z.string().uuid().optional().nullable(),

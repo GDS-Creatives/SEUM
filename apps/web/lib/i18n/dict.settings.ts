@@ -170,6 +170,7 @@ export const settingsEn: Record<string, string> = {
   "settings.trip.rateCards.leg.departure": "Departure",
   "settings.trip.rateCards.leg.intercity": "Intercity",
   "settings.trip.rateCards.leg.intracity": "Intracity",
+  "settings.trip.rateCards.leg.transfer": "Transfer",
   "settings.trip.rateCards.leg.ziyarah": "Ziyarah",
 
   "settings.trip.travelTimes.title": "Drive times",
@@ -361,6 +362,7 @@ export const settingsAr: Record<string, string> = {
   "settings.trip.rateCards.leg.departure": "مغادرة",
   "settings.trip.rateCards.leg.intercity": "بين المدن",
   "settings.trip.rateCards.leg.intracity": "داخل المدينة",
+  "settings.trip.rateCards.leg.transfer": "نقل بين الفنادق",
   "settings.trip.rateCards.leg.ziyarah": "زيارة",
 
   "settings.trip.travelTimes.title": "أوقات القيادة",

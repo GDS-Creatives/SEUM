@@ -12,7 +12,7 @@ import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
 import type { StatusActor } from './tripLegWorkflowService';
 import * as rateCardService from './rateCardService';
-import { routeTypeForLeg } from '@seum/shared';
+import { routeTypeForLeg, pricingLegType, resolvePlaceCity } from '@seum/shared';
 import { parseJsonArray, recalcTripAutoLegs, applyLegTimestamps, toLegDrafts, type TripLegDraftWithId } from './tripAutoLegService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
@@ -1495,7 +1495,18 @@ export async function delayTrip(tenantId: string, tripId: string, input: DelayTr
 // ─── Vehicle suggestion ───
 
 /** Suggest vehicles that can seat the given passenger count and are available
- * on the given date/time window. Returns buses sorted by capacity (closest fit first). */
+ * on the given date/time window.
+ *
+ * B12 fixes:
+ *  - The SQL had an unused `$1` parameter, so PostgreSQL failed with
+ *    "could not determine data type of parameter $1" (500).
+ *  - Only active buses (not maintenance/out-of-service) without open
+ *    maintenance tasks are eligible.
+ *  - One conflict query checks all candidate buses instead of one per bus.
+ *  - Combined capacity is considered: two 45-seat buses can cover 50 pax.
+ *  - `suggestedSet` is the smallest set covering the pax, and a clear
+ *    `message` explains when no free bus / not enough combined seats exist.
+ */
 export async function suggestVehicles(
   tenantId: string,
   input: {
@@ -1509,55 +1520,69 @@ export async function suggestVehicles(
 ) {
   const pax = Math.max(0, Number(input.pax) || 0);
 
-  // Determine candidate vehicle types: if a preference is given, only that;
-  // otherwise all configured seat-capacity types that can fit the pax.
-  const allTypes = Object.keys(DEFAULT_SEAT_CAPACITY);
-  const candidateTypes = input.vehicleType
-    ? [input.vehicleType]
-    : allTypes.filter((t) => {
-        const cap = DEFAULT_SEAT_CAPACITY[t];
-        return cap != null && cap >= pax;
-      });
+  // Preferred type narrows the search; otherwise search the configured fleet types.
+  const preferredType = input.vehicleType && input.vehicleType.trim() ? input.vehicleType.trim() : null;
+  const candidateTypes = preferredType ? [preferredType] : Object.keys(DEFAULT_SEAT_CAPACITY);
 
   if (candidateTypes.length === 0) {
     return {
       pax,
+      enoughCapacity: false,
+      totalSeats: 0,
       suggestedVehicles: [],
+      suggestedSet: [],
       best: null,
-      message: pax > 0 ? 'No vehicle type with enough capacity for this passenger count' : 'No vehicle types configured',
+      message: 'No vehicle types configured',
     };
   }
 
-  // Fetch active buses matching candidate types.
-  const typePlaceholders = candidateTypes.map((_, i) => `$${i + 1}`).join(',');
+  // Free buses of the requested type: active, not in maintenance, no open
+  // maintenance task. Type matching is case-insensitive.
   const buses = await query<any>(
-    `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
-       FROM buses
-      WHERE tenant_id = $${candidateTypes.length + 1}
-        AND is_active = true
-        AND vehicle_type = ANY($${candidateTypes.length + 2})
-      ORDER BY capacity_seated ASC`,
-    [...candidateTypes, tenantId, candidateTypes]
+    `SELECT b.id, b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated, b.status
+       FROM buses b
+      WHERE b.tenant_id = $1
+        AND b.is_active = true
+        AND b.status = 'active'
+        AND LOWER(b.vehicle_type) = ANY($2::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM maintenance_tasks mt
+           WHERE mt.bus_id = b.id
+             AND mt.tenant_id = $1
+             AND mt.status IN ('scheduled', 'in_progress')
+             AND mt.deleted_at IS NULL
+        )
+      ORDER BY b.capacity_seated ASC`,
+    [tenantId, candidateTypes.map((t) => t.toLowerCase())]
   );
 
-  // Check availability: exclude buses already assigned to a conflicting leg
-  // on the same date within the time window.
-  const availableBuses: any[] = [];
-  for (const bus of buses) {
-    const cap = Number(bus.capacity_seated || DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 0);
+  // One query for all conflicting assignments on the leg date.
+  const conflictsByBus = new Map<string, any[]>();
+  if (buses.length > 0) {
     const conflicts = await query<any>(
-      `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
+      `SELECT a.bus_id, tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
          FROM trip_leg_assignments a
          JOIN trip_legs tl ON tl.id = a.trip_leg_id
-        WHERE a.bus_id = $1 AND tl.tenant_id = $2
+        WHERE a.bus_id = ANY($1::uuid[])
+          AND tl.tenant_id = $2
           AND tl.leg_date = $3
           AND tl.status NOT IN ('completed', 'cancelled')
           AND ($4::uuid IS NULL OR tl.id <> $4)
           AND tl.departure_time IS NOT NULL
           AND tl.arrival_time IS NOT NULL`,
-      [bus.id, tenantId, input.legDate, input.excludeLegId || null]
+      [buses.map((b: any) => b.id), tenantId, input.legDate, input.excludeLegId || null]
     );
+    for (const c of conflicts) {
+      const list = conflictsByBus.get(c.bus_id) || [];
+      list.push(c);
+      conflictsByBus.set(c.bus_id, list);
+    }
+  }
 
+  const availableBuses: any[] = [];
+  for (const bus of buses) {
+    const cap = Number(bus.capacity_seated || DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 0);
+    const conflicts = conflictsByBus.get(bus.id) || [];
     let conflict = false;
     if (input.departureTime && input.arrivalTime && conflicts.length > 0) {
       const newStart = toMinutes(input.departureTime);
@@ -1579,19 +1604,62 @@ export async function suggestVehicles(
         make: bus.make,
         model: bus.model,
         vehicleType: bus.vehicle_type,
-        capacitySeated: cap ?? bus.capacity_seated,
-        seats: cap ?? bus.capacity_seated,
-        surplus: (cap ?? bus.capacity_seated) - pax,
+        capacitySeated: cap,
+        seats: cap,
+        surplus: cap - pax,
       });
     }
   }
 
   availableBuses.sort((a: any, b: any) => a.surplus - b.surplus);
 
+  const totalSeats = availableBuses.reduce((sum, b) => sum + Number(b.seats || 0), 0);
+  const enoughCapacity = availableBuses.length > 0 && totalSeats >= pax;
+
+  // Closest single bus that fits all passengers.
+  const fittingBuses = availableBuses
+    .filter((b) => Number(b.seats || 0) >= pax)
+    .sort((a, b) => a.surplus - b.surplus || String(a.plateNumber).localeCompare(String(b.plateNumber)));
+  const best = fittingBuses[0] || null;
+
+  // Smallest set covering all passengers: closest single fit if one exists,
+  // otherwise take the largest buses until combined seats reach pax.
+  let suggestedSet: any[] = [];
+  if (enoughCapacity) {
+    if (best) {
+      suggestedSet = [best];
+    } else if (pax <= 0) {
+      suggestedSet = [availableBuses[0]];
+    } else {
+      const byLargest = [...availableBuses].sort(
+        (a, b) => b.seats - a.seats || String(a.plateNumber).localeCompare(String(b.plateNumber)),
+      );
+      let covered = 0;
+      for (const bus of byLargest) {
+        suggestedSet.push(bus);
+        covered += Number(bus.seats || 0);
+        if (covered >= pax) break;
+      }
+    }
+  }
+
+  let message: string | null = null;
+  if (availableBuses.length === 0) {
+    message = preferredType
+      ? `No free ${preferredType} is available for this leg on ${input.legDate}`
+      : `No free vehicle is available for this leg on ${input.legDate}`;
+  } else if (!enoughCapacity) {
+    message = `Insufficient combined capacity: ${totalSeats} seats across ${availableBuses.length} free vehicle(s) for ${pax} passengers`;
+  }
+
   return {
     pax,
+    enoughCapacity,
+    totalSeats,
     suggestedVehicles: availableBuses,
-    best: availableBuses[0] || null,
+    suggestedSet,
+    best,
+    message,
   };
 }
 
@@ -1678,15 +1746,26 @@ interface PreviewLegInput {
   paxPlanned?: number | null;
 }
 
+interface PlaceHotelInput {
+  hotel?: string | null;
+  name?: string | null;
+  city?: string | null;
+}
+
 /**
  * Price draft legs without saving anything. Used by New Trip / Edit Trip to
  * suggest the price: each leg's rate card (season resolved from its date, agent
  * override honoured) × the leg's required vehicles.
+ *
+ * B6: hotel names in `origin`/`destination` are resolved to their city via the
+ * trip's `hotels` list before matching rate cards; "transfer" legs are priced
+ * with the intercity rate card.
  */
 export async function previewTripPrice(
   tenantId: string,
   input: {
     legs: PreviewLegInput[];
+    hotels?: PlaceHotelInput[] | null;
     vehicleType?: string | null;
     vehicleCount?: number | null;
     agentId?: string | null;
@@ -1695,6 +1774,7 @@ export async function previewTripPrice(
   let subtotal = 0;
   let pricedLegCount = 0;
   const legPrices: any[] = [];
+  const hotels = input.hotels || [];
 
   for (const leg of input.legs) {
     const vehicleType = leg.vehicleType || input.vehicleType || null;
@@ -1702,12 +1782,15 @@ export async function previewTripPrice(
       ?? input.vehicleCount
       ?? requiredVehiclesForPax(leg.paxPlanned ?? null, vehicleType)
       ?? 1;
-    const legType = leg.routeType || routeTypeForLeg(leg.origin, leg.destination);
+    const rawRouteType = leg.routeType || routeTypeForLeg(leg.origin, leg.destination);
+    const legType = pricingLegType(rawRouteType);
+    const fromCity = resolvePlaceCity(leg.origin, hotels);
+    const toCity = resolvePlaceCity(leg.destination, hotels);
     const rateCard = vehicleType
       ? await rateCardService.findRateCard(tenantId, {
           legType,
-          fromCity: leg.origin,
-          toCity: leg.destination,
+          fromCity,
+          toCity,
           vehicleType,
           date: leg.legDate || null,
           agentId: input.agentId || null,
@@ -1722,7 +1805,10 @@ export async function previewTripPrice(
     legPrices.push({
       origin: leg.origin,
       destination: leg.destination,
+      fromCity,
+      toCity,
       legDate: leg.legDate || null,
+      routeType: rawRouteType,
       legType,
       vehicleType,
       vehicleCount,
@@ -1730,6 +1816,11 @@ export async function previewTripPrice(
       seasonId: rateCard?.seasonId ?? null,
       lineTotal,
       priced: rateCard != null,
+      message: rateCard
+        ? null
+        : !vehicleType
+          ? 'Vehicle type is required to price this leg'
+          : `No active rate card for ${legType} ${fromCity} → ${toCity} (${vehicleType})`,
     });
   }
 
@@ -1750,11 +1841,12 @@ export async function previewTripPrice(
  * Returns the total price with per-leg breakdown.
  * Marks trip as unpriced if any leg has no matching rate card. */
 export async function calculateTripPrice(tenantId: string, tripId: string) {
-  const trip = await queryOne<{ id: string; no_of_pax: number | null; vehicle_type: string | null; vehicles_required: number | null; agent_id: string | null }>(
-    'SELECT id, no_of_pax, vehicle_type, vehicles_required, agent_id FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+  const trip = await queryOne<{ id: string; no_of_pax: number | null; vehicle_type: string | null; vehicles_required: number | null; agent_id: string | null; hotels?: unknown }>(
+    'SELECT id, no_of_pax, vehicle_type, vehicles_required, agent_id, hotels FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
+  const hotels = parseJsonArray((trip as any).hotels);
 
   const legs = await query<any>(
     'SELECT tl.* FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no',
@@ -1766,10 +1858,14 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
   const legPrices: any[] = [];
 
   for (const leg of legs) {
+    const rawRouteType = leg.route_type || routeTypeForLeg(leg.origin, leg.destination);
+    const legType = pricingLegType(rawRouteType);
+    const fromCity = resolvePlaceCity(leg.origin, hotels);
+    const toCity = resolvePlaceCity(leg.destination, hotels);
     const rateCard = await rateCardService.findRateCard(tenantId, {
-      legType: leg.route_type || routeTypeForLeg(leg.origin, leg.destination),
-      fromCity: leg.origin,
-      toCity: leg.destination,
+      legType,
+      fromCity,
+      toCity,
       vehicleType: leg.vehicle_type || trip.vehicle_type,
       date: leg.leg_date || null,
       agentId: trip.agent_id || null,
@@ -1780,6 +1876,11 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
       legPrices.push({
         legId: leg.id,
         legCode: leg.leg_code,
+        origin: leg.origin,
+        destination: leg.destination,
+        fromCity,
+        toCity,
+        legType,
         pricePerVehicle: null,
         vehicleCount: leg.required_vehicle_count || 1,
         lineTotal: null,
@@ -1795,6 +1896,11 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
     legPrices.push({
       legId: leg.id,
       legCode: leg.leg_code,
+      origin: leg.origin,
+      destination: leg.destination,
+      fromCity,
+      toCity,
+      legType,
       pricePerVehicle: rateCard.pricePerVehicle,
       vehicleCount,
       lineTotal,

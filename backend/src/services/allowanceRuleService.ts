@@ -1,7 +1,8 @@
 import { query, queryOne } from '../db';
 import { ConflictError, NotFoundError } from '../utils/errors';
+import { LEG_TYPES } from '@seum/shared';
 
-export const ALLOWANCE_LEG_TYPES = ['arrival', 'departure', 'intercity', 'intracity', 'ziyarah'] as const;
+export const ALLOWANCE_LEG_TYPES = LEG_TYPES;
 
 export interface AllowanceRuleInput {
   legType?: string;

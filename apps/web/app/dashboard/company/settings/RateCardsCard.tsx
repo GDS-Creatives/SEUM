@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, BadgeDollarSign, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
+import { LEG_TYPES } from "@seum/shared";
 import type { SeasonDto } from "./SeasonsCard";
 import styles from "./PricingCards.module.css";
 
@@ -30,7 +31,6 @@ interface AgentDto {
 
 interface LocationDto { id: string; name: string; code: string | null; city: string | null }
 
-const LEG_TYPES = ["arrival", "departure", "intercity", "intracity", "ziyarah"] as const;
 const VEHICLE_TYPES = ["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"];
 const emptyForm = {
   legType: "arrival",

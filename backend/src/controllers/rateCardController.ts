@@ -2,9 +2,10 @@ import { Request, Response, NextFunction } from 'express';
 import * as rateCardService from '../services/rateCardService';
 import { sendSuccess, sendPaginated } from '../utils/response';
 import { z } from 'zod';
+import { LEG_TYPES } from '@seum/shared';
 
 const createRateCardSchema = z.object({
-  legType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']),
+  legType: z.enum(LEG_TYPES),
   fromCity: z.string().trim().min(1).max(100),
   toCity: z.string().trim().min(1).max(100),
   vehicleType: z.string().trim().min(1).max(100),
@@ -80,7 +81,7 @@ export async function deleteRateCard(req: Request, res: Response, next: NextFunc
 export async function findRateCard(req: Request, res: Response, next: NextFunction) {
   try {
     const input = z.object({
-      legType: z.enum(['arrival', 'departure', 'intercity', 'intracity', 'ziyarah']),
+      legType: z.enum(LEG_TYPES),
       fromCity: z.string().trim().min(1).max(100),
       toCity: z.string().trim().min(1).max(100),
       vehicleType: z.string().trim().min(1).max(100),

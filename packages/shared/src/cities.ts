@@ -212,3 +212,58 @@ export function findCity(en: string | null | undefined): City | undefined {
   if (!en) return undefined;
   return CITIES.find((c) => c.en === en);
 }
+
+export interface PlaceHotelRef {
+  hotel?: string | null;
+  name?: string | null;
+  city?: string | null;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Resolve a leg endpoint (city, airport/IATA code, hotel name or
+ * "Hotel Name ZIYARAH") to the canonical city name used by rate cards.
+ * Hotel names come from the trip's hotel list first; known cities, airport
+ * codes and city names embedded in a hotel label are fallbacks.
+ */
+export function resolvePlaceCity(
+  value: string | null | undefined,
+  hotels: PlaceHotelRef[] = [],
+): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const cleaned = raw.replace(/\s+ziyarah$/i, "").trim();
+  const norm = (s: string | null | undefined) => String(s ?? "").trim().toLowerCase();
+  const key = norm(cleaned);
+
+  for (const h of hotels || []) {
+    if (!h) continue;
+    const names = [h.hotel, h.name].map(norm).filter(Boolean);
+    if (names.includes(key) && h.city) {
+      return String(h.city).replace(/\s+ziyarah$/i, "").trim();
+    }
+  }
+
+  const exactCity = CITIES.find((c) => norm(c.en) === key || norm(c.ar) === key);
+  if (exactCity) return exactCity.en;
+
+  const exactAirport = CITIES.find(
+    (c) => (c.iata && norm(c.iata) === key)
+      || (c.airportEn && norm(c.airportEn) === key)
+      || (c.airportAr && norm(c.airportAr) === key),
+  );
+  if (exactAirport) return exactAirport.en;
+
+  const byLength = [...CITIES].sort((a, b) => b.en.length - a.en.length);
+  for (const c of byLength) {
+    const needle = norm(c.en);
+    if (!needle) continue;
+    const re = new RegExp(`(^|[^a-z])${escapeRegex(needle)}([^a-z]|$)`, "i");
+    if (re.test(cleaned)) return c.en;
+  }
+
+  return cleaned;
+}

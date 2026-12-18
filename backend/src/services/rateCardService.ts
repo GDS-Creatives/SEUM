@@ -1,6 +1,7 @@
 import { query, queryOne } from '../db';
 import { NotFoundError, ConflictError } from '../utils/errors';
 import { findSeasonForDate } from './seasonService';
+import { pricingLegType } from '@seum/shared';
 
 interface RateCardRow {
   id: string;
@@ -188,6 +189,7 @@ export async function deleteRateCard(tenantId: string, rateCardId: string) {
  * Priority: agent-specific rate card > season-specific rate card > general.
  * When no `seasonId` is supplied but a `date` is, the season is resolved from
  * that date first (leg date, then trip date) so Ramadan/holiday prices apply.
+ * A "transfer" leg is priced as "intercity" when no transfer card exists.
  */
 export async function findRateCard(
   tenantId: string,
@@ -199,6 +201,27 @@ export async function findRateCard(
     seasonId?: string | null;
     agentId?: string | null;
     /** Leg or trip date (YYYY-MM-DD) used to resolve the season. */
+    date?: string | null;
+  }
+) {
+  const exact = await findRateCardOfType(tenantId, input);
+  if (exact) return exact;
+  const mapped = pricingLegType(input.legType);
+  if (mapped !== String(input.legType || '').trim().toLowerCase()) {
+    return findRateCardOfType(tenantId, { ...input, legType: mapped });
+  }
+  return null;
+}
+
+async function findRateCardOfType(
+  tenantId: string,
+  input: {
+    legType: string;
+    fromCity: string;
+    toCity: string;
+    vehicleType: string;
+    seasonId?: string | null;
+    agentId?: string | null;
     date?: string | null;
   }
 ) {

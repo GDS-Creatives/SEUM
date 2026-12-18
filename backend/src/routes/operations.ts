@@ -112,9 +112,6 @@ router.get('/trips/:id/price', authenticate, requireRole(...OPS_READ), tripLegCo
 router.post('/trips/price-preview', authenticate, requireRole(...OPS_READ), tripLegController.previewTripPrice);
 router.post('/trips/:id/price', authenticate, requireRole(...OPS_WRITE), tripLegController.setTripPrice);
 
-// ─── Vehicle Suggestion ───
-router.get('/trips/suggest-vehicles', authenticate, requireRole(...OPS_READ), tripLegController.suggestVehicles);
-
 // ─── Quotation PDF ───
 router.get('/trips/:id/quotation-pdf', authenticate, requireRole(...OPS_READ), invoiceController.downloadQuotationPdf);
 

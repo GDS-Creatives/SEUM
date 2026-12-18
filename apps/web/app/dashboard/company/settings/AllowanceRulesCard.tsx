@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, HandCoins, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
+import { LEG_TYPES } from "@seum/shared";
 import styles from "./PricingCards.module.css";
 
 interface AllowanceRuleDto {
@@ -17,7 +18,6 @@ interface AllowanceRuleDto {
 }
 interface LocationDto { id: string; name: string; code: string | null; city: string | null }
 
-const LEG_TYPES = ["arrival", "departure", "intercity", "intracity", "ziyarah"];
 const emptyForm = { legType: "arrival", fromCity: "", toCity: "", amount: "", overnight: "both", isActive: true };
 
 export default function AllowanceRulesCard() {
