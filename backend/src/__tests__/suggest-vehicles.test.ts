@@ -42,15 +42,17 @@ describe('suggestVehicles (B12)', () => {
     });
 
     const [sql, params] = mockQ.mock.calls[0];
-    // The old query passed an unused $1 (candidateTypes) which made Postgres
-    // fail with 42P18 "could not determine data type of parameter $1".
+    // B16: buses and their same-day conflicts are fetched in one query.
+    expect(mockQ).toHaveBeenCalledTimes(1);
     expect(sql).toContain('b.tenant_id = $1');
     expect(sql).toContain('LOWER(b.vehicle_type) = ANY($2::text[])');
     expect(sql).toContain("b.status = 'active'");
     expect(sql).toContain('maintenance_tasks');
     expect(sql).toContain("mt.status IN ('scheduled', 'in_progress')");
-    expect(sql).not.toContain('$3');
-    expect(params).toEqual([TID, ['bus']]);
+    expect(sql).toContain('a.bus_id = b.id');
+    expect(sql).toContain('tl.leg_date = $3');
+    expect(sql).toContain('json_agg');
+    expect(params).toEqual([TID, ['bus'], '2026-12-20', null]);
     expect(result.suggestedVehicles).toEqual([]);
     expect(result.suggestedSet).toEqual([]);
     expect(result.best).toBeNull();
@@ -59,22 +61,17 @@ describe('suggestVehicles (B12)', () => {
   });
 
   it('combines capacity across free buses for 50 pax with two 45-seat buses', async () => {
-    mockQ
-      .mockResolvedValueOnce([
-        bus({ id: 'bus-1', plate_number: 'STU 9012', vehicle_type: 'Bus', capacity_seated: 45 }),
-        bus({ id: 'bus-2', plate_number: 'XYZ 5678', vehicle_type: 'Bus', capacity_seated: 45 }),
-      ])
-      .mockResolvedValueOnce([]); // no conflicting assignments
+    mockQ.mockResolvedValueOnce([
+      bus({ id: 'bus-1', plate_number: 'STU 9012', vehicle_type: 'Bus', capacity_seated: 45, conflicts: [] }),
+      bus({ id: 'bus-2', plate_number: 'XYZ 5678', vehicle_type: 'Bus', capacity_seated: 45, conflicts: [] }),
+    ]);
 
     const result = await suggestVehicles(TID, {
       pax: 50, vehicleType: 'Bus', legDate: '2026-12-20', departureTime: '11:30:00', arrivalTime: '14:00:00',
     });
 
-    // One conflict query covers all candidate buses instead of one per bus.
-    expect(mockQ).toHaveBeenCalledTimes(2);
-    const [conflictSql, conflictParams] = mockQ.mock.calls[1];
-    expect(conflictSql).toContain('a.bus_id = ANY($1::uuid[])');
-    expect(conflictParams).toEqual([['bus-1', 'bus-2'], TID, '2026-12-20', null]);
+    // B16: one query covers both candidate buses and their conflicts.
+    expect(mockQ).toHaveBeenCalledTimes(1);
 
     expect(result.enoughCapacity).toBe(true);
     expect(result.totalSeats).toBe(90);
@@ -86,12 +83,10 @@ describe('suggestVehicles (B12)', () => {
   });
 
   it('picks the closest single bus when one fits the whole group', async () => {
-    mockQ
-      .mockResolvedValueOnce([
-        bus({ id: 'bus-45', plate_number: 'B-45', vehicle_type: 'Bus', capacity_seated: 45 }),
-        bus({ id: 'bus-50', plate_number: 'B-50', vehicle_type: 'Bus', capacity_seated: 53 }),
-      ])
-      .mockResolvedValueOnce([]);
+    mockQ.mockResolvedValueOnce([
+      bus({ id: 'bus-45', plate_number: 'B-45', vehicle_type: 'Bus', capacity_seated: 45 }),
+      bus({ id: 'bus-50', plate_number: 'B-50', vehicle_type: 'Bus', capacity_seated: 53 }),
+    ]);
 
     const result = await suggestVehicles(TID, {
       pax: 30, vehicleType: 'Bus', legDate: '2026-12-20',
@@ -103,9 +98,7 @@ describe('suggestVehicles (B12)', () => {
   });
 
   it('returns a clear message when combined seats are still not enough', async () => {
-    mockQ
-      .mockResolvedValueOnce([bus({ id: 'bus-1', vehicle_type: 'Bus', capacity_seated: 45 })])
-      .mockResolvedValueOnce([]);
+    mockQ.mockResolvedValueOnce([bus({ id: 'bus-1', vehicle_type: 'Bus', capacity_seated: 45 })]);
 
     const result = await suggestVehicles(TID, {
       pax: 50, vehicleType: 'Bus', legDate: '2026-12-20',
@@ -134,14 +127,13 @@ describe('suggestVehicles (B12)', () => {
   });
 
   it('excludes buses with an overlapping leg assignment', async () => {
-    mockQ
-      .mockResolvedValueOnce([
-        bus({ id: 'bus-1', plate_number: 'ABC 1234', vehicle_type: 'Coaster', capacity_seated: 29 }),
-        bus({ id: 'bus-2', plate_number: 'XYZ 5678', vehicle_type: 'Coaster', capacity_seated: 29 }),
-      ])
-      .mockResolvedValueOnce([
-        { bus_id: 'bus-1', id: 'leg-1', leg_code: 'TR-1-S1', departure_time: '09:00', arrival_time: '11:00' },
-      ]);
+    mockQ.mockResolvedValueOnce([
+      bus({
+        id: 'bus-1', plate_number: 'ABC 1234', vehicle_type: 'Coaster', capacity_seated: 29,
+        conflicts: [{ id: 'leg-1', leg_code: 'TR-1-S1', departure_time: '09:00', arrival_time: '11:00' }],
+      }),
+      bus({ id: 'bus-2', plate_number: 'XYZ 5678', vehicle_type: 'Coaster', capacity_seated: 29, conflicts: [] }),
+    ]);
 
     const result = await suggestVehicles(TID, {
       pax: 25, vehicleType: 'Coaster', legDate: '2026-12-15', departureTime: '10:00', arrivalTime: '12:00',
@@ -153,11 +145,12 @@ describe('suggestVehicles (B12)', () => {
   });
 
   it('keeps a bus whose conflicting leg ends before the new departure', async () => {
-    mockQ
-      .mockResolvedValueOnce([bus({ id: 'bus-1', vehicle_type: 'Coaster', capacity_seated: 29 })])
-      .mockResolvedValueOnce([
-        { bus_id: 'bus-1', id: 'leg-1', leg_code: 'TR-1-S1', departure_time: '07:00', arrival_time: '09:00' },
-      ]);
+    mockQ.mockResolvedValueOnce([
+      bus({
+        id: 'bus-1', vehicle_type: 'Coaster', capacity_seated: 29,
+        conflicts: [{ id: 'leg-1', leg_code: 'TR-1-S1', departure_time: '07:00', arrival_time: '09:00' }],
+      }),
+    ]);
 
     const result = await suggestVehicles(TID, {
       pax: 25, vehicleType: 'Coaster', legDate: '2026-12-15', departureTime: '10:00', arrivalTime: '12:00',

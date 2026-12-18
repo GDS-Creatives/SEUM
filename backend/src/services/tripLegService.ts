@@ -585,22 +585,34 @@ export async function listDispatchLegs(tenantId: string, params: TripLegQuery) {
   }
 
   const where = conditions.join(' AND ');
-  const countRow = await queryOne<{ count: number }>(
-    `SELECT COUNT(*)::int AS count FROM trip_legs tl
-     JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
-     LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
-     WHERE ${where}`,
-    values,
-  );
-  const total = countRow?.count ?? 0;
-
   const offset = (params.page - 1) * params.pageSize;
-  const rows = await query<LegRow>(
-    `${LEG_SELECT} WHERE ${where}
+  // B16: COUNT(*) OVER() returns the filtered total with the rows in one DB
+  // round-trip instead of a separate sequential COUNT query.
+  const legSelectWithTotal = LEG_SELECT.replace(
+    'SELECT ',
+    'SELECT COUNT(*) OVER()::int AS _total, ',
+  );
+  const rows = await query<LegRow & { _total?: number }>(
+    `${legSelectWithTotal} WHERE ${where}
      ORDER BY tl.leg_date, tl.departure_time NULLS LAST, t.trip_number, tl.leg_no
      LIMIT $${idx} OFFSET $${idx + 1}`,
     [...values, params.pageSize, offset],
   );
+
+  let total: number;
+  if (rows.length > 0 && rows[0]._total !== undefined) {
+    total = Number(rows[0]._total || 0);
+  } else {
+    // Empty page (or a mock without the window column): count only then.
+    const countRow = await queryOne<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM trip_legs tl
+       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+       LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
+       WHERE ${where}`,
+      values,
+    );
+    total = countRow?.count ?? 0;
+  }
 
   return {
     data: rows.map(mapLeg),
@@ -1242,55 +1254,56 @@ export async function getDriverAvailability(tenantId: string, params: DriverAvai
     idx++;
   }
 
-  const drivers = await query<DriverRow>(
-    `SELECT DISTINCT u.id, u.name, u.email,
-            d.id AS driver_id, d.license_number, d.license_expiry, d.license_category,
-            d.medical_fitness_expiry,
-            d.status AS driver_status
-       FROM users u
-       JOIN user_roles ur ON ur.user_id = u.id
-       JOIN roles r ON r.id = ur.role_id
-       LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY u.name`,
-    values,
-  );
-
-  // Approved leaves covering the requested date.
-  const leaves = await query<any>(
-    `SELECT l.driver_id, l.leave_type, l.start_date, l.end_date
-       FROM driver_leaves l
-      WHERE l.tenant_id = $1 AND l.status = 'approved' AND l.deleted_at IS NULL
-        AND l.start_date <= $2 AND l.end_date >= $2`,
-    [tenantId, params.date],
-  );
+  // B16: these four reads are independent; issue them together so the
+  // endpoint costs one DB round-trip instead of four sequential ones.
+  const [drivers, leaves, legConflicts, tripConflicts] = await Promise.all([
+    query<DriverRow>(
+      `SELECT DISTINCT u.id, u.name, u.email,
+              d.id AS driver_id, d.license_number, d.license_expiry, d.license_category,
+              d.medical_fitness_expiry,
+              d.status AS driver_status
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY u.name`,
+      values,
+    ),
+    // Approved leaves covering the requested date.
+    query<any>(
+      `SELECT l.driver_id, l.leave_type, l.start_date, l.end_date
+         FROM driver_leaves l
+        WHERE l.tenant_id = $1 AND l.status = 'approved' AND l.deleted_at IS NULL
+          AND l.start_date <= $2 AND l.end_date >= $2`,
+      [tenantId, params.date],
+    ),
+    // Leg-level assignments on the same date (excluding the leg being edited).
+    query<any>(
+      `SELECT a.driver_id, tl.id AS leg_id, tl.leg_code, tl.origin, tl.destination,
+              tl.departure_time, tl.arrival_time, t.trip_number
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+         JOIN trips t ON t.id = tl.trip_id
+        WHERE a.tenant_id = $1 AND a.driver_id IS NOT NULL
+          AND tl.leg_date = $2 AND tl.status NOT IN ('completed', 'cancelled')
+          AND ($3::uuid IS NULL OR tl.id <> $3)`,
+      [tenantId, params.date, params.legId || null],
+    ),
+    // Legacy trip-level driver assignments on the same date.
+    query<any>(
+      `SELECT t.driver_id, t.id AS trip_id, t.trip_number, t.scheduled_start_time,
+              t.scheduled_end_time, r.origin, r.destination
+         FROM trips t
+         LEFT JOIN routes r ON r.id = t.route_id
+        WHERE t.tenant_id = $1 AND t.driver_id IS NOT NULL
+          AND t.scheduled_date = $2 AND t.status NOT IN ('completed', 'cancelled')
+          AND ($3::uuid IS NULL OR t.id <> (SELECT trip_id FROM trip_legs WHERE id = $3))`,
+      [tenantId, params.date, params.legId || null],
+    ),
+  ]);
   const leaveByDriver = new Map<string, any>();
   for (const l of leaves) leaveByDriver.set(l.driver_id, l);
-
-  // Leg-level assignments on the same date (excluding the leg being edited).
-  const legConflicts = await query<any>(
-    `SELECT a.driver_id, tl.id AS leg_id, tl.leg_code, tl.origin, tl.destination,
-            tl.departure_time, tl.arrival_time, t.trip_number
-       FROM trip_leg_assignments a
-       JOIN trip_legs tl ON tl.id = a.trip_leg_id
-       JOIN trips t ON t.id = tl.trip_id
-      WHERE a.tenant_id = $1 AND a.driver_id IS NOT NULL
-        AND tl.leg_date = $2 AND tl.status NOT IN ('completed', 'cancelled')
-        AND ($3::uuid IS NULL OR tl.id <> $3)`,
-    [tenantId, params.date, params.legId || null],
-  );
-
-  // Legacy trip-level driver assignments on the same date.
-  const tripConflicts = await query<any>(
-    `SELECT t.driver_id, t.id AS trip_id, t.trip_number, t.scheduled_start_time,
-            t.scheduled_end_time, r.origin, r.destination
-       FROM trips t
-       LEFT JOIN routes r ON r.id = t.route_id
-      WHERE t.tenant_id = $1 AND t.driver_id IS NOT NULL
-        AND t.scheduled_date = $2 AND t.status NOT IN ('completed', 'cancelled')
-        AND ($3::uuid IS NULL OR t.id <> (SELECT trip_id FROM trip_legs WHERE id = $3))`,
-    [tenantId, params.date, params.legId || null],
-  );
 
   const result = drivers.map((d) => {
     const license = licenseStatus(d.license_expiry);
@@ -1377,19 +1390,6 @@ export async function getDriverCalendar(
     dIdx++;
   }
 
-  const drivers = await query<any>(
-    `SELECT DISTINCT u.id, u.name, u.email,
-            d.id AS driver_id, d.employee_code, d.license_number,
-            d.license_expiry, d.license_category, d.status AS driver_status
-       FROM users u
-       JOIN user_roles ur ON ur.user_id = u.id
-       JOIN roles r ON r.id = ur.role_id
-       JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
-      WHERE ${driverConditions.join(' AND ')}
-      ORDER BY u.name`,
-    driverValues,
-  );
-
   // Assigned legs across the date range (excluding completed/cancelled).
   const legConditions = [
     'a.tenant_id = $1',
@@ -1406,20 +1406,6 @@ export async function getDriverCalendar(
     legValues.push(driverId);
   }
 
-  const legs = await query<any>(
-    `SELECT a.driver_id, tl.id AS leg_id, tl.leg_code, tl.leg_date,
-            tl.departure_time, tl.arrival_time, tl.origin, tl.destination, tl.status AS leg_status,
-            t.trip_number, t.status AS trip_status,
-            b.id AS bus_id, b.plate_number AS bus_plate
-       FROM trip_leg_assignments a
-       JOIN trip_legs tl ON tl.id = a.trip_leg_id
-       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
-       LEFT JOIN buses b ON b.id = a.bus_id
-      WHERE ${legConditions.join(' AND ')}
-      ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
-    legValues,
-  );
-
   // Approved leaves across the date range.
   const leaveConditions = [
     'l.tenant_id = $1',
@@ -1435,13 +1421,42 @@ export async function getDriverCalendar(
     leaveValues.push(driverId);
   }
 
-  const leaves = await query<any>(
-    `SELECT l.driver_id, l.id AS leave_id, l.leave_type, l.start_date, l.end_date, l.reason
-       FROM driver_leaves l
-      WHERE ${leaveConditions.join(' AND ')}
-      ORDER BY l.start_date`,
-    leaveValues,
-  );
+  // B16: drivers, assigned legs and leaves are independent reads — run them
+  // in parallel (one round-trip latency instead of three).
+  const [drivers, legs, leaves] = await Promise.all([
+    query<any>(
+      `SELECT DISTINCT u.id, u.name, u.email,
+              d.id AS driver_id, d.employee_code, d.license_number,
+              d.license_expiry, d.license_category, d.status AS driver_status
+         FROM users u
+         JOIN user_roles ur ON ur.user_id = u.id
+         JOIN roles r ON r.id = ur.role_id
+         JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+        WHERE ${driverConditions.join(' AND ')}
+        ORDER BY u.name`,
+      driverValues,
+    ),
+    query<any>(
+      `SELECT a.driver_id, tl.id AS leg_id, tl.leg_code, tl.leg_date,
+              tl.departure_time, tl.arrival_time, tl.origin, tl.destination, tl.status AS leg_status,
+              t.trip_number, t.status AS trip_status,
+              b.id AS bus_id, b.plate_number AS bus_plate
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+         JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+         LEFT JOIN buses b ON b.id = a.bus_id
+        WHERE ${legConditions.join(' AND ')}
+        ORDER BY tl.leg_date, tl.departure_time NULLS LAST`,
+      legValues,
+    ),
+    query<any>(
+      `SELECT l.driver_id, l.id AS leave_id, l.leave_type, l.start_date, l.end_date, l.reason
+         FROM driver_leaves l
+        WHERE ${leaveConditions.join(' AND ')}
+        ORDER BY l.start_date`,
+      leaveValues,
+    ),
+  ]);
 
   const legsByDriver = new Map<string, any[]>();
   for (const leg of legs) {

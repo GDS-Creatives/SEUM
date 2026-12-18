@@ -1615,10 +1615,28 @@ export async function suggestVehicles(
     };
   }
 
-  // Free buses of the requested type: active, not in maintenance, no open
-  // maintenance task. Type matching is case-insensitive.
+  // B16: free buses + their same-day conflicting assignments in one query
+  // (previously two sequential round-trips). Type matching is case-insensitive.
   const buses = await query<any>(
-    `SELECT b.id, b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated, b.status
+    `SELECT b.id, b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated, b.status,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'id', tl.id,
+                'leg_code', tl.leg_code,
+                'departure_time', tl.departure_time,
+                'arrival_time', tl.arrival_time
+              ))
+                FROM trip_leg_assignments a
+                JOIN trip_legs tl ON tl.id = a.trip_leg_id
+               WHERE a.bus_id = b.id
+                 AND a.tenant_id = $1
+                 AND tl.tenant_id = $1
+                 AND tl.leg_date = $3
+                 AND tl.status NOT IN ('completed', 'cancelled')
+                 AND ($4::uuid IS NULL OR tl.id <> $4)
+                 AND tl.departure_time IS NOT NULL
+                 AND tl.arrival_time IS NOT NULL
+            ), '[]'::json) AS conflicts
        FROM buses b
       WHERE b.tenant_id = $1
         AND b.is_active = true
@@ -1632,36 +1650,13 @@ export async function suggestVehicles(
              AND mt.deleted_at IS NULL
         )
       ORDER BY b.capacity_seated ASC`,
-    [tenantId, candidateTypes.map((t) => t.toLowerCase())]
+    [tenantId, candidateTypes.map((t) => t.toLowerCase()), input.legDate, input.excludeLegId || null]
   );
-
-  // One query for all conflicting assignments on the leg date.
-  const conflictsByBus = new Map<string, any[]>();
-  if (buses.length > 0) {
-    const conflicts = await query<any>(
-      `SELECT a.bus_id, tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
-         FROM trip_leg_assignments a
-         JOIN trip_legs tl ON tl.id = a.trip_leg_id
-        WHERE a.bus_id = ANY($1::uuid[])
-          AND tl.tenant_id = $2
-          AND tl.leg_date = $3
-          AND tl.status NOT IN ('completed', 'cancelled')
-          AND ($4::uuid IS NULL OR tl.id <> $4)
-          AND tl.departure_time IS NOT NULL
-          AND tl.arrival_time IS NOT NULL`,
-      [buses.map((b: any) => b.id), tenantId, input.legDate, input.excludeLegId || null]
-    );
-    for (const c of conflicts) {
-      const list = conflictsByBus.get(c.bus_id) || [];
-      list.push(c);
-      conflictsByBus.set(c.bus_id, list);
-    }
-  }
 
   const availableBuses: any[] = [];
   for (const bus of buses) {
     const cap = Number(bus.capacity_seated || DEFAULT_SEAT_CAPACITY[bus.vehicle_type] || 0);
-    const conflicts = conflictsByBus.get(bus.id) || [];
+    const conflicts: any[] = Array.isArray(bus.conflicts) ? bus.conflicts : [];
     let conflict = false;
     if (input.departureTime && input.arrivalTime && conflicts.length > 0) {
       const newStart = toMinutes(input.departureTime);

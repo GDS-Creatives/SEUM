@@ -158,4 +158,16 @@ describe('listDispatchLegs', () => {
     const sql = String(mockQ.mock.calls[mockQ.mock.calls.length - 1][0]);
     expect(sql).toContain('ORDER BY tl.leg_date, tl.departure_time NULLS LAST');
   });
+
+  it('returns the filtered total from COUNT(*) OVER() in one query (B16)', async () => {
+    mockQ.mockResolvedValueOnce([legRow({ _total: 42 })]);
+
+    const result = await listDispatchLegs(TID, {});
+
+    expect(result.meta.total).toBe(42);
+    expect(mockQ).toHaveBeenCalledTimes(1);
+    expect(mockQ1).not.toHaveBeenCalled();
+    const sql = String(mockQ.mock.calls[0][0]);
+    expect(sql).toContain('COUNT(*) OVER()::int AS _total');
+  });
 });

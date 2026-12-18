@@ -116,8 +116,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   useEffect(() => {
     fetchNotifCount();
     fetchNotifications();
-    const interval = setInterval(fetchNotifCount, 30000);
-    return () => clearInterval(interval);
+    // B16: poll half as often and only while the tab is visible. Realtime
+    // `notification:new` events still refresh the bell immediately.
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") fetchNotifCount();
+    }, 60000);
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") fetchNotifCount();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {

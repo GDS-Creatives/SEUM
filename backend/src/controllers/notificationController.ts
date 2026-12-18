@@ -57,19 +57,22 @@ export async function listNotifications(req: Request, res: Response, next: NextF
     }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
-
-    const countResult = await query<{ count: string }>(
-      `SELECT COUNT(*) FROM notifications n ${whereClause}`, values
-    );
-    const total = parseInt(countResult[0]?.count || '0', 10);
-
     const offset = (queryParams.page - 1) * queryParams.pageSize;
-    const rows = await query(
-      `SELECT n.* FROM notifications n ${whereClause}
-       ORDER BY n.is_read ASC, n.created_at DESC
-       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
-      [...values, queryParams.pageSize, offset]
-    );
+
+    // B16: count and rows are independent — run them in parallel (one
+    // round-trip latency instead of two sequential queries).
+    const [countResult, rows] = await Promise.all([
+      query<{ count: string }>(
+        `SELECT COUNT(*) FROM notifications n ${whereClause}`, values
+      ),
+      query(
+        `SELECT n.* FROM notifications n ${whereClause}
+         ORDER BY n.is_read ASC, n.created_at DESC
+         LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
+        [...values, queryParams.pageSize, offset]
+      ),
+    ]);
+    const total = parseInt(countResult[0]?.count || '0', 10);
 
     return sendSuccess(res, rows, 'Notifications retrieved', {
       page: queryParams.page,
