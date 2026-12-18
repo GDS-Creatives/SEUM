@@ -70,6 +70,33 @@ describe('calculateTripPrice', () => {
     expect(result.total).toBe(1955); // 1700 + 255
     expect(result.unpriced).toBe(false);
     expect(result.legs).toHaveLength(2);
+    // B19: selling_price stays on the entered (VAT-exclusive) basis, so the
+    // draft invoice adds VAT once instead of twice.
+    const updateCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trips SET selling_price'));
+    expect(updateCall?.[1][0]).toBe(1700);
+  });
+
+  it('uses the shared VAT split when selling prices include VAT (B19)', async () => {
+    jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: true } as any);
+    mockQ1.mockResolvedValueOnce(tripRow());
+    mockQ.mockResolvedValueOnce([
+      { id: 'leg-1', trip_id: TRIP_ID, leg_no: 1, leg_code: 'TR-1-L1', route_type: 'arrival', origin: 'Jeddah', destination: 'Makkah', pax_planned: 45, required_vehicle_count: 1, vehicle_type: 'Bus' },
+    ]);
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-1', tenant_id: TID, leg_type: 'arrival', from_city: 'Jeddah', to_city: 'Makkah',
+      vehicle_type: 'Bus', season_id: null, agent_id: null, price_per_vehicle: '1150.00',
+      currency: 'SAR', is_active: true, created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+
+    const result = await calculateTripPrice(TID, TRIP_ID);
+
+    expect(result.suggestedPrice).toBe(1150);
+    expect(result.subtotal).toBe(1000);
+    expect(result.vatAmount).toBe(150);
+    expect(result.total).toBe(1150);
+    expect(result.priceIncludesVat).toBe(true);
+    const updateCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trips SET selling_price'));
+    expect(updateCall?.[1][0]).toBe(1150);
   });
 
   it('marks trip as unpriced when leg has no rate card', async () => {
@@ -308,8 +335,35 @@ describe('previewTripPrice (B6)', () => {
     expect(result.subtotal).toBe(2400);
     expect(result.vatAmount).toBe(360);
     expect(result.total).toBe(2760);
+    expect(result.suggestedPrice).toBe(2400);
+    expect(result.priceIncludesVat).toBe(false);
+    expect(result.vatRate).toBe(15);
     expect(result.unpriced).toBe(false);
     expect(result.legs[0]).toMatchObject({ pricePerVehicle: 1200, vehicleCount: 2, seasonId: 's-ramadan' });
+  });
+
+  it('backs VAT out of rate-card prices when selling prices include VAT (B19)', async () => {
+    jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: true } as any);
+    mockQ1.mockResolvedValueOnce(null); // no season for the date
+    mockQ1.mockResolvedValueOnce({
+      id: 'rc-inclusive', tenant_id: TID, leg_type: 'arrival', from_city: 'Jeddah',
+      to_city: 'Makkah', vehicle_type: 'Bus', season_id: null, agent_id: null,
+      price_per_vehicle: '1380.00', currency: 'SAR', is_active: true,
+      created_at: '2026-11-27', updated_at: '2026-11-27',
+    });
+
+    const result = await previewTripPrice(TID, {
+      legs: [{
+        origin: 'Jeddah', destination: 'Makkah', legDate: '2027-06-01',
+        routeType: 'arrival', vehicleType: 'Bus', requiredVehicleCount: 2,
+      }],
+    });
+
+    expect(result.suggestedPrice).toBe(2760);
+    expect(result.subtotal).toBe(2400);
+    expect(result.vatAmount).toBe(360);
+    expect(result.total).toBe(2760);
+    expect(result.priceIncludesVat).toBe(true);
   });
 
   it('infers the route type and marks legs without a rate card as unpriced', async () => {

@@ -798,7 +798,9 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                   </div>
                 </div>
                 <div className={styles.finStat}>
-                  <div className={styles.finLabel}>{t("trips.detail.vat")}</div>
+                  <div className={styles.finLabel}>
+                    {t("trips.detail.vatRate").replace("{{rate}}", String(financials.summary.vatRate ?? 15))}
+                  </div>
                   <div className={styles.finValue}>{formatCurrency(financials.summary.vatTotal, lang)}</div>
                 </div>
                 <div className={styles.finStat}>

@@ -70,6 +70,50 @@ beforeEach(() => {
   });
 });
 
+describe("TripDetailPage finance VAT (B15)", () => {
+  it("shows the draft invoice VAT beside expected revenue so revenue + VAT = balance due", async () => {
+    const draftFinancials = {
+      success: true,
+      data: {
+        summary: {
+          revenueBasis: "expected",
+          expectedRevenue: 4500,
+          postedRevenue: 0,
+          vatTotal: 675,
+          vatRate: 15,
+          totalPaid: 0,
+          balanceDue: 5175,
+          postedExpenses: 0,
+          totalAllowances: 0,
+          partnerCosts: 0,
+          profit: 4500,
+          postedInvoiceCount: 0,
+          draftInvoiceCount: 1,
+        },
+        invoices: [
+          { id: "inv-20", invoiceNumber: "INV-2026-0020", status: "draft", posted: false, revenueExVat: 4500, priceIncludesVat: null },
+        ],
+        expenses: [],
+        allowances: [],
+        partnerAssignments: [],
+      },
+    };
+    mockFetch.mockImplementation((url: any) => {
+      const payload = String(url).includes("/trip-profitability/") ? draftFinancials : tripResponse;
+      return Promise.resolve({ json: () => Promise.resolve(payload) });
+    });
+
+    render(<TripDetailPage />);
+
+    expect(await screen.findByText(/Expected Revenue/)).toBeInTheDocument();
+    expect(screen.getByText("VAT (15%)")).toBeInTheDocument();
+    expect(screen.getByText("SAR 675.00")).toBeInTheDocument();
+    expect(screen.getByText("SAR 5,175.00")).toBeInTheDocument();
+    // 4,500 appears as expected revenue and on the draft-invoice row.
+    expect(screen.getAllByText("SAR 4,500.00").length).toBeGreaterThan(0);
+  });
+});
+
 describe("TripDetailPage invoice VAT basis", () => {
   it("renders inclusive, exclusive, and company-default invoice bases", async () => {
     render(<TripDetailPage />);

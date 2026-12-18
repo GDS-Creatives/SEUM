@@ -3,6 +3,7 @@ import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { Plus, X, Trash2, Download, ArrowUpRight, Ban, RotateCcw, DollarSign } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { splitVat } from "@seum/shared";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -165,19 +166,21 @@ function InvoicesPageContent() {
 
   function addLine() { setForm({ ...form, line_items: [...form.line_items, emptyLine(companyVat.rate)] }); }
 
-  // Per-line VAT preview. Unit prices are gross when this invoice is set to
-  // VAT-inclusive (default: the company setting); the server uses the same rule.
-  const netOf = (line: LineItem) => {
-    const entered = line.quantity * line.unit_price;
-    const vatRate = Number(line.vat_rate) || 0;
-    return form.prices_include_vat ? entered / (1 + vatRate / 100) : entered;
-  };
+  // Per-line VAT preview with the same shared VAT split the server uses (B19).
+  // Unit prices are gross when this invoice is set to VAT-inclusive (default:
+  // the company setting); the server uses the same rule.
+  const splitLine = (line: LineItem) => splitVat(
+    line.quantity * line.unit_price,
+    Number(line.vat_rate) || 0,
+    form.prices_include_vat,
+  );
+  const netOf = (line: LineItem) => splitLine(line).net;
   let subtotal = 0;
   let taxTotal = 0;
   for (const line of form.line_items) {
-    const net = netOf(line);
-    subtotal += net;
-    taxTotal += form.prices_include_vat ? line.quantity * line.unit_price - net : net * (Number(line.vat_rate) || 0) / 100;
+    const split = splitLine(line);
+    subtotal += split.net;
+    taxTotal += split.vat;
   }
   subtotal = Math.round(subtotal * 100) / 100;
   taxTotal = Math.round(taxTotal * 100) / 100;

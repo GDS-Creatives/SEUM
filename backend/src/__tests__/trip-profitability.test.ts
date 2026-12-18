@@ -6,6 +6,11 @@ jest.mock('../db', () => ({
   queryOne: (...args: any[]) => mockQueryOne(...args),
 }));
 
+jest.mock('../services/companySettingsService', () => ({
+  getTripSettings: jest.fn(),
+}));
+
+import { getTripSettings } from '../services/companySettingsService';
 import {
   listTripProfitability,
   getProfitAnalytics,
@@ -26,7 +31,10 @@ function makeTripRow(overrides: Record<string, any> = {}) {
   };
 }
 
-beforeEach(() => { jest.resetAllMocks(); });
+beforeEach(() => {
+  jest.resetAllMocks();
+  jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: false } as any);
+});
 
 describe('listTripProfitability', () => {
   it('returns paginated trip profit data', async () => {
@@ -146,6 +154,48 @@ describe('getTripFinancials (B3)', () => {
     // Same number the profitability list shows for this trip.
     expect(result.summary.profit).toBe(4500);
     expect(result.summary.balanceDue).toBe(5175);
+    // B15: the draft invoice's VAT is shown, not SAR 0.00.
+    expect(result.summary.vatTotal).toBe(675);
+    expect(result.summary.expectedRevenue + result.summary.vatTotal).toBe(result.summary.balanceDue);
+  });
+
+  it('shows the expected VAT from the selling price when no invoice exists (B15)', async () => {
+    mockQueryOne.mockResolvedValueOnce(tripRow());
+    mockQuery
+      .mockResolvedValueOnce([])   // invoices
+      .mockResolvedValueOnce([])   // expenses
+      .mockResolvedValueOnce([]);  // allowances
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.summary.expectedRevenue).toBe(4500);
+    expect(result.summary.expectedVat).toBe(675);
+    expect(result.summary.vatTotal).toBe(675);
+    expect(result.summary.vatRate).toBe(15);
+    expect(result.summary.priceIncludesVat).toBe(false);
+  });
+
+  it('backs VAT out of the selling price when company prices include VAT (B19)', async () => {
+    jest.mocked(getTripSettings).mockResolvedValue({ vatRate: 15, priceIncludesVat: true } as any);
+    mockQueryOne.mockResolvedValueOnce(tripRow());
+    mockQuery
+      .mockResolvedValueOnce([{
+        id: 'inv-20', invoice_number: 'INV-2026-0020', customer_name: 'Al Noor',
+        invoice_date: '2026-12-01', due_date: '2026-12-16', status: 'draft',
+        subtotal: '3913.04', tax_amount: '586.96', total: '4500.00', paid_amount: '0',
+        trip_revenue: '3913.04',
+      }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+
+    const result = await getTripFinancials(TID, 'trip-1');
+
+    expect(result.summary.expectedRevenue).toBe(3913.04);
+    expect(result.summary.expectedVat).toBe(586.96);
+    expect(result.summary.vatTotal).toBe(586.96);
+    expect(result.summary.balanceDue).toBe(4500);
+    expect(result.summary.expectedRevenue + result.summary.vatTotal).toBe(result.summary.balanceDue);
+    expect(result.summary.priceIncludesVat).toBe(true);
   });
 
   it('switches to posted revenue and deducts expenses/allowances once issued', async () => {
@@ -171,6 +221,7 @@ describe('getTripFinancials (B3)', () => {
     expect(result.summary.revenueBasis).toBe('posted');
     expect(result.summary.postedRevenue).toBe(4000);
     expect(result.summary.expectedRevenue).toBe(4600);
+    expect(result.summary.vatTotal).toBe(600); // posted invoice VAT only
     expect(result.summary.profit).toBe(3400); // 4000 - 500 - 100
     expect(result.summary.marginPercent).toBe(85);
   });

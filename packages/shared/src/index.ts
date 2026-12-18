@@ -99,3 +99,4 @@ export interface Notification {
 
 export * from './tripLegs';
 export * from './cities';
+export * from './vat';

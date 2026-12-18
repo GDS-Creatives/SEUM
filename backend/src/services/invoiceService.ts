@@ -1,6 +1,7 @@
 import { query, queryOne, transaction } from '../db';
 import { NotFoundError, ConflictError, CodedError } from '../utils/errors';
 import PDFDocument from 'pdfkit';
+import { splitVat } from '@seum/shared';
 import { getTripSettings } from './companySettingsService';
 import { buildZatcaTlvBase64, generateZatcaQrDataUrl, buildInvoiceXml } from './zatcaService';
 import { createHash } from 'crypto';
@@ -112,8 +113,10 @@ function computeInvoiceAmounts(
   const computed = lines.map((line) => {
     const vatRate = line.vat_rate ?? defaultVatRate;
     const entered = line.quantity * line.unit_price;
-    const net = priceIncludesVat ? round2(entered / (1 + vatRate / 100)) : round2(entered);
-    const vat = round2(priceIncludesVat ? entered - net : net * vatRate / 100);
+    // B19: same VAT split as the trip estimate, finance card and quotation PDF.
+    const split = splitVat(entered, vatRate, priceIncludesVat);
+    const net = split.net;
+    const vat = split.vat;
     subtotal = round2(subtotal + net);
     taxAmount = round2(taxAmount + vat);
     return { ...line, vatRate, net, vat };
@@ -658,14 +661,18 @@ export async function generateQuotationPdf(
   const today = new Date().toISOString().slice(0, 10);
   const validUntil = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
 
-  // Calculate pricing
-  const vatRate = 0.15;
+  // B19: use the same VAT basis as the invoice and trip finance card. The
+  // selling price is gross when the company prices include VAT, otherwise net.
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
   const sellingPrice = Number(trip.selling_price || 0);
-  const subtotal = sellingPrice > 0 ? sellingPrice / (1 + vatRate) : 0;
-  const vatAmount = sellingPrice > 0 ? sellingPrice - subtotal : 0;
-  const total = sellingPrice > 0 ? sellingPrice : 0;
+  const split = splitVat(sellingPrice, vatRate, priceIncludesVat);
+  const subtotal = split.net;
+  const vatAmount = split.vat;
+  const total = split.total;
   const legsList = legs || [];
-  const perLegPrice = total > 0 && legsList.length > 0 ? total / legsList.length : 0;
+  const perLegPrice = subtotal > 0 && legsList.length > 0 ? subtotal / legsList.length : 0;
 
   return new Promise((resolve, reject) => {
     try {
@@ -754,7 +761,7 @@ export async function generateQuotationPdf(
       doc.text('Subtotal:', 380, yPos, { width: 80, align: 'right' });
       doc.text(subtotal.toFixed(2), 470, yPos, { width: 80, align: 'right' });
       yPos += 16;
-      doc.text('VAT (15%):', 380, yPos, { width: 80, align: 'right' });
+      doc.text(`VAT (${vatRate}%):`, 380, yPos, { width: 80, align: 'right' });
       doc.text(vatAmount.toFixed(2), 470, yPos, { width: 80, align: 'right' });
       yPos += 16;
       doc.text('Total:', 380, yPos, { width: 80, align: 'right' });
@@ -839,7 +846,7 @@ export async function generateQuotationPdf(
       doc.text('المجموع الفرعي:', 380, arYPos, { width: 80, align: 'right' });
       doc.text(subtotal.toFixed(2), 470, arYPos, { width: 80, align: 'right' });
       arYPos += 16;
-      doc.text('ضريبة القيمة المضافة (15%):', 380, arYPos, { width: 80, align: 'right' });
+      doc.text(`ضريبة القيمة المضافة (${vatRate}%):`, 380, arYPos, { width: 80, align: 'right' });
       doc.text(vatAmount.toFixed(2), 470, arYPos, { width: 80, align: 'right' });
       arYPos += 16;
       doc.text('المجموع:', 380, arYPos, { width: 80, align: 'right' });

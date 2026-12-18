@@ -62,6 +62,11 @@ beforeEach(() => {
     success: true,
     data: {
       total: 5060,
+      subtotal: 4400,
+      vatAmount: 660,
+      suggestedPrice: 4400,
+      vatRate: 15,
+      priceIncludesVat: false,
       unpriced: true,
       pricedLegCount: 4,
       legCount: 5,
@@ -93,7 +98,10 @@ describe("TripForm rate-card suggestion (B6)", () => {
 
     expect(await screen.findByText("Rate cards priced 4 of 5 legs; some routes have no rate card.")).toBeInTheDocument();
     expect(screen.getByText("Leg 5 has no rate card: TEST3 Madinah Hotel → JED")).toBeInTheDocument();
-    expect((screen.getByPlaceholderText("e.g. 4500") as HTMLInputElement).value).toBe("5060");
+    // B19: the field keeps the entered (VAT-exclusive) basis; the VAT-inclusive
+    // total is shown separately instead of being written back as the price.
+    expect((screen.getByPlaceholderText("e.g. 4500") as HTMLInputElement).value).toBe("4400");
+    expect(screen.getByText("VAT SAR 660.00 added on top — total SAR 5,060.00.")).toBeInTheDocument();
 
     const call = mockFetch.mock.calls.find((c) => String(c[0]).includes("/operations/trips/price-preview"));
     expect(call).toBeTruthy();
@@ -104,6 +112,32 @@ describe("TripForm rate-card suggestion (B6)", () => {
     ]);
     expect(body.legs).toHaveLength(5);
     expect(body.legs[2]).toMatchObject({ origin: "TEST3 Makkah Hotel", destination: "TEST3 Madinah Hotel", routeType: "transfer" });
+  });
+
+  it("keeps a VAT-inclusive suggestion gross and shows the VAT portion (B19)", async () => {
+    previewResponse = () => reply({
+      success: true,
+      data: {
+        total: 5060,
+        subtotal: 4400,
+        vatAmount: 660,
+        suggestedPrice: 5060,
+        vatRate: 15,
+        priceIncludesVat: true,
+        unpriced: false,
+        pricedLegCount: 5,
+        legCount: 5,
+        legs: [],
+      },
+    });
+
+    render(<TripForm mode="edit" tripId="trip-35" />);
+    const button = await screen.findByRole("button", { name: /Suggest from rate cards/i });
+    fireEvent.click(button);
+
+    expect(await screen.findByText("Rate cards suggest SAR 5,060.00 — editable.")).toBeInTheDocument();
+    expect(screen.getByText("Includes VAT SAR 660.00.")).toBeInTheDocument();
+    expect((screen.getByPlaceholderText("e.g. 4500") as HTMLInputElement).value).toBe("5060");
   });
 
   it("shows a price-preview error next to the suggestion button", async () => {

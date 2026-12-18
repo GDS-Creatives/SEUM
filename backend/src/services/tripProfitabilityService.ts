@@ -1,5 +1,7 @@
 import { query, queryOne } from '../db';
 import { NotFoundError } from '../utils/errors';
+import { splitVat } from '@seum/shared';
+import { getTripSettings } from './companySettingsService';
 
 const POSTED_INVOICE_STATUSES = ['issued', 'paid', 'overdue'];
 const POSTED_EXPENSE_STATUSES = ['approved', 'reimbursed'];
@@ -287,6 +289,12 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   );
   if (!trip) throw new NotFoundError('Trip not found');
 
+  // B15/B19: expected revenue and VAT use the same company VAT basis as the
+  // invoice, trip estimate and quotation PDF.
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
+
   const invoiceRows = await query<any>(
     `SELECT i.id, i.invoice_number, i.customer_name, i.invoice_date, i.due_date,
             i.status, i.subtotal, i.tax_amount, i.total, i.paid_amount, i.price_includes_vat,
@@ -419,7 +427,8 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
   const draftRevenue = invoices.filter((i) => i.status === 'draft').reduce((s, i) => s + i.revenueExVat, 0);
   const postedExpenses = expenses.filter((e) => e.posted).reduce((s, e) => s + e.amount, 0);
   const pendingExpenses = expenses.filter((e) => e.status === 'pending').reduce((s, e) => s + e.amount, 0);
-  const vatTotal = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
+  const postedVat = invoices.filter((i) => i.posted).reduce((s, i) => s + i.taxAmount, 0);
+  const allInvoiceVat = invoices.reduce((s, i) => s + i.taxAmount, 0);
   const totalPaid = invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
   // Same allowance set as the profitability list: pending, included and paid.
   const totalAllowances = allowances
@@ -429,12 +438,23 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
 
   // One revenue basis for both screens: posted invoices win; until then the
   // trip's selling price is the expected revenue (B3, 13 Dec report).
-  const expectedRevenue = trip.selling_price !== null && trip.selling_price !== undefined
+  // B15/B19: the selling price is entered on the company VAT basis, so the
+  // expected revenue is its net part and the expected VAT is shown beside it.
+  const expectedPrice = trip.selling_price !== null && trip.selling_price !== undefined
     ? money(trip.selling_price)
     : money(trip.estimated_revenue);
+  const expectedSplit = splitVat(expectedPrice, vatRate, priceIncludesVat);
+  const expectedRevenue = expectedSplit.net;
   const postedInvoiceCount = invoices.filter((i) => i.posted).length;
-  const revenueBasis = postedInvoiceCount > 0 ? 'posted' : (expectedRevenue > 0 ? 'expected' : 'none');
-  const effectiveRevenue = revenueBasis === 'posted' ? postedRevenue : expectedRevenue;
+  const effectiveRevenue = postedInvoiceCount > 0
+    ? postedRevenue
+    : (expectedRevenue > 0 ? expectedRevenue : draftRevenue);
+  const revenueBasis = postedInvoiceCount > 0 ? 'posted' : (effectiveRevenue > 0 ? 'expected' : 'none');
+  // B15: while only drafts exist, show the invoices' VAT (matching the balance
+  // due); with no invoice yet, show the expected VAT from the selling price.
+  const vatTotal = postedInvoiceCount > 0
+    ? postedVat
+    : (invoices.length > 0 ? allInvoiceVat : expectedSplit.vat);
   const profit = effectiveRevenue - postedExpenses - totalAllowances - totalPartnerCosts;
 
   return {
@@ -453,6 +473,10 @@ export async function getTripFinancials(tenantId: string, tripId: string) {
     summary: {
       postedRevenue: Math.round(postedRevenue * 100) / 100,
       expectedRevenue: Math.round(expectedRevenue * 100) / 100,
+      expectedVat: expectedSplit.vat,
+      expectedTotal: expectedSplit.total,
+      vatRate,
+      priceIncludesVat,
       effectiveRevenue: Math.round(effectiveRevenue * 100) / 100,
       revenueBasis,
       postedExpenses: Math.round(postedExpenses * 100) / 100,

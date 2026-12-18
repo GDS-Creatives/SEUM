@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { useLanguage, localeOf } from "@/lib/i18n";
+import { useLanguage, localeOf, formatCurrency } from "@/lib/i18n";
 import { COUNTRIES, countryLabel } from "@/lib/countries";
 import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
@@ -128,6 +128,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [priceSuggestion, setPriceSuggestion] = useState<
     null | {
       total: number;
+      subtotal: number;
+      vatAmount: number;
+      suggestedPrice: number;
+      vatRate: number;
+      priceIncludesVat: boolean;
       unpriced: boolean;
       pricedLegCount: number;
       legCount: number;
@@ -329,15 +334,23 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         return;
       }
       const data = json.data;
+      // B19: the selling price stays on the company's VAT basis (gross when
+      // prices include VAT, net otherwise). `total` is the VAT-inclusive total.
+      const suggestedPrice = Number(data.suggestedPrice ?? data.subtotal ?? data.total) || 0;
       setPriceSuggestion({
         total: Number(data.total) || 0,
+        subtotal: Number(data.subtotal) || 0,
+        vatAmount: Number(data.vatAmount) || 0,
+        suggestedPrice,
+        vatRate: Number(data.vatRate ?? 15) || 15,
+        priceIncludesVat: !!data.priceIncludesVat,
         unpriced: !!data.unpriced,
         pricedLegCount: Number(data.pricedLegCount) || 0,
         legCount: Number(data.legCount) || legs.length,
         legs: Array.isArray(data.legs) ? data.legs : [],
       });
-      if (Number(data.total) > 0) {
-        setForm((f: any) => ({ ...f, sellingPrice: String(data.total) }));
+      if (suggestedPrice > 0) {
+        setForm((f: any) => ({ ...f, sellingPrice: String(suggestedPrice) }));
       }
     } catch {
       setPriceError(t("trips.new.priceFailed"));
@@ -981,9 +994,18 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
                       .replace("{{total}}", String(priceSuggestion.legCount))
                   : t("trips.new.priceFromCards").replace(
                       "{{total}}",
-                      `${Number(priceSuggestion.total).toLocaleString(localeOf(lang), { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${lang === "ar" ? "ر.س" : "SAR"}`,
+                      formatCurrency(priceSuggestion.suggestedPrice, lang),
                     )}
               </div>
+              {priceSuggestion.suggestedPrice > 0 && (
+                <div style={{ marginTop: 2 }}>
+                  {priceSuggestion.priceIncludesVat
+                    ? t("trips.new.priceVatIncluded").replace("{{vat}}", formatCurrency(priceSuggestion.vatAmount, lang))
+                    : t("trips.new.priceVatAdded")
+                        .replace("{{vat}}", formatCurrency(priceSuggestion.vatAmount, lang))
+                        .replace("{{total}}", formatCurrency(priceSuggestion.total, lang))}
+                </div>
+              )}
               {priceSuggestion.unpriced && priceSuggestion.legs.some((l) => !l.priced) && (
                 <ul style={{ margin: "4px 0 0", paddingInlineStart: 18 }}>
                   {priceSuggestion.legs.map((leg, i) =>

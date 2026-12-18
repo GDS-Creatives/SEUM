@@ -12,7 +12,7 @@ import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
 import type { StatusActor } from './tripLegWorkflowService';
 import * as rateCardService from './rateCardService';
-import { routeTypeForLeg, pricingLegType, resolvePlaceCity } from '@seum/shared';
+import { routeTypeForLeg, pricingLegType, resolvePlaceCity, splitVat } from '@seum/shared';
 import { parseJsonArray, recalcTripAutoLegs, applyLegTimestamps, toLegDrafts, type TripLegDraftWithId } from './tripAutoLegService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
@@ -407,13 +407,11 @@ async function autoDraftInvoiceForTrip(
   ];
   const quantity = info.vehicleCount ?? 1;
   const unitPrice = info.sellingPrice ? info.sellingPrice / quantity : 0;
-  const taxAmount = unitPrice * quantity * 0.15; // 15% VAT
 
   const invoice: any = await createInvoice(tenantId, {
     customer_name: customer,
     invoice_date: today,
     due_date: due,
-    tax_amount: taxAmount,
     notes: info.sellingPrice
       ? 'Auto-generated invoice on trip creation.'
       : 'Auto-generated rough invoice on trip creation — amount pending finance pricing (supervisor review).',
@@ -506,12 +504,8 @@ export async function syncDraftInvoiceForTrip(
   const vatRate = settings.vatRate ?? 15;
   // C4: an explicit per-invoice choice wins over the company default.
   const priceIncludesVat = inv.price_includes_vat ?? settings.priceIncludesVat ?? false;
-  const subtotal = priceIncludesVat
-    ? round2(sellingPrice / (1 + vatRate / 100))
-    : sellingPrice;
-  const taxAmount = priceIncludesVat
-    ? round2(sellingPrice - subtotal)
-    : round2(subtotal * vatRate / 100);
+  // B19: one VAT split for trip prices, invoices and PDFs.
+  const { net: subtotal, vat: taxAmount } = splitVat(sellingPrice, vatRate, priceIncludesVat);
 
   // Prefer the lines explicitly linked to this trip. A legacy/manual draft may
   // reference the trip in the header only; a single-line draft is safe to adopt.
@@ -578,17 +572,11 @@ export async function refreshDraftInvoiceForTrip(
   }
 
   const quantity = trip.vehicle_count || 1;
-  const grossAmount = sellingPrice;
   const settings = await getTripSettings(tenantId);
   const vatRate = settings.vatRate ?? 15;
-  const priceIncludesVat = settings.priceIncludesVat ?? false;
-  const subtotal = priceIncludesVat
-    ? round2(grossAmount / (1 + vatRate / 100))
-    : grossAmount;
-  const taxAmount = priceIncludesVat
-    ? round2(grossAmount - subtotal)
-    : round2(subtotal * vatRate / 100);
-  const grossUnitPrice = grossAmount / quantity;
+  // The line keeps the entered selling price; createInvoice applies the shared
+  // VAT split using the company setting (or an explicit invoice override).
+  const enteredUnitPrice = sellingPrice / quantity;
 
   // Latest draft for this trip. Manual drafts are included: the price was
   // edited on the trip, so its trip lines must follow, whatever created them.
@@ -652,7 +640,7 @@ export async function refreshDraftInvoiceForTrip(
     due_date: due,
     notes: 'Auto-generated invoice created when trip selling price was set.',
     reference_trip_ids: [tripId],
-    line_items: [{ description, quantity, unit_price: grossUnitPrice, vat_rate: vatRate, trip_id: tripId }],
+    line_items: [{ description, quantity, unit_price: enteredUnitPrice, vat_rate: vatRate, trip_id: tripId }],
   });
 }
 
@@ -1734,8 +1722,6 @@ export async function setProgramStatus(
 
 // ─── Trip Pricing ───
 
-const VAT_RATE = 0.15;
-
 interface PreviewLegInput {
   origin: string;
   destination: string;
@@ -1771,6 +1757,10 @@ export async function previewTripPrice(
     agentId?: string | null;
   },
 ) {
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
+
   let subtotal = 0;
   let pricedLegCount = 0;
   const legPrices: any[] = [];
@@ -1824,12 +1814,18 @@ export async function previewTripPrice(
     });
   }
 
-  const roundedSubtotal = Math.round(subtotal * 100) / 100;
-  const vatAmount = Math.round(roundedSubtotal * VAT_RATE * 100) / 100;
+  // Rate-card prices follow the company VAT basis: when "Selling prices
+  // include VAT" is on they are gross, otherwise VAT is added on top (B19).
+  const enteredPrice = round2(subtotal);
+  const split = splitVat(enteredPrice, vatRate, priceIncludesVat);
   return {
-    subtotal: roundedSubtotal,
-    vatAmount,
-    total: Math.round((roundedSubtotal + vatAmount) * 100) / 100,
+    subtotal: split.net,
+    vatAmount: split.vat,
+    total: split.total,
+    /** Value to put in the trip selling-price field (entered VAT basis). */
+    suggestedPrice: enteredPrice,
+    vatRate,
+    priceIncludesVat,
     unpriced: pricedLegCount !== input.legs.length,
     pricedLegCount,
     legCount: input.legs.length,
@@ -1847,6 +1843,9 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
   );
   if (!trip) throw new NotFoundError('Trip not found');
   const hotels = parseJsonArray((trip as any).hotels);
+  const settings = await getTripSettings(tenantId);
+  const vatRate = settings.vatRate ?? 15;
+  const priceIncludesVat = settings.priceIncludesVat ?? false;
 
   const legs = await query<any>(
     'SELECT tl.* FROM trip_legs tl WHERE tl.trip_id = $1 ORDER BY tl.leg_no',
@@ -1908,21 +1907,26 @@ export async function calculateTripPrice(tenantId: string, tripId: string) {
     });
   }
 
-  const subtotal = totalPrice;
-  const vatAmount = subtotal * VAT_RATE;
-  const total = subtotal + vatAmount;
+  // Store the selling price in the company's entered VAT basis. Storing the
+  // VAT-inclusive total here would make the draft invoice add VAT twice when
+  // the company prices exclude VAT (B19).
+  const enteredPrice = round2(totalPrice);
+  const split = splitVat(enteredPrice, vatRate, priceIncludesVat);
 
   // Update trip with calculated price and unpriced flag
   await query(
     `UPDATE trips SET selling_price = $1, unpriced = $2, updated_at = NOW() WHERE id = $3 AND tenant_id = $4`,
-    [total, !allPriced, tripId, tenantId]
+    [enteredPrice, !allPriced, tripId, tenantId]
   );
 
   return {
     tripId,
-    subtotal,
-    vatAmount,
-    total,
+    subtotal: split.net,
+    vatAmount: split.vat,
+    total: split.total,
+    suggestedPrice: enteredPrice,
+    vatRate,
+    priceIncludesVat,
     unpriced: !allPriced,
     legs: legPrices,
   };
