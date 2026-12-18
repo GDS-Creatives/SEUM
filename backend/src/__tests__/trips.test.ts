@@ -516,7 +516,7 @@ describe("updateTrip", () => {
     mockQueryOne
       .mockResolvedValueOnce({ id: TRIP_ID, status: "scheduled" })          // existing
       .mockResolvedValueOnce(pricedTrip)                                    // refresh: trip
-      .mockResolvedValueOnce({ id: "inv-20", notes: null })                 // refresh: draft
+      .mockResolvedValueOnce({ id: "inv-20", notes: null, invoice_number: "INV-2026-0020" }) // refresh: draft
       .mockResolvedValueOnce(pricedTrip)                                    // sync: trip
       .mockResolvedValueOnce({ id: "inv-20", status: "draft" })             // sync: invoice
       .mockResolvedValueOnce({ net: "4600.00", vat: "690.00" })             // totals
@@ -533,8 +533,10 @@ describe("updateTrip", () => {
       return Promise.resolve([]);
     });
 
-    await updateTrip(TID, TRIP_ID, { sellingPrice: 4600 } as any);
+    const result = await updateTrip(TID, TRIP_ID, { sellingPrice: 4600 } as any);
 
+    // B2: the edit response carries the invoice outcome for the trip page.
+    expect(result.invoiceSync).toEqual({ status: "updated", invoiceId: "inv-20", invoiceNumber: "INV-2026-0020" });
     expect(mockQuery).toHaveBeenCalledWith(
       expect.stringContaining("UPDATE invoices"),
       [4600, 690, 5290, "inv-20"],

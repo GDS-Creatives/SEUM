@@ -10,6 +10,7 @@ import { CITIES, cityLabel, SAUDI_CITIES } from "@/lib/cities";
 import SearchableSelect from "@/components/SearchableSelect";
 import { api } from "@/services/api";
 import { storeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
+import { storeTripInvoiceSync } from "@/lib/tripInvoiceSync";
 import { emptyLeg, sortLegs, mergeAutoLegs, newRowKey, normalizeSource, routeTypeForLeg } from "./tripLegs";
 import styles from "./TripForm.module.css";
 
@@ -616,7 +617,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
       if (isEdit) {
         // D5: show any pickup/schedule clashes found after flight recalculation
         // on the trip detail page we are about to open.
-        if (tripId) storeTripScheduleWarnings(tripId, json.data?.scheduleWarnings);
+        if (tripId) {
+          storeTripScheduleWarnings(tripId, json.data?.scheduleWarnings);
+          // B2: tell the user whether the draft invoice followed the new price.
+          storeTripInvoiceSync(tripId, json.data?.invoiceSync);
+        }
         router.push(`/dashboard/trips/${tripId}`);
       } else {
         router.push(`/dashboard/trips/${json.data.id}`);

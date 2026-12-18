@@ -173,6 +173,8 @@ describe('setTripPrice', () => {
 
     expect(result.sellingPrice).toBe(5000);
     expect(result.unpriced).toBe(false);
+    // B2: the response tells the UI a draft invoice was created for the price.
+    expect(result.invoiceSync).toEqual(expect.objectContaining({ status: 'created', invoiceNumber: 'INV-1' }));
     expect(mockCreateInvoice).toHaveBeenCalledWith(TID, expect.objectContaining({
       reference_trip_ids: [TRIP_ID],
       line_items: [expect.objectContaining({ unit_price: 5000, vat_rate: 15, trip_id: TRIP_ID })],
@@ -213,7 +215,7 @@ describe('refreshDraftInvoiceForTrip (B2)', () => {
   it('updates a manual draft (notes null) instead of skipping it', async () => {
     mockQ1
       .mockResolvedValueOnce(pricedTrip)                         // refresh: trip
-      .mockResolvedValueOnce({ id: 'inv-20', notes: null })      // refresh: draft invoice
+      .mockResolvedValueOnce({ id: 'inv-20', notes: null, invoice_number: 'INV-2026-0020' }) // refresh: draft invoice
       .mockResolvedValueOnce(pricedTrip)                         // sync: trip
       .mockResolvedValueOnce({ id: 'inv-20', status: 'draft' })  // sync: invoice
       .mockResolvedValueOnce({ net: '4600.00', vat: '690.00' }); // recompute totals
@@ -225,8 +227,15 @@ describe('refreshDraftInvoiceForTrip (B2)', () => {
       return Promise.resolve(undefined);
     });
 
-    await refreshDraftInvoiceForTrip(TID, TRIP_ID);
+    const sync = await refreshDraftInvoiceForTrip(TID, TRIP_ID);
 
+    // B2: the draft refresh reports which invoice was updated.
+    expect(sync).toEqual({ status: 'updated', invoiceId: 'inv-20', invoiceNumber: 'INV-2026-0020' });
+    // B2 regression: trip_id is uuid, so it must be compared as uuid (the
+    // reference_trip_ids text cast previously made PostgreSQL infer $2 as text
+    // and the whole refresh failed with "operator does not exist: uuid = text").
+    const draftLookup = mockQ1.mock.calls.find(([sql]) => String(sql).includes("status = 'draft'") && String(sql).includes('FROM invoices'));
+    expect(String(draftLookup?.[0])).toContain('li.trip_id = $2::uuid');
     expect(mockCreateInvoice).not.toHaveBeenCalled();
     expect(mockQ).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE invoice_line_items'),
@@ -272,8 +281,12 @@ describe('refreshDraftInvoiceForTrip (B2)', () => {
       .mockResolvedValueOnce(null)        // refresh: no draft
       .mockResolvedValueOnce({ invoice_number: 'INV-2026-0020' }); // issued invoice
 
-    await refreshDraftInvoiceForTrip(TID, TRIP_ID);
+    const sync = await refreshDraftInvoiceForTrip(TID, TRIP_ID);
 
+    // B2: an issued invoice is never rewritten; the user must issue a credit note.
+    expect(sync).toEqual({ status: 'credit_note_required', invoiceNumber: 'INV-2026-0020' });
+    const issuedLookup = mockQ1.mock.calls.find(([sql]) => String(sql).includes("status IN ('issued', 'paid', 'overdue')"));
+    expect(String(issuedLookup?.[0])).toContain('li.trip_id = $2::uuid');
     expect(mockCreateInvoice).not.toHaveBeenCalled();
     expect(mockQ).not.toHaveBeenCalledWith(
       expect.stringContaining('UPDATE invoice_line_items'),

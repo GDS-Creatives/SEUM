@@ -12,6 +12,7 @@ import PartnerAssignModal from "./PartnerAssignModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import { takeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
+import { takeTripInvoiceSync, type TripInvoiceSyncFlash } from "@/lib/tripInvoiceSync";
 import styles from "./page.module.css";
 import "./print.css";
 
@@ -83,6 +84,23 @@ function findFlightForLeg(leg: any, flights: any[]): any | null {
   return typed.length === 1 ? typed[0] : null;
 }
 
+function invoiceSyncMessage(sync: TripInvoiceSyncFlash, t: (key: string) => string): string | null {
+  const invoice = sync.invoiceNumber || "—";
+  switch (sync.status) {
+    case "updated":
+      return t("trips.detail.invoiceSyncUpdated").replace("{{invoice}}", invoice);
+    case "created":
+      return t("trips.detail.invoiceSyncCreated").replace("{{invoice}}", invoice);
+    case "credit_note_required":
+      return t("trips.detail.invoiceSyncCreditNote").replace("{{invoice}}", invoice);
+    case "not_updated":
+    case "failed":
+      return t("trips.detail.invoiceSyncFailed").replace("{{invoice}}", invoice);
+    default:
+      return null;
+  }
+}
+
 function invoiceVatBasisKey(priceIncludesVat: boolean | null | undefined): string {
   if (priceIncludesVat === null || priceIncludesVat === undefined) {
     return "trips.detail.vatCompanyDefault";
@@ -131,6 +149,7 @@ export default function TripDetailPage() {
   const [flightSaving, setFlightSaving] = useState(false);
   const [flightError, setFlightError] = useState("");
   const [flightWarnings, setFlightWarnings] = useState<any[]>([]);
+  const [invoiceSyncNotice, setInvoiceSyncNotice] = useState<TripInvoiceSyncFlash | null>(null);
 
   async function fetchTrip() {
     setLoading(true);
@@ -156,6 +175,8 @@ export default function TripDetailPage() {
         setPassengers(json.data.passengers || []);
         const storedWarnings = takeTripScheduleWarnings(String(id));
         if (storedWarnings.length > 0) setFlightWarnings(storedWarnings);
+        const syncNotice = takeTripInvoiceSync(String(id));
+        if (syncNotice) setInvoiceSyncNotice(syncNotice);
       } else { setError(json.error?.message || t("trips.detail.notFound")); }
     } catch (err) { setError(t("trips.detail.notFound")); } finally { setLoading(false); }
   }
@@ -477,6 +498,23 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                 type="button"
                 className={styles.scheduleWarningDismiss}
                 onClick={() => setFlightWarnings([])}
+              >
+                {t("trips.detail.dismissWarning")}
+              </button>
+            </div>
+          )}
+          {invoiceSyncNotice && invoiceSyncMessage(invoiceSyncNotice, t) && (
+            <div
+              className={styles.scheduleWarning}
+              role={invoiceSyncNotice.status === "credit_note_required" || invoiceSyncNotice.status === "failed" || invoiceSyncNotice.status === "not_updated" ? "alert" : "status"}
+            >
+              <div className={styles.scheduleWarningTitle}>
+                <FileText size={14} /> {invoiceSyncMessage(invoiceSyncNotice, t)}
+              </div>
+              <button
+                type="button"
+                className={styles.scheduleWarningDismiss}
+                onClick={() => setInvoiceSyncNotice(null)}
               >
                 {t("trips.detail.dismissWarning")}
               </button>

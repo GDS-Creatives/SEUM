@@ -547,28 +547,36 @@ export async function syncDraftInvoiceForTrip(
   return true;
 }
 
+/** B2: outcome of refreshing a trip's draft invoice after a price change. */
+export interface TripInvoiceSyncResult {
+  status: 'updated' | 'created' | 'credit_note_required' | 'no_price' | 'not_updated' | 'not_found' | 'failed';
+  invoiceId?: string | null;
+  invoiceNumber?: string | null;
+}
+
 /**
  * Refresh the draft invoice for a trip when selling_price changes.
  * Updates the existing draft invoice line items and totals.
  * If selling_price is empty/null, logs a warning and does NOT create/update.
  * When the only invoice is already issued, logs that a credit note is needed.
+ * Returns what happened so the UI can tell the user (B2).
  */
 export async function refreshDraftInvoiceForTrip(
   tenantId: string,
   tripId: string,
-): Promise<void> {
+): Promise<TripInvoiceSyncResult> {
   const trip = await queryOne<TripPriceRow>(
     `SELECT id, selling_price, vehicle_count, no_of_pax, trip_number, trip_title, trip_type,
             scheduled_date, scheduled_start_time, vehicle_type, agent, group_leader
        FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
     [tripId, tenantId]
   );
-  if (!trip) return;
+  if (!trip) return { status: 'not_found' };
 
   const sellingPrice = trip.selling_price ? Number(trip.selling_price) : null;
   if (sellingPrice === null || sellingPrice <= 0) {
     logger.warn({ tripId }, 'Cannot refresh draft invoice: selling_price is empty or zero');
-    return;
+    return { status: 'no_price' };
   }
 
   const quantity = trip.vehicle_count || 1;
@@ -580,11 +588,11 @@ export async function refreshDraftInvoiceForTrip(
 
   // Latest draft for this trip. Manual drafts are included: the price was
   // edited on the trip, so its trip lines must follow, whatever created them.
-  const inv = await queryOne<{ id: string; notes: string | null }>(
-    `SELECT id, notes FROM invoices
+  const inv = await queryOne<{ id: string; notes: string | null; invoice_number: string }>(
+    `SELECT id, notes, invoice_number FROM invoices
       WHERE tenant_id = $1 AND status = 'draft' AND deleted_at IS NULL
         AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
-          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
+          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2::uuid
         ))
       ORDER BY created_at DESC LIMIT 1`,
     [tenantId, tripId]
@@ -600,8 +608,9 @@ export async function refreshDraftInvoiceForTrip(
           WHERE id = $2`,
         ['Auto-generated invoice updated with trip selling price.', inv.id]
       );
+      return { status: 'updated', invoiceId: inv.id, invoiceNumber: inv.invoice_number };
     }
-    return;
+    return { status: 'not_updated', invoiceId: inv.id, invoiceNumber: inv.invoice_number };
   }
 
   // No draft left to edit: tell the operator a credit note is required.
@@ -609,7 +618,7 @@ export async function refreshDraftInvoiceForTrip(
     `SELECT invoice_number FROM invoices
       WHERE tenant_id = $1 AND status IN ('issued', 'paid', 'overdue') AND deleted_at IS NULL
         AND (reference_trip_ids::text LIKE '%' || $2::text || '%' OR EXISTS (
-          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2
+          SELECT 1 FROM invoice_line_items li WHERE li.invoice_id = invoices.id AND li.trip_id = $2::uuid
         ))
       ORDER BY created_at DESC LIMIT 1`,
     [tenantId, tripId]
@@ -619,7 +628,7 @@ export async function refreshDraftInvoiceForTrip(
       { tripId, invoiceNumber: issued.invoice_number },
       'Trip price changed after the invoice was issued — issue a credit note to correct it'
     );
-    return;
+    return { status: 'credit_note_required', invoiceNumber: issued.invoice_number };
   }
 
   // Price was added after trip creation and no draft exists: create it now.
@@ -634,7 +643,7 @@ export async function refreshDraftInvoiceForTrip(
     `${quantity}x ${trip.vehicle_type || 'vehicle'}`,
   ].filter(Boolean).join(' — ');
 
-  await createInvoice(tenantId, {
+  const createdInvoice: any = await createInvoice(tenantId, {
     customer_name: customer,
     invoice_date: today,
     due_date: due,
@@ -642,6 +651,11 @@ export async function refreshDraftInvoiceForTrip(
     reference_trip_ids: [tripId],
     line_items: [{ description, quantity, unit_price: enteredUnitPrice, vat_rate: vatRate, trip_id: tripId }],
   });
+  return {
+    status: 'created',
+    invoiceId: createdInvoice?.id ?? null,
+    invoiceNumber: createdInvoice?.invoiceNumber ?? createdInvoice?.invoice_number ?? null,
+  };
 }
 
 export async function listTrips(tenantId: string, queryParams: TripQuery) {
@@ -1233,7 +1247,8 @@ export async function updateTrip(
 
   if (fields.length === 0) {
     const tripData = await getTripById(tenantId, tripId);
-    return scheduleConflicts.length > 0 ? { ...tripData, scheduleWarnings: scheduleConflicts } : tripData;
+    const withInvoiceSync = { ...tripData, invoiceSync: undefined as TripInvoiceSyncResult | undefined };
+    return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
   }
 
   fields.push('updated_at = NOW()');
@@ -1245,16 +1260,23 @@ export async function updateTrip(
     await syncVehicleRequirementsForTrip(tenantId, tripId, input.vehicleCount ?? null);
   }
 
+  // B2: report the draft-invoice outcome so the user is not left with a stale
+  // invoice (or an issued invoice that now needs a credit note) silently.
+  let invoiceSync: TripInvoiceSyncResult | undefined;
   if ((input as any).sellingPrice !== undefined) {
     try {
-      await refreshDraftInvoiceForTrip(tenantId, tripId);
+      invoiceSync = await refreshDraftInvoiceForTrip(tenantId, tripId);
     } catch (err) {
       logger.warn({ err, tripId }, 'Failed to refresh draft invoice after trip update');
+      invoiceSync = { status: 'failed' };
     }
   }
 
   const updatedTrip = await getTripById(tenantId, tripId);
-  return scheduleConflicts.length > 0 ? { ...updatedTrip, scheduleWarnings: scheduleConflicts } : updatedTrip;
+  // `invoiceSync` stays undefined (and is omitted from JSON) when the price was
+  // not part of this edit; the type always exposes it for API consumers.
+  const withInvoiceSync = { ...updatedTrip, invoiceSync };
+  return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
 }
 
 export async function cancelTrip(tenantId: string, tripId: string, input: CancelTripInput) {
@@ -1969,10 +1991,12 @@ export async function setTripPrice(
   );
 
   // Refresh the draft invoice with the new selling price (best-effort)
+  let invoiceSync: TripInvoiceSyncResult | undefined;
   try {
-    await refreshDraftInvoiceForTrip(tenantId, tripId);
+    invoiceSync = await refreshDraftInvoiceForTrip(tenantId, tripId);
   } catch (err) {
     logger.warn({ err, tripId }, 'Failed to refresh draft invoice');
+    invoiceSync = { status: 'failed' };
   }
 
   if (actor) {
@@ -1993,7 +2017,8 @@ export async function setTripPrice(
     tenantId, tripId, sellingPrice, reason: input.reason,
   });
 
-  return getTripById(tenantId, tripId);
+  const updatedTrip = await getTripById(tenantId, tripId);
+  return { ...updatedTrip, invoiceSync };
 }
 
 // ─── Passengers ───

@@ -114,6 +114,24 @@ describe("TripDetailPage finance VAT (B15)", () => {
   });
 });
 
+describe("TripDetailPage invoice sync notices (B2)", () => {
+  it("shows when the draft invoice was refreshed after a price edit", async () => {
+    sessionStorage.setItem("seum_trip_invoice_sync_trip-1", JSON.stringify({ status: "updated", invoiceNumber: "INV-2026-0020" }));
+
+    render(<TripDetailPage />);
+
+    expect(await screen.findByText("Draft invoice INV-2026-0020 was updated to match the trip price.")).toBeInTheDocument();
+  });
+
+  it("warns that an issued invoice needs a credit note after a price edit", async () => {
+    sessionStorage.setItem("seum_trip_invoice_sync_trip-1", JSON.stringify({ status: "credit_note_required", invoiceNumber: "INV-2026-0020" }));
+
+    render(<TripDetailPage />);
+
+    expect(await screen.findByText("Invoice INV-2026-0020 is already issued. Issue a credit note to correct the price.")).toBeInTheDocument();
+  });
+});
+
 describe("TripDetailPage invoice VAT basis", () => {
   it("renders inclusive, exclusive, and company-default invoice bases", async () => {
     render(<TripDetailPage />);

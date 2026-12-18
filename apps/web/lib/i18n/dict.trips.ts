@@ -374,6 +374,10 @@ export const tripsEn: Record<string, string> = {
   "trips.detail.busClash": "Bus {{resource}} is already assigned to {{trip}} · {{leg}} ({{date}} {{time}}, {{from}} → {{to}})",
   "trips.detail.driverClash": "Driver {{resource}} is already assigned to {{trip}} · {{leg}} ({{date}} {{time}}, {{from}} → {{to}})",
   "trips.detail.dismissWarning": "Dismiss",
+  "trips.detail.invoiceSyncUpdated": "Draft invoice {{invoice}} was updated to match the trip price.",
+  "trips.detail.invoiceSyncCreated": "Draft invoice {{invoice}} was created from the trip price.",
+  "trips.detail.invoiceSyncCreditNote": "Invoice {{invoice}} is already issued. Issue a credit note to correct the price.",
+  "trips.detail.invoiceSyncFailed": "The draft invoice {{invoice}} could not be refreshed — check it manually.",
   "trips.detail.bulkAssign": "Bulk assign legs",
 
   // Per-vehicle passenger split (D6)
@@ -1050,6 +1054,10 @@ export const tripsAr: Record<string, string> = {
   "trips.detail.busClash": "الحافلة {{resource}} مخصصة بالفعل لـ {{trip}} · {{leg}} ({{date}} {{time}}، {{from}} ← {{to}})",
   "trips.detail.driverClash": "السائق {{resource}} مخصص بالفعل لـ {{trip}} · {{leg}} ({{date}} {{time}}، {{from}} ← {{to}})",
   "trips.detail.dismissWarning": "إغلاق",
+  "trips.detail.invoiceSyncUpdated": "تم تحديث مسودة الفاتورة {{invoice}} لتطابق سعر الرحلة.",
+  "trips.detail.invoiceSyncCreated": "تم إنشاء مسودة الفاتورة {{invoice}} من سعر الرحلة.",
+  "trips.detail.invoiceSyncCreditNote": "الفاتورة {{invoice}} منشورة بالفعل. أصدر إشعار دائن لتصحيح السعر.",
+  "trips.detail.invoiceSyncFailed": "تعذر تحديث مسودة الفاتورة {{invoice}} — راجعها يدوياً.",
   "trips.detail.bulkAssign": "تعيين المراحل جماعيًا",
 
   // ─── توزيع الركاب على المركبات (D6) ───

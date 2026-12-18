@@ -140,6 +140,31 @@ describe("TripForm rate-card suggestion (B6)", () => {
     expect((screen.getByPlaceholderText("e.g. 4500") as HTMLInputElement).value).toBe("5060");
   });
 
+  it("stores the draft-invoice outcome for the trip page after saving a price (B2)", async () => {
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes("/operations/trips/trip-35") && init?.method === "PATCH") {
+        return reply({
+          success: true,
+          data: { id: "trip-35", invoiceSync: { status: "updated", invoiceNumber: "INV-2026-0020" } },
+        });
+      }
+      if (u.includes("/operations/trips/trip-35")) return reply({ success: true, data: { trip: trip35 } });
+      if (u.includes("/agents")) return reply({ success: true, data: [] });
+      if (u.includes("/settings/company")) return reply({ success: true, data: {} });
+      return reply({ success: true, data: [] });
+    });
+
+    render(<TripForm mode="edit" tripId="trip-35" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      const raw = sessionStorage.getItem("seum_trip_invoice_sync_trip-35");
+      expect(raw).toBeTruthy();
+      expect(JSON.parse(String(raw))).toEqual({ status: "updated", invoiceNumber: "INV-2026-0020" });
+    });
+  });
+
   it("shows a price-preview error next to the suggestion button", async () => {
     previewResponse = () => reply({
       success: false,
