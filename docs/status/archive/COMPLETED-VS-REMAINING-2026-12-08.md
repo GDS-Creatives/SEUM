@@ -1,3 +1,6 @@
+> **ARCHIVED 19 Dec 2026 — superseded historical record, not current status.**
+> Current docs: [docs/PROGRESS.md](../../PROGRESS.md) · [PDF-REPORT-AUDIT-2026-12-15.md](../PDF-REPORT-AUDIT-2026-12-15.md) · [FIX-PLAN-15-DEC-RETEST.md](../FIX-PLAN-15-DEC-RETEST.md) · [CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md](../CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md)
+
 # SEUM Phase 2 — Completed vs Remaining
 
 **Date:** 8 December 2026  
@@ -131,10 +134,10 @@ All decisions are answered. These are normal configuration/data tasks, not block
 
 The new canonical status references are:
 - `docs/status/PROGRESS.md` — detailed implementation/test log
-- `docs/status/COMPLETED-VS-REMAINING-2026-12-08.md` — this report
-- `docs/status/SESSION-REPORT-2026-12-05.md` — latest full session report
-- `docs/status/PHASE-A-VERIFICATION-2026-12-05.md` — Phase A verification evidence
-- `docs/status/INDEPENDENT-FIX-PLAN-2026-12-05.md` — implementation plan for independent work
+- `docs/status/archive/COMPLETED-VS-REMAINING-2026-12-08.md` — this report
+- `docs/status/archive/SESSION-REPORT-2026-12-05.md` — latest full session report
+- `docs/status/archive/PHASE-A-VERIFICATION-2026-12-05.md` — Phase A verification evidence
+- `docs/status/archive/INDEPENDENT-FIX-PLAN-2026-12-05.md` — implementation plan for independent work
 
 Removed as duplicated or superseded:
 - `docs/PROGRESS.md` — two-line duplicate of the structured progress log

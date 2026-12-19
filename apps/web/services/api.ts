@@ -3,6 +3,11 @@ import { clearDriverLegsCache } from "@/lib/pwa";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
+// A stalled API request must surface an error instead of leaving a button on
+// "Saving…" forever. The backend cancels stuck queries at 30 s, so 45 s here is
+// a second guard for a connection that stops answering altogether.
+const REQUEST_TIMEOUT_MS = 45000;
+
 // Global fetch wrapper: cookie-based auth, silent token refresh, and a single
 // 401 → login redirect. Every screen calls raw fetch, so this is the one place
 // that guarantees an expired session never leaves stale data on the page.
@@ -92,12 +97,25 @@ async function request<T = unknown>(endpoint: string, options: ApiOptions = {}):
     ...options.headers,
   };
 
-  const res = await fetch(`${API_URL}${endpoint}`, {
-    method: options.method || "GET",
-    headers,
-    credentials: "include",
-    body: options.body ? (isFormData ? (options.body as FormData) : JSON.stringify(options.body)) : undefined,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${endpoint}`, {
+      method: options.method || "GET",
+      headers,
+      credentials: "include",
+      signal: controller.signal,
+      body: options.body ? (isFormData ? (options.body as FormData) : JSON.stringify(options.body)) : undefined,
+    });
+  } catch (err) {
+    if ((err as Error).name === "AbortError") {
+      throw new ApiError("The request timed out. Please try again.", [], 408);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (res.status === 401) {
     localStorage.removeItem("seum_user");

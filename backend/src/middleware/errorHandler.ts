@@ -42,6 +42,8 @@ function translateDatabaseError(err: Error): { status: number; code: string; mes
       return { status: 400, code: 'BAD_REQUEST', message: 'A value violates a configured rule' };
     case '22001': // string_data_right_truncation
       return { status: 400, code: 'BAD_REQUEST', message: 'A value is too long' };
+    case '57014': // query_canceled (statement_timeout / user cancel)
+      return { status: 503, code: 'DB_TIMEOUT', message: 'The request took too long. Please try again.' };
     default:
       return null;
   }

@@ -55,7 +55,7 @@ Source: `phase2pdfs/SEUM-Trips-Retest-15-Dec-2026.pdf`. All rows below are **fix
 
 | # | Status | Fix / evidence |
 |---|---|---|
-| **B10** Assignment hang / lock wait | **Fixed** | `syncTripRollup`/`syncLegAssignmentStatus` moved after the assignment transaction commits. `assign-slots.test.ts` lock regression. |
+| **B10** Assignment hang / lock wait | **Fixed** | `syncTripRollup`/`syncLegAssignmentStatus` moved after the assignment transaction commits. `assign-slots.test.ts` lock regression. Stalled requests are now bounded too: 30 s PostgreSQL `statement_timeout`/`query_timeout` (SQLSTATE 57014 → clear 503 `DB_TIMEOUT`) and a 45 s client abort, so the Assign dialog stops "Saving…" and shows an error; `error-handler.test.ts`. |
 | **B11** Upload security | **Re-verified** | `/uploads` stays behind authenticated routes; ownership, missing-file 404 and traversal tests pass. |
 | **B12** Vehicle suggestions | **Fixed** | Tenant fleet query with valid parameters, maintenance/conflict exclusion, combined-capacity `suggestedSet`, `enoughCapacity`, `totalSeats`, clear messages; LegAssignModal fills multiple slots. `suggest-vehicles.test.ts`, `LegAssignModal.test.tsx`. |
 | **B13** Assignment dialog UX | **Fixed** | Capacity uses combined seats of all selected buses, shortfall shown once, override reason shown whenever slots are short (including after delete), submit errors in footer beside Assign and cleared on change. `LegAssignModal.test.tsx` (7/7). |

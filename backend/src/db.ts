@@ -7,6 +7,12 @@ import { config } from './config';
 // Keep DATE columns as plain YYYY-MM-DD strings.
 types.setTypeParser(1082, (value: string) => value);
 
+// A request must never hang forever. If a query is stuck on a lock or a slow
+// database, PostgreSQL cancels it after 30 s (SQLSTATE 57014) and the error
+// handler returns a clear 503; the client-side query timeout is a second guard
+// for a connection that stops answering altogether.
+const statementTimeoutMs = parseInt(process.env.DB_STATEMENT_TIMEOUT_MS || '30000', 10);
+
 export const pool = new Pool({
   host: config.db.host,
   port: config.db.port,
@@ -14,6 +20,9 @@ export const pool = new Pool({
   user: config.db.user,
   password: config.db.password,
   ssl: config.db.ssl ? { rejectUnauthorized: false } : undefined,
+  statement_timeout: statementTimeoutMs,
+  query_timeout: statementTimeoutMs,
+  connectionTimeoutMillis: 10000,
 });
 
 pool.on('error', (err) => {

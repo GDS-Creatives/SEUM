@@ -2,7 +2,7 @@
 
 **Source:** SEUM-Phase2-Trips-Dispatch-Billing-Spec.pdf (14 pages, 21 Nov 2026)  
 **Last updated:** 2 December 2026  
-**Companion:** `docs/status/PHASE2-PLAN.md` (detailed delivery plan), `docs/status/WHATS_DONE.md`, `docs/status/WHATS_LEFT.md`
+**Companion:** [docs/PROGRESS.md](../PROGRESS.md) (status log), [PDF-REPORT-AUDIT-2026-12-15.md](../status/PDF-REPORT-AUDIT-2026-12-15.md) (audit + test evidence), [CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md](../status/CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md) (contract vs lifecycle scope). Superseded plans are in `docs/status/archive/`.
 
 ---
 

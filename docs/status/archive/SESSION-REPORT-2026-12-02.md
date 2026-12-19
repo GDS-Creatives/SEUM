@@ -1,3 +1,6 @@
+> **ARCHIVED 19 Dec 2026 — superseded historical record, not current status.**
+> Current docs: [docs/PROGRESS.md](../../PROGRESS.md) · [PDF-REPORT-AUDIT-2026-12-15.md](../PDF-REPORT-AUDIT-2026-12-15.md) · [FIX-PLAN-15-DEC-RETEST.md](../FIX-PLAN-15-DEC-RETEST.md) · [CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md](../CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md)
+
 # SEUM Phase 2 — Session Report
 
 **Date:** 2 December 2026  

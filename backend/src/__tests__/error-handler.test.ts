@@ -91,6 +91,20 @@ describe('errorHandler', () => {
     expect(body).not.toContain('duplicate key');
   });
 
+  it('maps a statement timeout (57014) to a clear 503 instead of hanging or leaking SQL', () => {
+    const res = resMock();
+
+    errorHandler(pgError('57014', 'canceling statement due to statement timeout'), {} as any, res, jest.fn());
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    const body = res.json.mock.calls[0][0];
+    expect(body).toMatchObject({
+      success: false,
+      error: { code: 'DB_TIMEOUT', message: 'The request took too long. Please try again.' },
+    });
+    expect(JSON.stringify(body)).not.toContain('statement timeout');
+  });
+
   it('returns a generic 500 for unknown errors', () => {
     const res = resMock();
 

@@ -1,3 +1,6 @@
+> **ARCHIVED 19 Dec 2026 — superseded historical record, not current status.**
+> Current docs: [docs/PROGRESS.md](../../PROGRESS.md) · [PDF-REPORT-AUDIT-2026-12-15.md](../PDF-REPORT-AUDIT-2026-12-15.md) · [FIX-PLAN-15-DEC-RETEST.md](../FIX-PLAN-15-DEC-RETEST.md) · [CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md](../CONTRACT-VS-LIFECYCLE-COMPARISON-2026-12-19.md)
+
 # SEUM Phase 2.1 & 2.2 — Verification Gate Checklist
 
 **Rule:** Nothing moves to Phase 2.3 or 2.4 until every item below passes on `test.seumerp.com` (Company Admin, Demo Transport Co), tested end-to-end with screenshots.

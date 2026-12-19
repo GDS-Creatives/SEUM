@@ -398,7 +398,7 @@ Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
 ## Phase B — 13 December 2026 report fixes (B1–B6) ✅ CODE COMPLETE
 
 **Date:** 14 December 2026. **Deployed:** no — awaiting confirmed deployment date.
-**Source:** `docs/status/FIX-PLAN-13-DEC-2026.md` (extracted from the client PDF).
+**Source:** `docs/status/archive/FIX-PLAN-13-DEC-2026.md` (extracted from the client PDF).
 
 ### B1. Changing the number of legs refused (409) — FIXED
 - Root cause: new legs were inserted with leg numbers/codes that collided with existing rows under `uq_trip_legs_trip_no` / `(trip_id, leg_code)` before the old rows were removed.
@@ -455,7 +455,7 @@ Per client priority list ("Fix first: 11, then 1, 9, 10, 3, and 4"):
 ## Phase C — 13 December 2026 change requests (C1–C5) ✅ CODE COMPLETE
 
 **Date:** 14 December 2026. **Deployed:** no — awaiting confirmed deployment date.
-**Source:** `docs/status/FIX-PLAN-13-DEC-2026.md` (client report C items).
+**Source:** `docs/status/archive/FIX-PLAN-13-DEC-2026.md` (client report C items).
 
 ### C1. Seller/ZATCA details are Super Admin only — FIXED
 - Company Settings keeps the seller/Fatoora section visible but disabled for company users, with EN/AR notes that the SEUM Super Admin edits it; the Super Admin edits it on the company create/edit screens.
