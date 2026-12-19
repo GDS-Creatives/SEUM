@@ -40,4 +40,4 @@
 
 2026-12-19 - Fixed Dispatch runtime error RangeError Invalid time value: rangeForView now validates YYYY-MM-DD (rejects empty/partial/rollover dates) and falls back to today; clearing the view date input keeps the previous date instead of throwing; month grid anchors to today when dateFrom is invalid. - PASS - viewUtils+page 13/13, full web 308/308 (45 files), web tsc, web production build
 
-2026-12-19 - added client status report & test guide docs/client/CLIENT-PROGRESS-2026-12-19.md: all 15 Dec re-test fixes (B10-B20, B2, C4, B5, B6, B8, B17, C4, VAT, timeout guard, dispatch date crash), deployment commands, step-by-step test instructions per item, earlier 13 Dec quick re-check table, test data notes and live limits.
+2026-12-19 - added client status report & test guide docs/client/CLIENT-PROGRESS-2026-12-19.md (client/agent-facing only, no internal deployment/git details): all 15 Dec re-test fixes (B10-B20, B2, C4, B5, B6, B8, B17, VAT, timeout guard, dispatch date crash), step-by-step test instructions per item, earlier 13 Dec quick re-check table, test data notes and live limits.

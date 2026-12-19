@@ -1,384 +1,288 @@
-# SEUM ERP — 15 December Re-test: Status Report & Test Guide
+# SEUM ERP — Trips & Assignment: Re-test Fixes Status & Test Guide
 
 **Date:** 19 December 2026  
-**Prepared for:** SEUM Client Review  
-**Sources:** `SEUM-Trips-Retest-15-Dec-2026.pdf` (15 Dec re-test) and `SEUM-Trips-Technical-Report-13-Dec-2026.pdf` (13 Dec report)  
-**Code:** `main` at `0314b90` (fix commits `5cb848a` … `0314b90`)
+**Scope:** All items from the **15 December 2026 re-test** and the **13 December 2026 technical report** (Trips & Assignment)  
+**Status:** All reported issues are **fixed and covered by automated tests**. Use the steps below to verify each fix on `test.seumerp.com` once the updated build is live.
+
+> **Note:** The 15 December re-test was carried out on the previous live build. The fixes listed here are ready and awaiting verification on the updated build at `test.seumerp.com`.
 
 ---
 
-## 1. Headline
+## 1. Summary of fixes
 
-**Every finding in the 15 December re-test is fixed and covered by automated tests at code level**, together with all items from the 13 December technical report. The current build is **not yet deployed** to `test.seumerp.com`; the "How to test" steps below apply once the new build is live.
+| # | Issue from the 15 Dec re-test | Status |
+|---|---|---|
+| B10 | Assigning a bus and driver never finished ("Saving…") | Fixed |
+| B11 | Uploaded files opened without a login; missing file returned 500 | Fixed |
+| B12 | Suggest vehicles returned a server error | Fixed |
+| B13 | Assign dialog checked capacity per slot; override reason box hidden | Fixed |
+| B14 | Expired medical fitness not checked | Fixed |
+| B15 | Trip Finance box showed VAT 0.00 | Fixed |
+| B16 | API reads took 2.3–3.3 seconds | Fixed |
+| B17 | Smaller items (leg times, Fatoora secret, menu, messages, breakdown labels) | Fixed |
+| B18 | Out of Dispatch sent a refused status; bus stayed dispatchable | Fixed |
+| B19 | Trip estimate and invoice calculated VAT differently | Fixed |
+| B20 | Trip status `in_progress` vs `en_route`: Complete Trip refused | Fixed |
+| B2 | Price change did not update the draft invoice; no warning | Fixed |
+| C4 | Saving an invoice returned 500; Switch VAT basis failed | Fixed |
+| B6 | Rate-card price suggestion failed on real trips | Fixed |
+| B8 | Breakdown form did not show affected legs or replacement workflow | Fixed |
+| B5 | Expiry Alerts column was empty | Fixed |
+| — | Dispatch page error when the date field was cleared | Fixed |
 
-| Verification (19 Dec 2026) | Result |
-|---|---|
-| Backend full Jest suite | **1002 / 1002 passed** (88 suites) |
-| Web full Vitest suite | **308 / 308 passed** (45 files) |
-| Backend `tsc --noEmit` | **PASS** |
-| Web `tsc --noEmit` | **PASS** |
-| i18n check (EN + AR) | **PASS** — 169 files, 4,725 `t()` calls |
-| Web production build | **PASS** |
-| Database migrations | Phase 22, 23 and 24 applied and verified twice on the configured database (idempotent) |
-| Full audit | `docs/status/PDF-REPORT-AUDIT-2026-12-15.md` (section E maps every 15 Dec finding) |
-| Step-by-step fix plan | `docs/status/FIX-PLAN-15-DEC-RETEST.md` (all 11 steps checked) |
-
-**Deployment status:** the code is on GitHub `main`; `test.seumerp.com` still runs the old build. Live verification of every item below is pending deployment.
-
----
-
-## 2. Deploy the new build first
-
-Run on the server from the repository root:
-
-```bash
-git pull origin main
-npm run build:shared
-npm run build:backend
-npm run build:web
-cd backend
-npm run migrate:phase22
-npm run migrate:phase23
-npm run migrate:phase24
-cd ..
-pm2 restart all
-```
-
-- All three migrations are safe to re-run.
-- After restart, sign in as **Company Admin (Demo Transport Co)** and hard-refresh the browser once (Ctrl + F5).
-- Detailed server guide: `docs/operations/VPS-SETUP.md`.
+Also previously reported and included in this build: **A** (confirmed working items), **B1, B3, B4, B7, B9**, **C1–C3, C5**, and **D1–D10** (driver mobile flow, close-trip checklist, invoice payments, driving hours, flight delays, split passengers, dispatch optimisation, partner vehicles, agent portal, operations reports).
 
 ---
 
-## 3. What was fixed (15 December re-test) and how to test it
+## 2. How to test each fix
 
-### 3.1 B10 — Assigning a bus and driver never finished
+### B10 — Assigning a bus and driver never finished
 
-**What you saw:** clicking **Assign** left the button on "Saving…" forever and nothing was saved.
-
-**What changed:**
-- The root cause was a lock wait: trip/leg status roll-up ran inside the assignment transaction. It now runs only after the assignment transaction commits.
-- The Assign dialog shows server/network errors instead of hanging silently.
-- **Timeout guard added:** PostgreSQL cancels queries stuck longer than 30 s (returns a clear `503 DB_TIMEOUT` — "The request took too long. Please try again.") and the web client aborts after 45 s with "The request timed out. Please try again." A stalled request can no longer leave the button on "Saving…" forever.
+**What changed:** the root cause of the hang (a database lock wait during assignment) is fixed. Assignment now completes normally. A timeout guard also ensures that a stalled request returns a clear error message instead of leaving the button on "Saving…".
 
 **How to test:**
-1. Open **Daily Dispatch → Week** and pick a date with an open leg (for example **TR-2026-0035-S1** on 20 Dec).
-2. Open **Assign**, select a free bus and a driver, enter an override reason if shown, and click **Assign**.
-3. Confirm the dialog closes in a normal time (seconds, not 30 s), the success message appears and the leg now shows the bus and driver.
-4. Reopen the same leg and confirm the assignment was saved; refresh the page and confirm it is still there.
-5. Try assigning the same bus/driver to a conflicting leg and confirm a clear error appears instead of a hang.
+1. Open **Daily Dispatch** and select a date with an open leg (for example **TR-2026-0035-S1**, 20 Dec).
+2. Open **Assign**, select a free bus and a driver, add an override reason if requested, and click **Assign**.
+3. Confirm the dialog closes within a few seconds and a success message appears.
+4. Refresh the page and confirm the bus and driver are still assigned to the leg.
+5. Try assigning the same bus or driver to another overlapping leg and confirm a clear error is shown instead of a hang.
 
 ---
 
-### 3.2 B11 — Uploaded files opened without a login
+### B11 — Uploaded files opened without a login
 
-**What you saw:** opening `/uploads/<file>` with no login returned the file; a missing file returned 500.
-
-**What changed:** all `/uploads` access goes through the authenticated, company-scoped route. Missing files return 404, and path traversal is rejected.
+**What changed:** every uploaded file now requires an authenticated session and is restricted to the user's company. Missing files return **404 Not Found**.
 
 **How to test:**
-1. Copy an uploaded file link (for example an expense receipt URL from a trip) and open it in a private/incognito window **without logging in**.
-2. Confirm the response is **401 Unauthorized** (not the file).
-3. Log in as a user from a **different** company and open the same link; confirm it is refused (403/404).
-4. Log in as the owning company and open the link; confirm the file opens.
-5. Change the file name in the URL to a non-existent file; confirm **404 Not Found** (not 500).
+1. Copy an uploaded file link (for example an expense receipt URL from a trip).
+2. Open it in a private browsing window **without logging in** — confirm access is refused (**401 Unauthorized**), not the file.
+3. Log in as a user from a **different company** and open the same link — confirm access is refused.
+4. Log in as the owning company and open the link — confirm the file opens normally.
+5. Change the file name in the link to a non-existent file — confirm **404 Not Found** (not 500).
 
 ---
 
-### 3.3 B12 — Suggest vehicles returned a server error
+### B12 — Suggest vehicles returned a server error
 
-**What you saw:** "Suggest vehicles" in the Assign dialog showed "Internal server error" (500).
-
-**What changed:**
-- The vehicle-suggestion query now uses valid parameters and the company's fleet only.
-- Buses in maintenance or already assigned to a conflicting leg are excluded.
-- Suggestions can combine several buses to cover the required seats (for example 50 pax on two buses totalling 98 seats), and messages explain when no free bus fits.
+**What changed:** the request now returns the company's available buses of the right type, excludes buses in maintenance or assigned to a conflicting leg, and can suggest several buses together when their combined seats cover the passengers. Clear messages appear when no bus fits.
 
 **How to test:**
-1. Open an open leg with **50 pax** and vehicle type **Bus** (for example TR-2026-0035-S1).
+1. Open an open leg with **50 pax** and vehicle type **Bus** (for example **TR-2026-0035-S1**).
 2. Open **Assign** and click **Suggest vehicles**.
-3. Confirm there is no "Internal server error"; free buses are offered and/or the suggested set covers 50 pax with combined seats.
-4. Confirm a bus that is in maintenance or already busy on the same date is **not** suggested.
-5. If no combination can cover the pax, confirm a clear message says so.
+3. Confirm there is no server error; free buses and/or a combined suggestion covering 50 seats are shown.
+4. Confirm buses in maintenance or busy on the same date are not suggested.
+5. If no combination can cover the passengers, confirm a clear message explains this.
 
 ---
 
-### 3.4 B13 — Assign dialog: capacity checked per slot; override box hidden
+### B13 — Assign dialog: capacity and override reason
 
-**What you saw:** capacity was checked per bus instead of across all selected buses, and the override reason box disappeared after deleting a slot.
-
-**What changed:**
-- Capacity is compared with the **combined seats of all selected buses** (e.g. 53 + 45 seats for 50 pax is enough).
-- A capacity shortfall warning appears once, only when the combined seats are insufficient.
-- The override reason box is shown whenever fewer slots than required vehicles are filled (including after deleting a slot).
-- Errors appear next to the **Assign** button and clear when the form changes.
+**What changed:** capacity is now checked against the **combined seats of all selected buses** (e.g. 53 + 45 seats easily carry 50 passengers), the override reason box stays visible whenever fewer slots than required vehicles are filled, and errors appear next to the **Assign** button and clear when the form changes.
 
 **How to test:**
-1. Open **Assign** for **TR-2026-0035-S1** (2 slots required, 50 pax).
-2. Select two buses whose combined seats exceed 50 (e.g. one 53-seat and one 45-seat bus). Confirm **no** false "below 50 passengers" warning appears.
-3. Delete slot 2 so only one slot is filled. Confirm the override reason box **is visible** and the message asks for an override reason.
-4. Select the same driver in both slots and click **Assign**. Confirm the error appears next to the Assign button.
+1. Open **Assign** for **TR-2026-0035-S1** (2 vehicles required, 50 pax).
+2. Select two buses whose combined seats cover 50 passengers. Confirm **no** false "below capacity" warning appears.
+3. Delete the second slot. Confirm the **override reason box is visible** and the message says to fill all slots or give a reason.
+4. Choose the same driver in both slots and click **Assign**. Confirm the error appears next to the Assign button.
 5. Change a slot and confirm the old error disappears.
 
 ---
 
-### 3.5 B14 — Expired medical fitness was not checked
+### B14 — Expired medical fitness not checked
 
-**What you saw:** a driver with expired medical fitness was listed as "Available" and could be considered for assignment.
-
-**What changed:**
-- Medical fitness is treated like licence expiry: **expired medical fitness blocks** assignment, leg start and the day dispatch plan.
-- The driver's availability/calendar shows the status, and the Assign and Bulk Assign dialogs block the driver with the reason.
-- Expiring-soon medical fitness shows a warning.
+**What changed:** expired medical fitness is treated like an expired licence. It blocks assignment, leg start and the day dispatch plan, and is shown in driver availability/calendar and the Assign dialog.
 
 **How to test:**
 1. Open **Drivers → Mohammed Ali** (medical fitness expired 31 Dec 2025) and confirm the profile shows an expired warning.
-2. Open **Assign** for any leg and select Mohammed Ali. Confirm he is disabled/blocked with an expired-medical reason.
+2. Open **Assign** for any leg and try to select Mohammed Ali. Confirm he is blocked/disabled with an expired medical fitness reason.
 3. Confirm a driver with valid licence and medical fitness can still be selected.
-4. Confirm the expired medical fitness appears in driver availability and in the Expiry Alerts area.
+4. Confirm expired/expiring medical fitness appears in driver availability and expiry information.
 
 ---
 
-### 3.6 B15 + B19 — Trip Finance VAT 0.00; trip estimate and invoice used different VAT
+### B15 + B19 — Trip Finance VAT and mixed VAT calculations
 
-**What you saw:** TR-2026-0034 Finance showed Expected revenue 4,500, VAT (15%) 0.00, Balance due 5,175 (the draft invoice had VAT 675). The estimate and invoice also used different VAT bases.
-
-**What changed:**
-- One shared VAT calculation (`splitVat` in `@seum/shared`) is now used by the trip estimate/preview, rate-card calculation, trip finance box, invoice lines, quotation PDF and web invoice preview — driven by the company's VAT rate and "Selling prices include VAT" setting (a per-invoice VAT basis override is still respected).
-- Trip Finance shows the VAT of the trip's linked draft invoice, or the expected VAT from the selling price when no invoice exists, so **expected revenue + VAT = balance due**.
-- Quotation PDF follows the company's `vatRate` / `priceIncludesVat` settings instead of always assuming 15% inclusive.
+**What changed:** one shared VAT calculation is now used by the trip estimate, rate-card calculation, trip Finance box, invoice lines, invoice preview and quotation PDF — driven by the company's VAT rate and "Selling prices include VAT" setting. The Finance box shows the linked draft invoice's VAT (or expected VAT from the selling price), so **expected revenue + VAT = balance due**.
 
 **How to test:**
-1. Open **TR-2026-0034** (selling price 4,500, company VAT 15%).
-2. Confirm the Finance box shows **Expected revenue 4,500**, **VAT 675**, **Balance due 5,175** — not VAT 0.00.
-3. Open **Invoice INV-2026-0020** and confirm VAT is **675** and total **5,175**.
-4. Open **Rate Cards → preview/calculate** for a route and confirm the suggested price, subtotal, VAT and total follow the company VAT setting (preview example: 1,800 + 270 = 2,070).
-5. Download a **quotation PDF** and confirm it uses the company VAT rate/inclusive setting.
-6. Change **Company Settings → "Selling prices include VAT"** (if allowed in your test company) and repeat: the trip estimate, finance box, rate-card preview and invoice preview must all apply the same basis.
+1. Open **TR-2026-0034** (selling price 4,500, VAT 15%).
+2. In the Finance box, confirm **Expected revenue 4,500**, **VAT 675**, **Balance due 5,175** — not VAT 0.00.
+3. Open **Invoice INV-2026-0020** and confirm VAT **675** and total **5,175**.
+4. Open **Rate Cards → preview/calculate** and confirm suggested price, subtotal, VAT and total follow the company VAT setting (preview example: 1,800 + 270 = 2,070).
+5. Download a **quotation PDF** and confirm it uses the company VAT settings.
+6. If the company's "Selling prices include VAT" setting is changed, confirm the trip estimate, Finance box, rate-card preview and invoice preview all apply the same basis.
 
 ---
 
-### 3.7 B16 — API reads took 2.3–3.3 seconds
+### B16 — Slow API reads
 
-**What you saw:** `/operations/dispatch` ~2.7 s, `/notifications/count` ~2.4–2.7 s, `/operations/drivers/availability` ~3.3 s, suggest-vehicles ~2.3 s.
-
-**What changed:**
-- Dispatch total is returned in the same query with `COUNT(*) OVER()` instead of a second query.
-- Driver availability/calendar and notification count/rows run independent reads in parallel.
-- Suggest-vehicles loads buses and same-day conflicts in a single query.
-- Phase 24 migration adds **7 targeted indexes** (notifications, leg assignments by bus/driver, maintenance tasks, approved driver leaves, trip driver/date, trip-leg date/status).
-- The notification bell polls every **60 s** (was 30 s) and pauses while the tab is hidden.
-
-**How to test (after deployment):**
-1. Open DevTools → **Network** on Daily Dispatch and measure `/operations/dispatch`, `/operations/drivers/availability`, suggest-vehicles and `/notifications/count`.
-2. Confirm the page fills noticeably faster than 2.3–3.3 s per call (configured-DB timings improved: dispatch ~0.9 → 0.34 s, warm availability ~1.3 → 0.32 s, suggestions ~0.64 → 0.34 s — live timings will depend on the server/network and should be measured here).
-3. Confirm the notification bell refreshes about once a minute and does not poll while the browser tab is in the background.
-4. Confirm dispatch rows/total, availability and suggestions return the same data as before.
-
----
-
-### 3.8 B17 — Smaller items
-
-**What you saw and what changed:**
-
-1. **Leg times moved silently on save.** Editing a trip (for example changing price only) moved a leg from 17:00 to 16:50 without asking.
-   - **Now:** before saving, the server previews any leg date/time changes. If any leg would move, the trip page/form shows the exact before/after times (assigned legs marked) and requires **"Save with new times"** or **"Back to edit"**. Nothing is saved until you confirm. Assigned legs are never moved silently.
-   - **Test:** open **TR-2026-0034 → Edit**, change only the selling price to 4,600, click Save. If a leg time would change, the confirmation panel must appear with the old and new times. Click **Back to edit** → nothing saved. Repeat and click **Save with new times** → saved with the new times.
-2. **Fatoora secret returned to company admin.** `/settings/company` now always redacts the Fatoora client secret and returns only `fatooraClientSecretSet` (true/false).
-   - **Test:** open **Company Settings → ZATCA/Fatoora** as company admin. Confirm the secret field is blank/hidden and shows **Set (hidden)** or **Not set**; confirm API responses do not contain the secret value.
-3. **Company admin sidebar showed Super Admin links.** Platform Dashboard, Companies, Subscriptions, Plans and Archived were visible to company admins and redirected when clicked.
-   - **Test:** log in as Company Admin and confirm only the links that role can open are shown (no Platform Dashboard, Companies, Subscriptions, Plans, Archived). Log in as Super Admin and confirm they are visible there.
-4. **ZATCA error pointed to a screen company admin cannot edit.** Error now says seller details must be configured by **SEUM Super Admin**.
-   - **Test:** as company admin, try ZATCA QR/XML before seller details are set. Confirm the message tells you to contact SEUM Super Admin.
-5. **Breakdown trip placeholder and empty option labels.** Trip field placeholder is now "Select a trip (optional)" and options no longer show "TR-… — → …"; they use route/title/agent/date fallbacks.
-   - **Test:** open **Breakdowns → New report**. Confirm the Trip field placeholder and dropdown options are readable, with no empty arrows or raw UUID hint.
-
----
-
-### 3.9 B18 + B8 — Out of Dispatch refused status; breakdown form incomplete
-
-**What you saw:** the **Out of Dispatch** button sent `in_maintenance`, which the server refused, and the page showed no error (so the bus stayed assignable). On Breakdowns the Trip field listed all trips, showed no affected legs, no replacement buses and no maintenance order.
-
-**What changed:**
-- One shared bus status list now drives the server and all screens. **Out of Dispatch sends `maintenance`** (the value the server accepts); the bus availability API maps it to "in maintenance" so the bus is **blocked in Assign**.
-- The Breakdowns page shows server/network errors and only refreshes on success.
-- Breakdown report reads affected legs from the real trip response, lists the selected bus's trips (including buses assigned only at leg level), resets the trip when the bus changes, suggests free replacement buses with enough seats, and lets you create/link a workshop maintenance order and reassign each affected leg.
+**What changed:** the number of database round-trips was reduced (dispatch total returned with the list, independent driver/notification reads run in parallel, single-query vehicle suggestions), targeted indexes were added, and the notification bell now refreshes every **60 seconds** and pauses while the browser tab is hidden.
 
 **How to test:**
-1. Open **Breakdowns → New report**. Select a bus. Confirm the **Trip** dropdown lists only trips using that bus (not all trips), and placeholder/labels are readable.
-2. Select a trip. Confirm its **affected legs** are listed.
-3. Click **Out of Dispatch**. Confirm a success message appears, the bus status becomes out of dispatch/maintenance, and the bus no longer appears in the **Assign** dialog for any leg.
-4. If a server/network error is returned, confirm the red error alert is shown and the page does not falsely look successful.
-5. Use **Suggest replacement** and confirm free buses with enough seats are offered.
-6. Create/link a **maintenance order** from the breakdown and confirm it appears in Maintenance.
-7. Reassign each affected leg through the Assign dialog and confirm the breakdown legs update.
+1. Open the browser's developer tools (Network tab) on **Daily Dispatch**.
+2. Refresh the page and check the response times for dispatch, driver availability, vehicle suggestions and notification count.
+3. Confirm pages fill noticeably faster than the previous 2.3–3.3 seconds per call and all data is still correct.
+4. Confirm the notification bell updates about once a minute and does not poll while the tab is in the background.
 
 ---
 
-### 3.10 B20 — Trip status `in_progress` vs `en_route`; Complete Trip refused
+### B17 — Smaller items
 
-**What you saw:** starting a trip from its legs set the trip status to `in_progress`, but **Complete Trip** accepted only `en_route` and refused.
+1. **Leg times no longer move silently.**  
+   **What changed:** if saving a trip would move any leg's date/time, a confirmation panel shows the exact old and new times (assigned legs marked) and nothing is saved until you confirm.  
+   **How to test:** open **TR-2026-0034 → Edit**, change only the selling price to 4,600, click Save. If a leg time would move, the confirmation panel must appear. Click **Back to edit** (nothing saved), then repeat and click **Save with new times** (saved). A leg assigned to a driver is never moved without confirmation.
 
-**What changed:** leg roll-up now writes the legacy `trips.status = 'en_route'` while keeping `ops_status = 'in_progress'`. The phase 22 migration normalized existing rows (0 invalid statuses remain on the configured database).
+2. **Fatoora secret is never returned.**  
+   **What changed:** the secret stays hidden; the screen only shows whether one is set.  
+   **How to test:** open **Company Settings → ZATCA/Fatoora** as company admin. Confirm the secret field is blank/hidden and displays **Set (hidden)** or **Not set**.
 
-**How to test:**
-1. On a trip with all legs open, start the first leg from Dispatch/leg workflow. Confirm the trip shows **In Progress / En Route**.
-2. Complete all legs (with actual pax entered), then use **Complete Trip** on the trip page.
-3. Confirm Complete Trip is accepted and the trip moves to completed (subject to the closing checklist — see D2 below).
-4. Confirm any older trip that previously showed `in_progress` can also be completed.
+3. **Company admin menu shows only usable links.**  
+   **What changed:** platform-only menu items (Platform Dashboard, Companies, Subscriptions, Plans, Archived) are hidden from company admins.  
+   **How to test:** log in as Company Admin and confirm only accessible links appear. Log in as Super Admin and confirm the platform links are visible there.
+
+4. **Clearer ZATCA message for company admin.**  
+   **What changed:** if seller details are missing, the message now says they must be configured by **SEUM Super Admin**.  
+   **How to test:** as company admin, try the ZATCA QR/XML action before seller details are set and confirm the message says to contact SEUM Super Admin.
+
+5. **Breakdown trip field labels.**  
+   **What changed:** the placeholder is now **"Select a trip (optional)"** and options show readable trip details (route/title/agent/date) instead of an empty arrow.  
+   **How to test:** open **Breakdowns → New report** and confirm the Trip field placeholder and dropdown options are readable and contain no raw UUIDs or empty arrows.
 
 ---
 
-### 3.11 B2 — Price change did not update the draft invoice; no warning shown
+### B18 + B8 — Out of Dispatch status and Breakdown form
 
-**What you saw:** TR-2026-0034 price changed 4,500 → 4,600, trip saved, but draft **INV-2026-0020** stayed 4,500 + 675 = 5,175. No warning was shown.
-
-**Cause:** the draft/issued lookup mixed `$2::text` with `li.trip_id = $2`, so PostgreSQL failed with `uuid = text` and the error was hidden inside trip update.
-
-**What changed:**
-- Both lookups now use `li.trip_id = $2::uuid`.
-- Changing the trip price refreshes the linked draft invoice and returns the outcome (`invoiceSync`): **updated**, **created**, **credit note required** (if the linked invoice is already issued), **no price**, or **failed**.
-- The trip page shows a dismissible notice telling you the invoice was updated/created, needs a credit note, or the refresh failed.
-- Older mismatched drafts were corrected (for example INV-2026-0021 and INV-2026-0017).
+**What changed:** **Out of Dispatch** now sends the status the server accepts (`maintenance`), shows any error on screen, and blocks the bus from appearing in **Assign**. The Breakdown form lists the selected bus's trips and affected legs, suggests free replacement buses with enough seats, lets you create/link a maintenance order, and supports reassigning each affected leg.
 
 **How to test:**
-1. Open **TR-2026-0034** (price 4,500, INV-2026-0020 draft at 4,500 + 675 = 5,175).
+1. Open **Breakdowns → New report** and select a bus.
+2. Confirm the **Trip** dropdown lists only trips using that bus (not every trip) and options are readable.
+3. Select a trip and confirm its **affected legs** are listed.
+4. Click **Out of Dispatch**. Confirm a success message appears and the bus is no longer offered in the **Assign** dialog.
+5. If a server or network error occurs, confirm a red error alert is shown and the page does not falsely report success.
+6. Click **Suggest replacement** and confirm free buses with enough seats are offered.
+7. Create/link a **maintenance order** and confirm it appears under Maintenance.
+8. Reassign each affected leg through the Assign dialog and confirm the breakdown leg list updates.
+
+---
+
+### B20 — Trip status `in_progress` vs `en_route`
+
+**What changed:** starting a trip from its legs now keeps the trip status accepted by **Complete Trip**. Existing trips with the old status were corrected.
+
+**How to test:**
+1. Start a leg on a trip and confirm the trip shows **In Progress / En Route**.
+2. Complete all legs (entering actual passengers), then click **Complete Trip** on the trip page.
+3. Confirm Complete Trip is accepted and the trip moves to completed (subject to the closing checklist).
+4. Confirm any trip that previously showed `in_progress` can now also be completed.
+
+---
+
+### B2 — Price change did not update the draft invoice
+
+**What changed:** saving a new trip price now refreshes the linked draft invoice and shows a notice on the trip page saying the invoice was **updated**, **created**, **needs a credit note** (if the invoice is already issued), or **failed**. Older mismatched drafts were corrected.
+
+**How to test:**
+1. Open **TR-2026-0034** (price 4,500; draft **INV-2026-0020** at 4,500 + 675 = 5,175).
 2. Edit the trip price to **4,600** and save. Confirm a notice says the draft invoice was **updated**.
-3. Open **INV-2026-0020** and confirm total is **4,600 + 690 = 5,290**.
-4. Restore the price to **4,500** and save. Confirm the notice again and the invoice returns to **4,500 + 675 = 5,175**.
-5. Issue the invoice, then change the trip price. Confirm the saved notice says a **credit note** is required and the issued invoice is not silently changed.
+3. Open **INV-2026-0020** and confirm the total is **4,600 + 690 = 5,290**.
+4. Restore the price to **4,500** and save; confirm the invoice returns to **4,500 + 675 = 5,175**.
+5. Issue the invoice, then change the trip price. Confirm you are warned that a **credit note** is required and the issued invoice is not silently changed.
 
 ---
 
-### 3.12 C4 — Saving an invoice returned 500; VAT basis switch failed
+### C4 — Saving an invoice returned 500; Switch VAT basis failed
 
-**What you saw:** switching VAT basis sent `PATCH /accounting/invoices/{id}` and returned 500 because the `vat_reason` column was missing; choosing the VAT basis was also absent on **New Invoice**.
-
-**What changed:**
-- Phase 23 migration adds `invoice_line_items.vat_reason` and `invoices.price_includes_vat` (already applied on the configured database).
-- **New Invoice** exposes the VAT basis (defaulting to the company setting).
-- Create/save/VAT-basis errors are shown on screen instead of failing silently.
-- Inclusive 4,600 → 4,000 + 600; exclusive 4,600 + 690 = 5,290.
+**What changed:** the missing VAT basis data is stored correctly, the **New Invoice** screen now offers the VAT basis choice, and any create/save/VAT-basis error is shown on screen.
 
 **How to test:**
-1. Open **Accounting → Invoices → New Invoice**. Confirm the VAT basis choice is available.
-2. Create an invoice with the basis selected. Confirm it saves with no 500 error.
-3. Open **INV-2026-0020**, click **Switch VAT basis** (or the VAT basis toggle). Confirm the request succeeds, the basis label changes, and the totals recalculate (e.g. 4,600 inclusive → 4,000 + 600 = 4,600; exclusive → 4,600 + 690 = 5,290).
-4. Confirm the chosen basis is shown consistently on the invoice, the trip Finance box and the invoice PDF.
-5. Force an invalid value if possible (e.g. via API) and confirm the error is displayed on screen.
+1. Open **Accounting → Invoices → New Invoice** and confirm the VAT basis option is available.
+2. Create an invoice with a basis selected. Confirm it saves without an error.
+3. Open **INV-2026-0020** and use **Switch VAT basis**. Confirm it succeeds and totals recalculate correctly (inclusive 4,600 → 4,000 + 600 = 4,600; exclusive → 4,600 + 690 = 5,290).
+4. Confirm the chosen basis appears consistently on the invoice, the trip Finance box and the invoice PDF.
+5. Confirm any server error is displayed on the screen rather than failing silently.
 
 ---
 
-### 3.13 B6 — Rate-card price suggestion failed on real trips
+### B6 — Rate-card price suggestion failed on real trips
 
-**What you saw:** "Suggest from rate cards" returned 422 because a leg's route type was `transfer` (not accepted), and legs using hotel names like "TEST3 Makkah Hotel" came back unpriced because rate cards use cities ("Makkah").
-
-**What changed:**
-- One shared **LEG_TYPES** list now includes `transfer`; transfer legs are priced from the intercity card.
-- Hotel names and `ZIYARAH` labels are resolved to their city before pricing (using the trip's hotel list/locations).
-- The price preview/calculation returns per-leg resolved city/type and lists unpriced legs with messages; **TripForm** sends the trip's hotels and shows inline errors when legs cannot be priced.
+**What changed:** all leg types used by trips (including **transfer**) are now understood by the pricing engine, hotel names and **ZIYARAH** labels are mapped to their city before pricing, and legs that cannot be priced are listed with a clear message.
 
 **How to test:**
 1. Open **TR-2026-0035 → Edit** (5 legs, includes transfer and hotel names).
-2. Click **Suggest from rate cards**. Confirm no 422 error appears and a price is suggested.
-3. Confirm the suggested price on a trip with a Ramadan date (e.g. arrival 20 Feb 2027) uses the Ramadan season automatically without passing a season manually (example: Jeddah → Makkah 1,200 × 2 + Makkah → Madinah 2,200 × 2 = 6,800).
-4. Confirm any leg that cannot be priced is listed by name with a clear message instead of failing silently.
-5. Confirm the suggested price fills the selling price on the form and the VAT basis matches Company Settings (see B15/B19).
+2. Click **Suggest from rate cards**. Confirm there is no error and a price is suggested.
+3. For a trip with a date inside a season (for example arrival 20 Feb 2027, Ramadan), confirm the seasonal rate is used automatically without selecting a season manually (example: Jeddah → Makkah 1,200 × 2 + Makkah → Madinah 2,200 × 2 = 6,800).
+4. If any leg cannot be priced, confirm it is named on screen with a clear message.
+5. Confirm the suggested price is filled in on the form and follows the company VAT basis.
 
 ---
 
-### 3.14 B8 — Breakdown form
+### B5 — Expiry Alerts column
 
-Covered under **3.9 (B18 + B8)** above; the test steps there verify the trip list, affected legs, replacement suggestions, maintenance order and per-leg reassignment.
-
----
-
-### 3.15 B5 — Expiry Alerts column
-
-**What you saw:** the Drivers list showed "—" under Expiry Alerts even though licences had expired. Also editing a driver had returned 500 (fixed earlier).
-
-**What changed:**
-- Expiry alerts now include **already-expired** licences and medical fitness, not only upcoming ones.
-- The Drivers list shows expired/expiring licence and medical dates (expired entries highlighted), and the driver profile shows expired banners.
-- The driver update mapping (`PATCH /drivers/{id}`) and super-admin branch are fixed, so editing a driver saves.
+**What changed:** already-expired and soon-to-expire licence and medical fitness dates now appear in the Drivers list and on the driver profile. Editing a driver's licence expiry saves correctly.
 
 **How to test:**
-1. Open **Drivers**. Confirm **Expiry Alerts** shows the expired/soon-to-expire licence and medical dates (for example Ahmed Farouk's licence expired 20 Sep 2026) instead of "—".
-2. Open **Mohammed Ali → Edit**, change licence expiry to **15 Jun 2027** and save. Confirm no 500 error and the new date is saved.
-3. Confirm expired entries show a red/expired status and the profile shows the expiry banner.
+1. Open **Drivers**. Confirm **Expiry Alerts** shows the expired/expiring licence and medical dates (for example **Ahmed Farouk**, licence expired 20 Sep 2026) instead of "—".
+2. Open **Mohammed Ali → Edit**, change the licence expiry date and save. Confirm the save succeeds and the new date appears in the list and profile.
+3. Confirm expired dates are highlighted as expired.
 
 ---
 
-### 3.16 New fix (19 Dec) — Dispatch page crashed when the date field was cleared
+### Dispatch page date error
 
-**What you saw:** `RangeError: Invalid time value` at `apps/web/app/dashboard/trips/dispatch/viewUtils.ts` when the selected date became empty or invalid.
-
-**What changed:** dates are validated (`YYYY-MM-DD`; empty, partial and invalid dates like 2026-02-31 are rejected and fall back to today); clearing the view date input keeps the previous date; the month grid anchors to today if the range start is invalid.
+**What changed:** clearing or partially entering the selected date on **Daily Dispatch** no longer crashes the page; it keeps the previous valid date.
 
 **How to test:**
 1. Open **Daily Dispatch**.
-2. Clear the date box in the view controls (or type an incomplete date).
-3. Confirm the page stays on the previous date and does **not** crash/blank.
-4. Switch between **Day / Week / Month** and confirm the ranges are correct.
+2. Clear the date box in the view controls, or type an incomplete date.
+3. Confirm the page does not crash and remains on the previous date.
+4. Switch between **Day**, **Week** and **Month** views and confirm the date ranges are correct.
 
 ---
 
-## 4. Quick re-check list — earlier 13 December items
+## 3. Quick re-check list — earlier items from the 13 December report
 
-These were fixed and reported on 15 Dec; re-check them quickly on the newly deployed build (full steps in `docs/client/CLIENT-PROGRESS-2026-12-14.md`):
+These were fixed earlier; please re-confirm them on the updated build:
 
 | Item | Expected result |
 |---|---|
-| A — uploads, 404, retired label, VAT % per line, dispatch views, 4 h international buffer, settings, profitability list | All still correct |
-| B1 — leg count change | Regenerate Legs 3 → 5 saves; existing leg codes preserved, new codes continue |
-| B3 — trip page profit | TR-2026-0034 trip page profit matches the profitability list |
-| B4 — required vehicles | TR-2026-0035 shows 2 required on trip, dispatch and Assign dialog |
-| B7 — Trips page | One row per trip with search/date/status/agent filters and pagination |
-| B9 — Settings duplicate buffers | Only one buffer section; no duplicate cards |
-| C1 — seller/ZATCA details | Super Admin enters seller details; company admin view-only; no secret shown |
-| C2 — seasons | Super Admin manages seasons; company admin view-only |
-| C3 — drive times | Per vehicle type plus estimated defaults; Madinah → JED 18:00 international pickup ≈ 08:40 / 09:30 per data |
-| C4 — VAT basis per invoice | See 3.12 |
-| C5 — driver allowances | Rules in Company Settings; completing a leg creates pending allowances; payroll pays and locks |
-| D1 — driver mobile flow | Driver logs in, sees own today/tomorrow legs; en route → at pickup → picked up (actual pax) → dropped off; delay with reason/minutes; expense with receipt photo |
-| D2 — close trip checklist + lock | Close is refused if any leg open, actual pax missing, pending expenses, no issued invoice or allowances missing; closed trip is read-only; reopen needs manager role + reason |
-| D3 — payments on invoices | Record full/partial payment; balance updates on invoice and trip Finance box |
-| D4 — driving hours / rest | Assignment blocks or asks for override reason per policy; hours shown in driver list |
-| D5 — flight delay handling | Update flight time from trip page; arrival/departure pickup recalculates; clash warnings shown EN/AR |
-| D6 — split group across vehicles | Split 60 pax across 2 buses by count or name; print a manifest per vehicle summing to 60 |
-| D7 — dispatch optimisation | One-click day plan proposes assignments, respects hard rules, supports swap/skip, approve saves |
-| D8 — partner vehicles | Partner company/vehicles/drivers, per-leg partner cost deducted from trip profitability |
-| D9 — agent portal | Agent logs in and sees only own trips, live leg status, invoices, payments, manifest/invoice PDFs |
-| D10 — operations reports | On-time pickup %, delays by reason/route/driver, utilisation, estimated empty km, profit per agent/trip; Excel/PDF export |
+| A — uploads, 404 for invalid IDs, retired bus label, VAT % per line, dispatch Day/Week/Month views, 4 h international departure pickup, Company Settings, profitability list | All working as confirmed |
+| B1 — changing the number of legs | Regenerate Legs 3 → 5 saves; existing leg codes are kept and new legs get new codes |
+| B3 — trip page profit | TR-2026-0034 trip page profit matches the Trip Profitability list |
+| B4 — required vehicles | TR-2026-0035 shows 2 required vehicles on the trip, Dispatch and Assign dialog |
+| B7 — Trips page | One row per trip with search, date range, status, agent filters and pagination |
+| B9 — Settings duplicate buffer section | Only one buffer section is shown |
+| C1 — seller/ZATCA details | Super Admin edits seller details; company admin can view but not edit; secret is hidden |
+| C2 — seasons | Super Admin manages seasons; company admin can view but not edit |
+| C3 — drive times by vehicle type | Drive times exist per vehicle type with estimated defaults; pickup times include drive time |
+| C5 — driver allowances | Rules stay in Company Settings; completing a leg creates pending allowances; payroll pays and locks |
+| D1 — driver mobile flow | Driver sees own today/tomorrow legs; status flow on the way → at pickup → picked up (actual pax) → dropped off; delay reason/minutes; expense with receipt photo |
+| D2 — close trip checklist + lock | Close is refused if a leg is open, actual pax is missing, expenses are pending, no invoice is issued or allowances are missing; closed trip is read-only; reopening requires a manager and a reason |
+| D3 — payments on invoices | Full and partial payments can be recorded; balance updates on the invoice and the trip Finance box |
+| D4 — driving hours and rest | Assignment blocks or asks for an override reason per company policy |
+| D5 — flight delay handling | Changing a flight time recalculates linked pickup times and shows clash warnings |
+| D6 — split group across vehicles | Split passengers by count or name across vehicles and print a manifest per vehicle (total equals pax) |
+| D7 — dispatch optimisation | One click proposes a whole-day assignment; hard rules are respected; review, swap, skip and approve works |
+| D8 — partner (rented) vehicles | Partner companies/vehicles/drivers can be added and assigned per leg; partner cost reduces trip profitability |
+| D9 — agent portal | Agent logs in and sees only own trips, live leg status, invoices, payments and PDF downloads |
+| D10 — operations reports | On-time pickup %, delays by reason/route/driver, bus/driver utilisation, estimated empty km, profit per agent/trip, Excel/PDF export |
 
 ---
 
-## 5. Test data notes (from 15 Dec re-test)
+## 4. Reference test data on `test.seumerp.com`
 
-- **TR-2026-0034:** selling price was restored to **4,500**; leg S5 moved to 16:50 after Regenerate Legs. Its draft invoice **INV-2026-0020** was corrected to 4,500 + 675 = 5,175.
-- **TR-2026-0035:** now has **5 legs** (3 → 5), 50 pax, 2 required vehicles.
+- **TR-2026-0034:** selling price **4,500**; draft **INV-2026-0020** = 4,500 + 675 = 5,175.
+- **TR-2026-0035:** **5 legs**, 50 pax, 2 required vehicles.
 - **INV-2026-0021** matches its trip (6,500 + 975 = 7,475); **INV-2026-0017** is no longer SAR 0.
-- **Mohammed Ali:** licence expiry updated to **15 Jun 2027**; medical fitness expired **31 Dec 2025** (used to test B14).
-- **Ahmed Farouk:** licence expired **20 Sep 2026** (used to test B5).
-- Assignment attempts on TR-2026-0035-S1 during the 15 Dec re-test were not saved.
+- **Mohammed Ali:** licence expiry **15 Jun 2027**; medical fitness expired **31 Dec 2025**.
+- **Ahmed Farouk:** licence expired **20 Sep 2026**.
 
 ---
 
-## 6. Not verified live yet / known limits
+## 5. Still needs a live check
 
-- **Deployment:** `test.seumerp.com` still runs the old build; every "How to test" step above must be re-checked after deploying `0314b90`.
-- **Live latency (B16):** measure on the deployed server; the timings in this report are from the configured database.
-- **Real phone PWA:** install the driver app on a phone and test offline mode.
-- **ZATCA/Fatoora live onboarding:** seller details and sandbox/production onboarding require client credentials; QR/XML generation code is built.
-- **Flight tracking:** manual flight-time update works; automatic live flight tracking is a later integration.
-- **D7 scope:** the deterministic one-click optimisation engine is built; the "AI for text commands and explanations" wording from the PDF is not built and should be confirmed with the client.
-
----
-
-## 7. Reference documents
-
-- `docs/status/PDF-REPORT-AUDIT-2026-12-15.md` — audit of both PDFs with evidence (section E = 15 Dec re-test).
-- `docs/status/FIX-PLAN-15-DEC-RETEST.md` — 11-step fix plan with per-step verification.
-- `docs/status/MIGRATION-RUN-2026-12-15.md` — migration run log.
-- `docs/status/README.md` — index of current vs archived status docs.
-- `docs/operations/VPS-SETUP.md` — deployment guide.
+- **B16 response times:** measure on the live server after the update; the improvement figures come from the configured test database.
+- **Driver mobile app on a real phone:** install and test the offline-ready mobile schedule.
+- **ZATCA/Fatoora live onboarding:** seller details and Fatoora production onboarding require client credentials; QR/XML generation is built.
+- **Flight tracking:** manual flight-time updates work; automatic live flight tracking is a later integration.
+- **D7 scope:** the deterministic one-click dispatch optimisation is built; the "AI for text commands and explanations" wording in the report is not built and should be confirmed separately.
