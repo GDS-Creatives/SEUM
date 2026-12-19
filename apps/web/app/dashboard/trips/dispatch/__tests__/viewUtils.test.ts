@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { rangeForView, groupLegsByBus, groupLegsByDay, timelinePosition } from "../viewUtils";
 
 const baseLeg = {
@@ -17,6 +17,19 @@ describe("dispatch view date ranges", () => {
 
   it("uses the full month for month view", () => {
     expect(rangeForView("month", "2026-12-15")).toEqual({ startDate: "2026-12-01", endDate: "2026-12-31" });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("falls back to today instead of throwing when the selected date is empty or invalid", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T10:00:00Z"));
+
+    expect(rangeForView("week", "")).toEqual({ startDate: "2026-12-14", endDate: "2026-12-20" });
+    expect(rangeForView("month", "not-a-date")).toEqual({ startDate: "2026-12-01", endDate: "2026-12-31" });
+    expect(rangeForView("day", "2026-02-31")).toEqual({ startDate: "2026-12-19", endDate: "2026-12-19" });
   });
 });
 

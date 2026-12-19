@@ -15,9 +15,28 @@ export interface DispatchViewLeg {
   assignments?: any[];
 }
 
-function parseDate(value: string): Date {
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseIsoDate(value: string): Date | null {
+  if (!value || !ISO_DATE.test(value)) return null;
   const [year, month, day] = value.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day));
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Reject rollover dates such as 2026-02-31.
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function parseDate(value: string): Date {
+  // Clearing the date input (or a partial date) must never reach toISOString()
+  // with an invalid Date: fall back to today instead of crashing the page.
+  return parseIsoDate(value) || parseIsoDate(new Date().toISOString().slice(0, 10)) || new Date(0);
 }
 
 function isoDate(date: Date): string {
@@ -50,9 +69,10 @@ export function endOfMonth(value: string): string {
 }
 
 export function rangeForView(mode: DispatchViewMode, selectedDate: string): { startDate: string; endDate: string } {
-  if (mode === "day") return { startDate: selectedDate, endDate: selectedDate };
-  if (mode === "week") return { startDate: startOfWeek(selectedDate), endDate: endOfWeek(selectedDate) };
-  return { startDate: startOfMonth(selectedDate), endDate: endOfMonth(selectedDate) };
+  const date = isoDate(parseDate(selectedDate));
+  if (mode === "day") return { startDate: date, endDate: date };
+  if (mode === "week") return { startDate: startOfWeek(date), endDate: endOfWeek(date) };
+  return { startDate: startOfMonth(date), endDate: endOfMonth(date) };
 }
 
 export function groupLegsByBus<T extends DispatchViewLeg>(legs: T[]): Map<string, T[]> {

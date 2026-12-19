@@ -150,6 +150,9 @@ export default function DailyDispatchPage() {
   }
 
   function changeSelectedDate(value: string) {
+    // A cleared/partial <input type="date"> emits "": keep the previous date
+    // rather than pushing an invalid range through the view helpers.
+    if (!value) return;
     setSelectedDate(value);
     applyView(viewMode, value);
   }
@@ -250,7 +253,8 @@ export default function DailyDispatchPage() {
 
   const busGroups = groupLegsByBus(viewMode === "day" ? legs.filter((leg) => leg.legDate === dateFrom) : legs);
   const dayGroups = groupLegsByDay(legs);
-  const monthStart = new Date(`${dateFrom.slice(0, 7)}-01T00:00:00Z`);
+  const monthAnchor = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) ? dateFrom : today;
+  const monthStart = new Date(`${monthAnchor.slice(0, 7)}-01T00:00:00Z`);
   const monthDayCount = new Date(
     Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)
   ).getUTCDate();

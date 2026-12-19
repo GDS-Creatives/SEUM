@@ -119,4 +119,15 @@ describe("DailyDispatchPage date filters", () => {
       expect(screen.getByText("NEW-LEG")).toBeTruthy();
     });
   });
+
+  it("ignores clearing the view date input instead of crashing", async () => {
+    const { container } = render(<DailyDispatchPage />);
+    await waitFor(() => expect(dispatchParams()).toHaveLength(1));
+
+    const viewDate = container.querySelector<HTMLInputElement>('input[type="date"][aria-label]');
+    expect(viewDate).toBeTruthy();
+    expect(() => fireEvent.change(viewDate!, { target: { value: "" } })).not.toThrow();
+    expect(viewDate!.value).toBe(today);
+    expect(dispatchParams().some((params) => params.get("startDate") === "")).toBe(false);
+  });
 });
