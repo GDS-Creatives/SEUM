@@ -67,35 +67,49 @@ const legRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-const activeDriver = (id = DRIVER_A) => ({
+const activeDriver = (id = DRIVER_A, over: Record<string, any> = {}) => ({
   id,
   name: `Driver ${id}`,
   is_active: true,
   driver_id: `drv-${id}`,
   driver_status: 'active',
   license_expiry: '2030-01-01',
+  medical_fitness_expiry: null,
+  has_driver_role: true,
+  ...over,
 });
 
 beforeEach(() => {
   jest.resetAllMocks();
   // Robust mocking: answer based on SQL content
   mockQ1.mockImplementation((sql: string) => {
-    if (String(sql).includes('FROM trip_legs tl WHERE id = $1')) return legRow();
-    if (String(sql).includes('FROM users u')) return activeDriver();
-    if (String(sql).includes('trip_leg_assignments a JOIN buses b')) return null; // duplicate check
-    if (String(sql).includes('SELECT tl.*')) return legRow(); // LEG_SELECT / getLegById
+    const s = String(sql);
+    if (s.includes('FROM trip_legs tl WHERE id = $1')) return legRow();
+    if (s.includes('SELECT tl.*')) return legRow(); // LEG_SELECT / getLegRow
+    if (s.includes('company_settings')) return null;
+    if (s.includes('UPDATE trips t')) return { ops_status: 'confirmed' };
     return null;
   });
   mockQ.mockImplementation((sql: string, params?: any[]) => {
-    if (String(sql).includes('FROM buses WHERE id = ANY')) {
+    const s = String(sql);
+    if (s.includes('FROM buses WHERE id = ANY')) {
       const requested = params?.[0] || [];
       const allBuses = [
-        { id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45 },
-        { id: 'bus-2', plate_number: 'XYZ 789', capacity_seated: 45 },
+        { id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45, status: 'active' },
+        { id: 'bus-2', plate_number: 'XYZ 789', capacity_seated: 45, status: 'active' },
       ];
       return allBuses.filter((b: any) => requested.includes(b.id));
     }
-    if (String(sql).includes('conflicting') || String(sql).includes('bus_id = ANY')) return [];
+    if (s.includes('FROM users u') && s.includes('ANY($1::uuid[])')) {
+      return (params?.[0] || []).map((id: string) => activeDriver(id));
+    }
+    if (s.includes('FROM driver_leaves')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('WHERE a.trip_leg_id = $1')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.driver_id = ANY')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.bus_id = ANY')) return [];
+    if (s.includes('FROM trips t') && s.includes('LEFT JOIN routes r')) return [];
+    if (s.includes('location_travel_times')) return [];
+    if (s.includes('FROM locations')) return [];
     return [];
   });
   mockTx.mockImplementation(async (fn: any) => {
@@ -156,12 +170,14 @@ describe('assignLegSlots', () => {
   });
 
   it('rejects a driver whose medical fitness has expired (B14)', async () => {
-    const baseQ1 = mockQ1.getMockImplementation();
-    mockQ1.mockImplementation((sql: string, params?: any[]) => {
-      if (String(sql).includes('FROM users u')) {
-        return { ...activeDriver(), medical_fitness_expiry: '2025-12-31' };
+    const baseQ = mockQ.getMockImplementation();
+    mockQ.mockImplementation((sql: string, params?: any[]) => {
+      if (String(sql).includes('FROM users u') && String(sql).includes('ANY($1::uuid[])')) {
+        return (params?.[0] || []).map((id: string) =>
+          activeDriver(id, { medical_fitness_expiry: '2025-12-31' }),
+        );
       }
-      return baseQ1?.(sql, params);
+      return baseQ?.(sql, params);
     });
 
     await expect(

@@ -73,13 +73,15 @@ const legRow = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
-const activeDriver = () => ({
-  id: DRIVER_A,
+const activeDriver = (id = DRIVER_A) => ({
+  id,
   name: 'Driver A',
   is_active: true,
   driver_id: 'drv-a',
   driver_status: 'active',
   license_expiry: '2030-01-01',
+  medical_fitness_expiry: null,
+  has_driver_role: true,
 });
 
 beforeEach(() => {
@@ -90,16 +92,28 @@ beforeEach(() => {
     if (s.includes('FROM trip_legs tl WHERE id = $1')) return legRow();
     if (s.includes('FROM users u')) return activeDriver();
     if (s.includes('notification_preferences')) return null;
+    if (s.includes('company_settings')) return null;
+    if (s.includes('UPDATE trips t')) return { ops_status: 'confirmed' };
     if (s.includes('COUNT(*)::int AS total')) return { total: 1, completed: 0, cancelled: 0, active: 0 };
     if (s.includes('SELECT tl.*')) {
-      // getLegById: leg with one assigned driver
+      // getLegRow/getLegById: leg with one assigned driver
       return { ...legRow(), assignment_json: [{ driverId: DRIVER_A, plateNumber: 'ABC 123', driverName: 'Driver A' }] };
     }
     return null;
   });
-  mockQ.mockImplementation((sql: string) => {
+  mockQ.mockImplementation((sql: string, params?: any[]) => {
     const s = String(sql);
-    if (s.includes('FROM buses WHERE id = ANY')) return [{ id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45 }];
+    if (s.includes('FROM buses WHERE id = ANY')) {
+      return [{ id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45, status: 'active' }];
+    }
+    if (s.includes('FROM users u') && s.includes('ANY($1::uuid[])')) {
+      return (params?.[0] || []).map((id: string) => activeDriver(id));
+    }
+    if (s.includes('FROM driver_leaves')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('WHERE a.trip_leg_id = $1')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.driver_id = ANY')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.bus_id = ANY')) return [];
+    if (s.includes('FROM trips t') && s.includes('LEFT JOIN routes r')) return [];
     if (s.includes('conflicting') || s.includes('bus_id = ANY') || s.includes('driver_id = $1')) return [];
     return [];
   });

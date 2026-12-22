@@ -536,26 +536,23 @@ describe('isFullyAssigned', () => {
 });
 
 describe('trip ops status recalculation', () => {
-  const recalcCases: Array<[string, Record<string, number>, string, string]> = [
-    ['no legs', { total: 0, completed: 0, cancelled: 0, active: 0 }, 'confirmed', 'scheduled'],
-    ['all cancelled', { total: 2, completed: 0, cancelled: 2, active: 0 }, 'cancelled', 'cancelled'],
-    ['all done', { total: 2, completed: 2, cancelled: 0, active: 0 }, 'completed_waiting_closing', 'completed'],
-    ['done plus cancelled', { total: 3, completed: 1, cancelled: 2, active: 0 }, 'completed_waiting_closing', 'completed'],
-    ['one leg done', { total: 3, completed: 1, cancelled: 0, active: 0 }, 'in_progress', 'en_route'],
-    ['a leg moving', { total: 3, completed: 0, cancelled: 0, active: 1 }, 'in_progress', 'en_route'],
-    ['nothing started', { total: 3, completed: 0, cancelled: 0, active: 0 }, 'confirmed', 'scheduled'],
-  ];
+  it('updates trips from the leg counts in one statement (B10)', async () => {
+    mockQueryOne.mockResolvedValue({ ops_status: 'completed_waiting_closing' });
+    await expect(workflow.recalcTripOpsStatus(TID, 'trip-1')).resolves.toBe('completed_waiting_closing');
 
-  it.each(recalcCases)('maps %s to %s and the matching display status', async (_label, counts, expected, legacyStatus) => {
-    mockQueryOne.mockResolvedValue(counts);
-    mockQuery.mockResolvedValue([]);
-    await expect(workflow.recalcTripOpsStatus(TID, 'trip-1')).resolves.toBe(expected);
-    expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('UPDATE trips'), [
-      expected,
-      'trip-1',
-      TID,
-      legacyStatus,
-    ]);
+    const [sql, params] = mockQueryOne.mock.calls[0];
+    expect(String(sql)).toContain('UPDATE trips t');
+    expect(String(sql)).toContain('COUNT(*) FILTER (WHERE status = \'completed\')');
+    expect(String(sql)).toContain("WHEN c.completed + c.cancelled = c.total AND c.completed > 0 THEN 'completed_waiting_closing'");
+    expect(String(sql)).toContain("WHEN c.completed > 0 OR c.active > 0 THEN 'in_progress'");
+    expect(String(sql)).toContain("WHEN t.status = 'cancelled' THEN 'cancelled'");
+    expect(params).toEqual(['trip-1', TID]);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it('falls back to confirmed when no trip row is returned', async () => {
+    mockQueryOne.mockResolvedValue(null);
+    await expect(workflow.recalcTripOpsStatus(TID, 'trip-1')).resolves.toBe('confirmed');
   });
 });
 

@@ -343,52 +343,40 @@ export async function assertLegTransition(
 
 /** Recompute trips.ops_status from the legs. Never set by hand. */
 export async function recalcTripOpsStatus(tenantId: string, tripId: string): Promise<string> {
-  const row = await queryOne<any>(
-    `SELECT COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
-            COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
-            COUNT(*) FILTER (WHERE status IN ('en_route', 'at_pickup', 'picked_up', 'delayed'))::int AS active
-       FROM trip_legs
-      WHERE trip_id = $1 AND tenant_id = $2`,
+  // B10/B16: counts and update run in one statement, so callers do not pay two
+  // sequential database round-trips on every leg change.
+  const row = await queryOne<{ ops_status: string }>(
+    `UPDATE trips t
+        SET ops_status = CASE
+              WHEN t.status = 'cancelled' THEN 'cancelled'
+              WHEN c.total = 0 THEN 'confirmed'
+              WHEN c.cancelled = c.total THEN 'cancelled'
+              WHEN c.completed + c.cancelled = c.total AND c.completed > 0 THEN 'completed_waiting_closing'
+              WHEN c.completed > 0 OR c.active > 0 THEN 'in_progress'
+              ELSE 'confirmed'
+            END,
+            status = CASE
+              WHEN t.status = 'cancelled' THEN t.status
+              WHEN c.total = 0 THEN 'scheduled'
+              WHEN c.cancelled = c.total THEN 'cancelled'
+              WHEN c.completed + c.cancelled = c.total AND c.completed > 0 THEN 'completed'
+              WHEN c.completed > 0 OR c.active > 0 THEN 'en_route'
+              ELSE 'scheduled'
+            END,
+            updated_at = NOW()
+       FROM (
+         SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+                COUNT(*) FILTER (WHERE status IN ('en_route', 'at_pickup', 'picked_up', 'delayed'))::int AS active
+           FROM trip_legs
+          WHERE trip_id = $1 AND tenant_id = $2
+       ) c
+      WHERE t.id = $1 AND t.tenant_id = $2
+      RETURNING t.ops_status`,
     [tripId, tenantId]
   );
-
-  const total = Number(row?.total || 0);
-  const completed = Number(row?.completed || 0);
-  const cancelled = Number(row?.cancelled || 0);
-  const active = Number(row?.active || 0);
-
-  let status: string;
-  let legacyStatus: string;
-  if (total === 0) {
-    status = 'confirmed';
-    legacyStatus = 'scheduled';
-  } else if (cancelled === total) {
-    status = 'cancelled';
-    legacyStatus = 'cancelled';
-  } else if (completed + cancelled === total && completed > 0) {
-    status = 'completed_waiting_closing';
-    legacyStatus = 'completed';
-  } else if (completed > 0 || active > 0) {
-    status = 'in_progress';
-    // trips.status uses the legacy lifecycle (scheduled/en_route/completed).
-    // ops_status is the richer leg-derived value (in_progress). Never write
-    // in_progress into trips.status: completeTrip only accepts en_route.
-    legacyStatus = 'en_route';
-  } else {
-    status = 'confirmed';
-    legacyStatus = 'scheduled';
-  }
-
-  await query(
-    `UPDATE trips
-        SET ops_status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE $1 END,
-            status = CASE WHEN status = 'cancelled' THEN status ELSE $4 END,
-            updated_at = NOW()
-      WHERE id = $2 AND tenant_id = $3`,
-    [status, tripId, tenantId, legacyStatus]
-  );
-  return status;
+  return row?.ops_status || 'confirmed';
 }
 
 function allowanceLegType(leg: StatusLeg): string {

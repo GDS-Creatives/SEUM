@@ -21,7 +21,7 @@ import {
   type StatusLeg,
 } from './tripLegWorkflowService';
 import { getTripSettings, resolveExitBuffer } from './companySettingsService';
-import { estimateTravelMinutes, lookupTravelTime } from './locationTravelTimeService';
+import { estimateTravelMinutes, getTravelTimesBatch, lookupTravelTime } from './locationTravelTimeService';
 import { parseJsonArray } from './tripAutoLegService';
 import type {
   BulkLegAssignmentInput,
@@ -1851,6 +1851,259 @@ export function assertDrivingRestPolicy(
   }
 }
 
+interface DriverCheckData {
+  drivers: any[];
+  leaves: any[];
+  legConflicts: any[];
+  tripConflicts: any[];
+  duplicates: any[];
+}
+
+/**
+ * B10: load every driver check for a leg in one parallel batch. Each check used
+ * to run its own query per slot; on a remote database that made an assignment
+ * take ~12 s. All reads are independent, so they share one round-trip latency.
+ */
+async function loadDriverCheckData(
+  tenantId: string,
+  leg: LegRow,
+  driverIds: string[],
+  excludeAssignmentId?: string,
+): Promise<DriverCheckData> {
+  const uniqueIds = Array.from(new Set(driverIds));
+  const [drivers, leaves, legConflicts, tripConflicts, duplicates] = await Promise.all([
+    query<any>(
+      `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry, d.medical_fitness_expiry,
+              EXISTS (
+                SELECT 1 FROM user_roles ur
+                JOIN roles r ON r.id = ur.role_id
+                WHERE ur.user_id = u.id AND r.name = 'driver'
+              ) AS has_driver_role
+         FROM users u
+         LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+        WHERE u.id = ANY($1::uuid[]) AND u.tenant_id = $2 AND u.is_active = true`,
+      [uniqueIds, tenantId],
+    ),
+    // Approved leaves covering the leg date, keyed by user id for the check.
+    query<any>(
+      `SELECT d.user_id, l.driver_id, l.leave_type, l.start_date, l.end_date
+         FROM driver_leaves l
+         JOIN drivers d ON d.id = l.driver_id
+        WHERE l.tenant_id = $1 AND l.status = 'approved' AND l.deleted_at IS NULL
+          AND l.start_date <= $2 AND l.end_date >= $2
+          AND d.user_id = ANY($3::uuid[])`,
+      [tenantId, leg.leg_date, uniqueIds],
+    ),
+    // Same-day leg assignments: used for the busy check and the travel-time
+    // conflict check. trip_deleted_at preserves the old travel-check filter.
+    query<any>(
+      `SELECT a.driver_id, tl.id, tl.leg_code, tl.origin, tl.destination,
+              tl.departure_time, tl.arrival_time,
+              tl.origin_location_id, tl.destination_location_id, tl.leg_date,
+              t.trip_number, t.trip_title, t.deleted_at AS trip_deleted_at,
+              b.vehicle_type
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+         JOIN trips t ON t.id = tl.trip_id
+         LEFT JOIN buses b ON b.id = a.bus_id
+        WHERE a.driver_id = ANY($1::uuid[]) AND tl.tenant_id = $2
+          AND tl.leg_date = $3
+          AND tl.status NOT IN ('completed', 'cancelled')
+          AND tl.id <> $4`,
+      [uniqueIds, tenantId, leg.leg_date, leg.id],
+    ),
+    // Legacy trip-level driver assignments on the same date.
+    query<any>(
+      `SELECT t.driver_id, t.id AS trip_id, t.trip_number, t.scheduled_start_time,
+              t.scheduled_end_time, r.origin, r.destination
+         FROM trips t
+         LEFT JOIN routes r ON r.id = t.route_id
+        WHERE t.tenant_id = $1 AND t.driver_id = ANY($2::uuid[])
+          AND t.scheduled_date = $3 AND t.status NOT IN ('completed', 'cancelled')
+          AND ($4::uuid IS NULL OR t.id <> (SELECT trip_id FROM trip_legs WHERE id = $4))`,
+      [tenantId, uniqueIds, leg.leg_date, leg.id],
+    ),
+    query<any>(
+      `SELECT a.driver_id, a.id, b.plate_number
+         FROM trip_leg_assignments a
+         JOIN buses b ON b.id = a.bus_id
+        WHERE a.trip_leg_id = $1 AND a.driver_id = ANY($2::uuid[])
+          AND ($3::uuid IS NULL OR a.id <> $3)`,
+      [leg.id, uniqueIds, excludeAssignmentId || null],
+    ),
+  ]);
+
+  return {
+    drivers: drivers || [],
+    leaves: leaves || [],
+    legConflicts: legConflicts || [],
+    tripConflicts: tripConflicts || [],
+    duplicates: duplicates || [],
+  };
+}
+
+type TravelResolver = (from: string | null, to: string | null, vehicleType?: string | null) => number | null;
+
+function travelKey(from: string | null | undefined, to: string | null | undefined, vehicleType: string | null | undefined) {
+  return `${from || ''}|${to || ''}|${vehicleType || ''}`;
+}
+
+/**
+ * B10: collect every travel-time pair the assignment needs and resolve them in
+ * one batch query. Pairs are deduplicated, so two slots or several conflicting
+ * legs do not repeat the same lookup.
+ */
+async function buildTravelResolver(
+  tenantId: string,
+  leg: LegRow,
+  driverRows: any[],
+  busRows: any[] = [],
+): Promise<TravelResolver> {
+  const requests: Array<{ fromLocationId: string | null; toLocationId: string | null; vehicleType: string | null }> = [];
+  const index = new Map<string, number>();
+  const add = (from: string | null, to: string | null, vehicleType: string | null | undefined) => {
+    const key = travelKey(from, to, vehicleType);
+    if (!index.has(key)) {
+      index.set(key, requests.length);
+      requests.push({ fromLocationId: from, toLocationId: to, vehicleType: vehicleType ?? null });
+    }
+  };
+
+  for (const row of driverRows) {
+    // Old travel-time check joined trips with deleted_at IS NULL.
+    if (!row.trip_deleted_at) {
+      add(
+        row.destination_location_id ?? null,
+        leg.origin_location_id ?? null,
+        row.vehicle_type || leg.vehicle_type || null,
+      );
+    }
+  }
+  for (const row of busRows) {
+    add(
+      row.destination_location_id ?? null,
+      leg.origin_location_id ?? null,
+      row.vehicle_type || null,
+    );
+  }
+
+  if (requests.length === 0) return () => null;
+  const times = await getTravelTimesBatch(tenantId, requests);
+  return (from, to, vehicleType) => {
+    const idx = index.get(travelKey(from, to, vehicleType));
+    return idx === undefined ? null : times[idx];
+  };
+}
+
+/** Apply the old per-slot checks from the prefetched batch. */
+function assertDriversAssignableFromData(
+  leg: LegRow,
+  driverIds: string[],
+  data: DriverCheckData,
+  settings: { maxDrivingHoursPerDay: number; minRestHours: number; drivingRestOverridePolicy?: 'block' | 'allow_with_reason' },
+  travel: TravelResolver,
+  overrideReason?: string,
+) {
+  for (const driverId of driverIds) {
+    const driver = data.drivers.find((d) => d.id === driverId);
+    if (!driver) throw new NotFoundError('Driver not found');
+
+    const driverMedical = medicalFitnessStatus(
+      driver.medical_fitness_expiry ? String(driver.medical_fitness_expiry).slice(0, 10) : null,
+    );
+    if (driverMedical.status === 'expired') {
+      throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${driverMedical.label}`);
+    }
+
+    // getDriverAvailability only lists users with the driver role; keep the
+    // same gate so a non-driver user is not checked against driver data.
+    if (driver.has_driver_role) {
+      const leave = data.leaves.find((l) => l.user_id === driverId);
+      if (leave) {
+        throw new ConflictError(
+          `Driver ${driver.name} is on leave: Approved ${leave.leave_type} leave (${leave.start_date} → ${leave.end_date})`,
+        );
+      }
+
+      const legConflict = data.legConflicts.find(
+        (c) =>
+          c.driver_id === driverId &&
+          intervalsOverlap(
+            leg.departure_time || undefined,
+            leg.arrival_time || undefined,
+            c.departure_time,
+            c.arrival_time,
+          ),
+      );
+      if (legConflict) {
+        const conflictingLeg =
+          `${legConflict.trip_number || 'Trip'} · ${legConflict.leg_code || 'Leg'} — ` +
+          `${legConflict.origin} → ${legConflict.destination}`;
+        throw new ConflictError(`Driver ${driver.name} is already assigned: ${conflictingLeg}`);
+      }
+
+      const tripConflict = data.tripConflicts.find(
+        (c) =>
+          c.driver_id === driverId &&
+          intervalsOverlap(
+            leg.departure_time || undefined,
+            leg.arrival_time || undefined,
+            c.scheduled_start_time,
+            c.scheduled_end_time,
+          ),
+      );
+      if (tripConflict) {
+        const conflictingLeg =
+          `${tripConflict.trip_number || 'Trip'} — ${tripConflict.origin || 'Trip'} → ${tripConflict.destination || ''}`.trim();
+        throw new ConflictError(`Driver ${driver.name} is already assigned: ${conflictingLeg}`);
+      }
+
+      const license = licenseStatus(driver.license_expiry);
+      if (license.status === 'expired') {
+        throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${license.label}`);
+      }
+    }
+
+    const duplicate = data.duplicates.find((d) => d.driver_id === driverId);
+    if (duplicate) {
+      throw new ConflictError(`Driver is already assigned to bus ${duplicate.plate_number} on this leg`);
+    }
+
+    const existingAssignments = data.legConflicts.filter(
+      (c) => c.driver_id === driverId && !c.trip_deleted_at,
+    );
+    for (const other of existingAssignments) {
+      const travelMinutes = travel(
+        other.destination_location_id ?? null,
+        leg.origin_location_id ?? null,
+        other.vehicle_type || leg.vehicle_type || null,
+      );
+      if (
+        conflictsWithTravel(
+          other.departure_time,
+          other.arrival_time,
+          other.destination_location_id,
+          leg.departure_time,
+          leg.arrival_time,
+          leg.origin_location_id,
+          travelMinutes,
+        )
+      ) {
+        throw new ConflictError(
+          `Driver is already on leg ${other.trip_number} (${other.trip_title}) ` +
+          `which ends too close to this leg's pickup (${travelMinutes ?? 0} min travel from its destination).`,
+        );
+      }
+    }
+
+    // Old existingAssignments did not select leg_code; omit it so the rest
+    // violation message keeps the same fallback text.
+    const restExisting = existingAssignments.map(({ leg_code, ...rest }) => rest);
+    const restViolations = evaluateDrivingRestCandidate(leg, restExisting, settings);
+    assertDrivingRestPolicy(settings, restViolations, overrideReason);
+  }
+}
+
 async function assertDriverAssignable(
   tenantId: string,
   leg: LegRow,
@@ -1858,92 +2111,20 @@ async function assertDriverAssignable(
   excludeAssignmentId?: string,
   drivingRestOverrideReason?: string,
 ) {
-  const driver = await queryOne<any>(
-    `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry, d.medical_fitness_expiry
-       FROM users u
-       LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
-      WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active = true`,
-    [driverId, tenantId],
+  const [data, settings] = await Promise.all([
+    loadDriverCheckData(tenantId, leg, [driverId], excludeAssignmentId),
+    getTripSettings(tenantId),
+  ]);
+  const travel = await buildTravelResolver(tenantId, leg, data.legConflicts);
+  assertDriversAssignableFromData(
+    leg,
+    [driverId],
+    data,
+    settings,
+    travel,
+    drivingRestOverrideReason,
   );
-  if (!driver) throw new NotFoundError('Driver not found');
-
-  const driverMedical = medicalFitnessStatus(
-    driver.medical_fitness_expiry ? String(driver.medical_fitness_expiry).slice(0, 10) : null,
-  );
-  if (driverMedical.status === 'expired') {
-    throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${driverMedical.label}`);
-  }
-
-  const availability = await getDriverAvailability(tenantId, {
-    date: leg.leg_date,
-    startTime: leg.departure_time || undefined,
-    endTime: leg.arrival_time || undefined,
-    legId: leg.id,
-  });
-  const entry = availability.drivers.find((d) => d.id === driverId);
-  if (entry?.availability === 'on_leave') {
-    throw new ConflictError(`Driver ${entry.name} is on leave: ${entry.conflictingLeg}`);
-  }
-  if (entry?.availability === 'busy') {
-    throw new ConflictError(`Driver ${entry.name} is already assigned: ${entry.conflictingLeg}`);
-  }
-  if (entry?.licenseStatus === 'expired') {
-    throw new ConflictError(`Driver ${entry.name} cannot be assigned — ${entry.licenseLabel}`);
-  }
-
-  const duplicate = await queryOne<any>(
-    `SELECT a.id, b.plate_number
-       FROM trip_leg_assignments a JOIN buses b ON b.id = a.bus_id
-      WHERE a.trip_leg_id = $1 AND a.driver_id = $2 AND ($3::uuid IS NULL OR a.id <> $3)`,
-    [leg.id, driverId, excludeAssignmentId || null],
-  );
-  if (duplicate) {
-    throw new ConflictError(`Driver is already assigned to bus ${duplicate.plate_number} on this leg`);
-  }
-
-  // Travel-time-aware conflict check against the driver's other legs on the same date.
-  const existingAssignments = await query<any>(
-    `SELECT tl.id, tl.departure_time, tl.arrival_time,
-            tl.origin_location_id, tl.destination_location_id,
-            tl.leg_date, t.trip_number, t.trip_title, b.vehicle_type
-       FROM trip_leg_assignments a
-       JOIN trip_legs tl ON tl.id = a.trip_leg_id
-       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
-       LEFT JOIN buses b ON b.id = a.bus_id
-      WHERE a.driver_id = $1 AND tl.tenant_id = $2
-        AND tl.leg_date = $3
-        AND tl.status NOT IN ('completed', 'cancelled')
-        AND tl.id <> $4`,
-    [driverId, tenantId, leg.leg_date, leg.id]
-  );
-  for (const other of existingAssignments) {
-    const travel = await getTravelTime(
-      tenantId,
-      other.destination_location_id,
-      leg.origin_location_id,
-      other.vehicle_type || leg.vehicle_type
-    );
-    if (
-      conflictsWithTravel(
-        other.departure_time, other.arrival_time, other.destination_location_id,
-        leg.departure_time, leg.arrival_time, leg.origin_location_id,
-        travel
-      )
-    ) {
-      throw new ConflictError(
-        `Driver is already on leg ${other.trip_number} (${other.trip_title}) ` +
-        `which ends too close to this leg's pickup (${travel ?? 0} min travel from its destination).`
-      );
-    }
-  }
-
-  // Company driving/rest policy. The candidate replaces this leg's current
-  // assignments, which are already excluded from existingAssignments above.
-  const settings = await getTripSettings(tenantId);
-  const restViolations = evaluateDrivingRestCandidate(leg, existingAssignments, settings);
-  assertDrivingRestPolicy(settings, restViolations, drivingRestOverrideReason);
-
-  return driver;
+  return data.drivers.find((d) => d.id === driverId) || null;
 }
 
 const BUS_BLOCKED_LABEL: Record<string, string> = {
@@ -1952,27 +2133,20 @@ const BUS_BLOCKED_LABEL: Record<string, string> = {
   document_expired: 'documents expired',
 };
 
-/** Reject buses that cannot legally/physically run a leg. Busy is left to the
- *  travel-time conflict check so its message stays specific. */
-async function assertBusesAssignable(
-  tenantId: string,
-  buses: Array<{ id: string; plate_number: string }>,
-  date: string,
-  startTime: string | null,
-  endTime: string | null,
-  excludeLegId?: string,
-) {
-  if (buses.length === 0) return;
-  const availability = await getBusAvailability(tenantId, date, startTime, endTime, excludeLegId);
-  for (const bus of buses) {
-    const entry = availability.find((a: any) => a.id === bus.id);
-    if (!entry) continue;
-    if (entry.status !== 'available' && entry.status !== 'busy') {
-      throw new ConflictError(
-        `Bus ${bus.plate_number} cannot be assigned — ${BUS_BLOCKED_LABEL[entry.status] || entry.status}`,
-      );
-    }
-  }
+/** Same status precedence as getBusAvailability, without the busy check. */
+function blockedBusStatus(
+  busStatus: string | null | undefined,
+  readinessStatus: string | null | undefined,
+  hasExpiredDocs: boolean,
+  inMaintenance: boolean,
+): 'available' | 'in_maintenance' | 'out_of_service' | 'document_expired' | 'retired' {
+  if (busStatus === 'retired') return 'retired';
+  if (busStatus === 'maintenance') return 'in_maintenance';
+  if (busStatus === 'out_of_service' || busStatus === 'sold') return 'out_of_service';
+  if (readinessStatus === 'out_of_service') return 'out_of_service';
+  if (readinessStatus === 'in_maintenance' || inMaintenance) return 'in_maintenance';
+  if (hasExpiredDocs) return 'document_expired';
+  return 'available';
 }
 
 function todayIso(): string {
@@ -1981,41 +2155,26 @@ function todayIso(): string {
 
 export async function syncTripRollup(tenantId: string, tripId: string) {  // trips.bus_id / driver_id are read by legacy reports and services. They are a
   // derived rollup of the first leg assignment — never the source of truth.
+  // B10: one UPDATE (LATERAL picks the first assignment, NULL clears stale
+  // values) instead of two sequential round-trips.
   await query(
     `UPDATE trips t
         SET bus_id = sub.bus_id,
             driver_id = sub.driver_id,
             updated_at = NOW()
-       FROM (
-         SELECT DISTINCT ON (l.trip_id)
-                l.trip_id,
-                a.bus_id,
-                a.driver_id
+       FROM (SELECT $1::uuid AS trip_id) target
+       LEFT JOIN LATERAL (
+         SELECT a.bus_id, a.driver_id
            FROM trip_leg_assignments a
            JOIN trip_legs l ON l.id = a.trip_leg_id
-          WHERE l.trip_id = $1 AND l.tenant_id = $2
+          WHERE l.trip_id = target.trip_id AND l.tenant_id = $2
             AND a.bus_id IS NOT NULL
-          ORDER BY l.trip_id, l.leg_no, a.created_at
-       ) sub
-      WHERE sub.trip_id = t.id
+          ORDER BY l.leg_no, a.created_at
+          LIMIT 1
+       ) sub ON true
+      WHERE t.id = target.trip_id
         AND t.tenant_id = $2
         AND (t.bus_id IS DISTINCT FROM sub.bus_id OR t.driver_id IS DISTINCT FROM sub.driver_id)`,
-    [tripId, tenantId],
-  );
-
-  // No assignment left on any leg -> clear the rollup so stale buses do not linger.
-  await query(
-    `UPDATE trips t
-        SET bus_id = NULL,
-            driver_id = NULL,
-            updated_at = NOW()
-      WHERE t.id = $1 AND t.tenant_id = $2
-        AND (t.bus_id IS NOT NULL OR t.driver_id IS NOT NULL)
-        AND NOT EXISTS (
-          SELECT 1 FROM trip_leg_assignments a
-            JOIN trip_legs l ON l.id = a.trip_leg_id
-           WHERE l.trip_id = t.id AND a.bus_id IS NOT NULL
-        )`,
     [tripId, tenantId],
   );
 }
@@ -2174,24 +2333,61 @@ export async function assignLegSlots(
     throw new ConflictError('The same driver cannot be assigned to two slots on one leg');
   }
 
+  // B10: every pre-write read is independent, so the whole validation costs one
+  // database round-trip instead of a query per slot and per check. The bus
+  // query also carries the readiness/document/maintenance flags that used to be
+  // five separate getBusAvailability queries.
+  const [buses, tripSettings, driverData, otherLegs] = await Promise.all([
+    query<any>(
+      `SELECT id, plate_number, capacity_seated, vehicle_type, status,
+              (SELECT r.status FROM bus_readiness r
+                WHERE r.bus_id = buses.id AND r.tenant_id = buses.tenant_id
+                ORDER BY r.checked_at DESC LIMIT 1) AS readiness_status,
+              EXISTS (SELECT 1 FROM bus_documents d
+                       WHERE d.bus_id = buses.id AND d.expiry_date < $3 AND d.status = 'approved') AS has_expired_docs,
+              EXISTS (SELECT 1 FROM maintenance_tasks m
+                       WHERE m.bus_id = buses.id AND m.tenant_id = buses.tenant_id
+                         AND m.status IN ('scheduled', 'in_progress') AND m.deleted_at IS NULL) AS in_maintenance
+         FROM buses WHERE id = ANY($1) AND tenant_id = $2 AND is_active = true`,
+      [busIds, tenantId, todayIso()],
+    ),
+    getTripSettings(tenantId),
+    loadDriverCheckData(tenantId, leg, driverIds),
+    query<any>(
+      `SELECT a.bus_id, b.plate_number, b.vehicle_type, tl.id AS leg_id, tl.leg_code, tl.leg_date,
+              tl.departure_time, tl.arrival_time,
+              tl.origin_location_id, tl.destination_location_id
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+         JOIN buses b ON b.id = a.bus_id
+        WHERE a.bus_id = ANY($1)
+          AND a.trip_leg_id <> $2
+          AND tl.tenant_id = $3
+          AND tl.leg_date = $4
+          AND tl.status NOT IN ('completed', 'cancelled')`,
+      [busIds, legId, tenantId, leg.leg_date],
+    ),
+  ]);
+
   // All buses must exist and be active.
-  const buses = await query<any>(
-    `SELECT id, plate_number, capacity_seated FROM buses WHERE id = ANY($1) AND tenant_id = $2 AND is_active = true`,
-    [busIds, tenantId],
-  );
   if (buses.length !== busIds.length) {
     throw new NotFoundError('One or more buses not found or inactive');
   }
 
   // Buses in maintenance, out of service or with expired documents are refused.
-  await assertBusesAssignable(
-    tenantId,
-    buses as Array<{ id: string; plate_number: string }>,
-    leg.leg_date,
-    leg.departure_time,
-    leg.arrival_time,
-    legId,
-  );
+  for (const bus of buses) {
+    const status = blockedBusStatus(
+      bus.status,
+      bus.readiness_status,
+      Boolean(bus.has_expired_docs),
+      Boolean(bus.in_maintenance),
+    );
+    if (status !== 'available') {
+      throw new ConflictError(
+        `Bus ${bus.plate_number} cannot be assigned — ${BUS_BLOCKED_LABEL[status] || status}`,
+      );
+    }
+  }
 
   // More vehicles than the leg needs are refused unless an override reason is given.
   if (input.slots.length > required && !input.overrideReason) {
@@ -2218,91 +2414,136 @@ export async function assignLegSlots(
     }
   }
 
+  // One batched travel-time lookup covers every driver and bus conflict check.
+  const travel = await buildTravelResolver(tenantId, leg, driverData.legConflicts, otherLegs);
+
   // All drivers must be assignable (active, not on leave, not busy, license valid).
-  for (const slot of input.slots) {
-    await assertDriverAssignable(tenantId, leg, slot.driverId, undefined, input.overrideReason);
-  }
+  assertDriversAssignableFromData(
+    leg,
+    driverIds,
+    driverData,
+    tripSettings,
+    travel,
+    input.overrideReason,
+  );
 
   // Check bus conflicts against other legs in the time window (travel-time aware).
-  const legWindow = await queryOne<any>(
-    `SELECT leg_date, departure_time, arrival_time, origin_location_id, destination_location_id
-       FROM trip_legs WHERE id = $1`,
-    [legId],
-  );
-  if (legWindow) {
-    // Get all other legs assigned to any of these buses on the same date.
-    const otherLegs = await query<any>(
-      `SELECT a.bus_id, b.plate_number, b.vehicle_type, tl.id AS leg_id, tl.leg_code, tl.leg_date,
-              tl.departure_time, tl.arrival_time,
-              tl.origin_location_id, tl.destination_location_id
-         FROM trip_leg_assignments a
-         JOIN trip_legs tl ON tl.id = a.trip_leg_id
-         JOIN buses b ON b.id = a.bus_id
-        WHERE a.bus_id = ANY($1)
-          AND a.trip_leg_id <> $2
-          AND tl.tenant_id = $3
-          AND tl.leg_date = $4
-          AND tl.status NOT IN ('completed', 'cancelled')`,
-      [busIds, legId, tenantId, legWindow.leg_date]
+  for (const other of otherLegs) {
+    const slotBus = input.slots.find((s) => s.busId === other.bus_id);
+    if (!slotBus) continue;
+    const travelMinutes = travel(
+      other.destination_location_id ?? null,
+      leg.origin_location_id ?? null,
+      other.vehicle_type || null,
     );
-    for (const other of otherLegs) {
-      const slotBus = input.slots.find((s) => s.busId === other.bus_id);
-      if (!slotBus) continue;
-      const travel = await getTravelTime(
-        tenantId,
-        other.destination_location_id,
-        leg.origin_location_id,
-        other.vehicle_type,
+    const aS = t2m(other.departure_time);
+    const aE = t2m(other.arrival_time) ?? (aS ?? 0) + 120;
+    const bS = t2m(leg.departure_time);
+    const bE = t2m(leg.arrival_time) ?? (bS ?? 0) + 120;
+    const travelM = travelMinutes ?? 0;
+    if (aS !== null && bS !== null && bS < aE + travelM && aS < bE) {
+      throw new ConflictError(
+        `Bus ${other.plate_number} is already on leg ${other.leg_code} ` +
+        `which ends too close to this leg's pickup (${travelMinutes ?? 0} min travel from its destination).`
       );
-      const aS = t2m(other.departure_time);
-      const aE = t2m(other.arrival_time) ?? (aS ?? 0) + 120;
-      const bS = t2m(legWindow.departure_time);
-      const bE = t2m(legWindow.arrival_time) ?? (bS ?? 0) + 120;
-      const travelM = travel ?? 0;
-      if (aS !== null && bS !== null && bS < aE + travelM && aS < bE) {
-        throw new ConflictError(
-          `Bus ${other.plate_number} is already on leg ${other.leg_code} ` +
-          `which ends too close to this leg's pickup (${travel ?? 0} min travel from its destination).`
-        );
-      }
     }
   }
 
+  // Replace the leg's assignments in one statement. A DELETE CTE followed by
+  // INSERT in the same statement hits the (trip_leg_id, bus_id) unique index:
+  // data-modifying CTEs share one snapshot, so the insert cannot see rows the
+  // delete removed. Upsert the requested buses and delete the rest (including
+  // partner rows whose bus_id is NULL) in a single round-trip instead.
   await transaction(async (client) => {
-    // Only assignment rows are changed while the transaction holds locks. Trip
-    // and leg roll-ups run after COMMIT: recalcTripOpsStatus updates trips via
-    // the pool, and doing that here would wait on this transaction's own lock.
-    await client.query(
-      'DELETE FROM trip_leg_assignments WHERE trip_leg_id = $1 AND tenant_id = $2',
-      [legId, tenantId],
-    );
-
+    const values: any[] = [legId, tenantId, busIds];
+    const rows: string[] = [];
     for (const slot of input.slots) {
       const assignmentId = uuid();
       const bus = buses.find((b: any) => b.id === slot.busId);
-      await client.query(
-        `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          assignmentId, tenantId, legId, slot.busId, slot.driverId,
-          bus?.capacity_seated ?? null,
-          actor?.userId ?? null,
-          new Date().toISOString(),
-          null,
-          slot.capacityOverrideReason ?? input.overrideReason ?? null,
-          slot.notes || null,
-        ],
+      const base = values.length;
+      rows.push(
+        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ` +
+        `$${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`,
+      );
+      values.push(
+        assignmentId, tenantId, legId, slot.busId, slot.driverId,
+        bus?.capacity_seated ?? null,
+        actor?.userId ?? null,
+        new Date().toISOString(),
+        null,
+        slot.capacityOverrideReason ?? input.overrideReason ?? null,
+        slot.notes || null,
       );
     }
+    await client.query(
+      `WITH upserted AS (
+         INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes)
+         VALUES ${rows.join(', ')}
+         ON CONFLICT (trip_leg_id, bus_id) DO UPDATE SET
+           driver_id = EXCLUDED.driver_id,
+           seats = EXCLUDED.seats,
+           assigned_by = EXCLUDED.assigned_by,
+           assigned_at = EXCLUDED.assigned_at,
+           notified_at = EXCLUDED.notified_at,
+           capacity_override_reason = EXCLUDED.capacity_override_reason,
+           notes = EXCLUDED.notes,
+           partner_company_id = NULL,
+           partner_vehicle_id = NULL,
+           partner_driver_id = NULL,
+           partner_cost = NULL,
+           partner_currency = 'SAR',
+           updated_at = NOW()
+         RETURNING id
+       )
+       DELETE FROM trip_leg_assignments
+        WHERE trip_leg_id = $1 AND tenant_id = $2
+          AND (bus_id IS NULL OR NOT (bus_id = ANY($3::uuid[])))`,
+      values,
+    );
   });
 
   // B10: never call pool-based status/roll-up helpers from inside the
   // lock-holding assignment transaction. They are safe now that it committed.
-  await syncTripRollup(tenantId, leg.trip_id);
-  await syncLegAssignmentStatus(tenantId, legId, actor);
+  // The fresh leg row and the trip rollup run together, then the remaining
+  // independent writes (leg status, audits, trip status, notifications) run in
+  // one parallel batch.
+  const [, updatedRow] = await Promise.all([
+    syncTripRollup(tenantId, leg.trip_id),
+    getLegRow(tenantId, legId),
+  ]);
+  const complete = isFullyAssigned(
+    (updatedRow.assignment_json || []).map(mapAssignment),
+    updatedRow.required_vehicle_count ?? updatedRow.trip_vehicles_required ?? 1,
+  );
+  let next: string | null = null;
+  if (updatedRow.status === 'scheduled' && complete) next = 'assigned';
+  else if (updatedRow.status === 'assigned' && !complete) next = 'scheduled';
+  const updated = mapLeg(next ? { ...updatedRow, status: next } : updatedRow);
 
+  const postWrites: Array<Promise<unknown>> = [recalcTripOpsStatus(tenantId, leg.trip_id)];
+  if (next) {
+    postWrites.push(
+      query(
+        `UPDATE trip_legs SET status = $1, updated_at = NOW() WHERE id = $2 AND tenant_id = $3`,
+        [next, legId, tenantId],
+      ),
+    );
+    if (actor) {
+      postWrites.push(createAuditLog({
+        tenantId,
+        actorId: actor.userId,
+        action: `leg.${next}`,
+        resource: 'trip_leg',
+        resourceId: legId,
+        oldValue: { status: updatedRow.status },
+        newValue: { status: next, reason: 'assignment_changed' },
+        ipAddress: null,
+        userAgent: null,
+      }));
+    }
+  }
   if (actor) {
-    await createAuditLog({
+    postWrites.push(createAuditLog({
       tenantId,
       actorId: actor.userId,
       action: 'leg.assignment_slots',
@@ -2319,15 +2560,13 @@ export async function assignLegSlots(
       },
       ipAddress: null,
       userAgent: null,
-    });
+    }));
   }
-
-  const updated = await getLegById(tenantId, legId);
 
   // Notify each assigned driver (in-app + realtime). Never fails the assignment.
   for (const a of (updated.assignments || [])) {
     if (a.driverId) {
-      await createNotification({
+      postWrites.push(createNotification({
         tenantId,
         userId: a.driverId,
         type: 'trip_assigned',
@@ -2347,9 +2586,10 @@ export async function assignLegSlots(
         },
         resource: 'trip_leg',
         resourceId: updated.id,
-      });
+      }));
     }
   }
+  await Promise.all(postWrites);
 
   return { leg: updated, warnings: updated.warnings, slots: input.slots.length };
 }
@@ -2834,89 +3074,74 @@ export async function getBusAvailability(
   endTime: string | null,
   excludeLegId?: string,
 ) {
-  const buses = await query<any>(
-    `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
-       FROM buses
-      WHERE tenant_id = $1 AND is_active = true
-      ORDER BY plate_number`,
-    [tenantId],
-  );
-
-  // Latest readiness per bus.
-  const readiness = await query<any>(
-    `SELECT DISTINCT ON (r.bus_id) r.bus_id, r.status AS readiness_status
-       FROM bus_readiness r
-      WHERE r.tenant_id = $1
-      ORDER BY r.bus_id, r.checked_at DESC`,
-    [tenantId],
-  );
-  const readinessByBus = new Map(readiness.map((r: any) => [r.bus_id, r.readiness_status]));
-
-  // Expired documents per bus.
+  // B16/B10: the five reads are independent — issue them together instead of
+  // paying five sequential database round-trips.
   const today = new Date().toISOString().slice(0, 10);
-  const expiredDocs = await query<any>(
-    `SELECT DISTINCT b.id AS bus_id
-       FROM bus_documents d
-       JOIN buses b ON b.id = d.bus_id
-      WHERE b.tenant_id = $1 AND d.expiry_date < $2 AND d.status = 'approved'`,
-    [tenantId, today],
-  );
+  const [buses, readiness, expiredDocs, maintenance, conflicting] = await Promise.all([
+    query<any>(
+      `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
+         FROM buses
+        WHERE tenant_id = $1 AND is_active = true
+        ORDER BY plate_number`,
+      [tenantId],
+    ),
+    // Latest readiness per bus.
+    query<any>(
+      `SELECT DISTINCT ON (r.bus_id) r.bus_id, r.status AS readiness_status
+         FROM bus_readiness r
+        WHERE r.tenant_id = $1
+        ORDER BY r.bus_id, r.checked_at DESC`,
+      [tenantId],
+    ),
+    // Expired documents per bus.
+    query<any>(
+      `SELECT DISTINCT b.id AS bus_id
+         FROM bus_documents d
+         JOIN buses b ON b.id = d.bus_id
+        WHERE b.tenant_id = $1 AND d.expiry_date < $2 AND d.status = 'approved'`,
+      [tenantId, today],
+    ),
+    // Active/in-progress maintenance tasks per bus.
+    query<any>(
+      `SELECT DISTINCT t.bus_id
+         FROM maintenance_tasks t
+        WHERE t.tenant_id = $1
+          AND t.status IN ('scheduled', 'in_progress')
+          AND t.deleted_at IS NULL`,
+      [tenantId],
+    ),
+    // Conflicting leg assignments in the window.
+    query<any>(
+      `SELECT a.bus_id, tl.leg_code
+         FROM trip_leg_assignments a
+         JOIN trip_legs tl ON tl.id = a.trip_leg_id
+        WHERE a.tenant_id = $1
+          AND tl.leg_date = $2
+          AND tl.status NOT IN ('completed', 'cancelled')
+          AND ($3::uuid IS NULL OR tl.id <> $3)
+          AND tl.departure_time IS NOT NULL
+          AND tl.arrival_time IS NOT NULL
+          AND tl.departure_time < $4
+          AND $5 < tl.arrival_time`,
+      [tenantId, date, excludeLegId || null, endTime || '23:59:59', startTime || '00:00:00'],
+    ),
+  ]);
+  const readinessByBus = new Map(readiness.map((r: any) => [r.bus_id, r.readiness_status]));
   const expiredDocBuses = new Set(expiredDocs.map((r: any) => r.bus_id));
-
-  // Active/in-progress maintenance tasks per bus.
-  const maintenance = await query<any>(
-    `SELECT DISTINCT t.bus_id
-       FROM maintenance_tasks t
-      WHERE t.tenant_id = $1
-        AND t.status IN ('scheduled', 'in_progress')
-        AND t.deleted_at IS NULL`,
-    [tenantId],
-  );
   const maintenanceBuses = new Set(maintenance.map((r: any) => r.bus_id));
-
-  // Conflicting leg assignments in the window.
-  const conflicting = await query<any>(
-    `SELECT a.bus_id, tl.leg_code
-       FROM trip_leg_assignments a
-       JOIN trip_legs tl ON tl.id = a.trip_leg_id
-      WHERE a.tenant_id = $1
-        AND tl.leg_date = $2
-        AND tl.status NOT IN ('completed', 'cancelled')
-        AND ($3::uuid IS NULL OR tl.id <> $3)
-        AND tl.departure_time IS NOT NULL
-        AND tl.arrival_time IS NOT NULL
-        AND tl.departure_time < $4
-        AND $5 < tl.arrival_time`,
-    [tenantId, date, excludeLegId || null, endTime || '23:59:59', startTime || '00:00:00'],
-  );
   const conflictByBus = new Map<string, string>();
   for (const c of conflicting) {
     conflictByBus.set(c.bus_id, c.leg_code);
   }
 
   return buses.map((b: any) => {
-    let status: 'available' | 'busy' | 'in_maintenance' | 'out_of_service' | 'document_expired' | 'retired' = 'available';
-
-    // Bus's own status takes precedence
-    if (b.status === 'retired') {
-      status = 'retired';
-    } else if (b.status === 'maintenance') {
-      status = 'in_maintenance';
-    } else if (b.status === 'out_of_service' || b.status === 'sold') {
-      status = 'out_of_service';
-    } else {
-      const readinessStatus = readinessByBus.get(b.id);
-
-      if (readinessStatus === 'out_of_service') {
-        status = 'out_of_service';
-      } else if (readinessStatus === 'in_maintenance' || maintenanceBuses.has(b.id)) {
-        status = 'in_maintenance';
-      } else if (expiredDocBuses.has(b.id)) {
-        status = 'document_expired';
-      } else if (conflictByBus.has(b.id)) {
-        status = 'busy';
-      }
-    }
+    const baseStatus = blockedBusStatus(
+      b.status,
+      readinessByBus.get(b.id),
+      expiredDocBuses.has(b.id),
+      maintenanceBuses.has(b.id),
+    );
+    const status = baseStatus === 'available' && conflictByBus.has(b.id) ? 'busy' : baseStatus;
 
     return {
       id: b.id,

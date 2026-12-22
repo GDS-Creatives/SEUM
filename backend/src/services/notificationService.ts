@@ -84,11 +84,16 @@ export async function emailChannelEnabled(tenantId: string, userId: string, type
 
 export async function createNotification(input: CreateNotificationInput) {
   try {
-    const allowed = await prefEnabled(input.tenantId, input.userId, input.type, 'in_app');
-    if (!allowed) return false;
-    await query(
+    // B10/B16: check the in-app preference and insert in one statement. The
+    // old code paid two sequential round-trips per driver notification.
+    const inserted = await query<{ id: string }>(
       `INSERT INTO notifications (id, tenant_id, user_id, type, title, message, data, resource, resource_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       SELECT $1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, $6::text, $7::jsonb, $8::varchar, $9::varchar
+        WHERE NOT EXISTS (
+          SELECT 1 FROM notification_preferences
+           WHERE tenant_id = $2::uuid AND user_id = $3::uuid AND event_type = $4::varchar AND in_app = false
+        )
+       RETURNING id`,
       [
         uuid(), input.tenantId, input.userId, input.type,
         input.title, input.message || null,
@@ -96,6 +101,7 @@ export async function createNotification(input: CreateNotificationInput) {
         input.resource || null, input.resourceId || null,
       ]
     );
+    if (!inserted || inserted.length === 0) return false;
     emitToUser(input.tenantId, input.userId, REALTIME_EVENTS.NOTIFICATION_NEW, {
       tenantId: input.tenantId, userId: input.userId, type: input.type,
       title: input.title, message: input.message || null,

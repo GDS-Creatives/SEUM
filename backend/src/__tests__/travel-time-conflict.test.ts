@@ -33,6 +33,7 @@ const legRow = (over: Record<string, any> = {}) => ({
 const activeDriver = (id = DRIVER_A) => ({
   id, name: `Driver ${id}`, is_active: true, driver_id: `drv-${id}`,
   driver_status: 'active', license_expiry: '2030-01-01',
+  medical_fitness_expiry: null, has_driver_role: true,
 });
 
 function setupStandardMocks() {
@@ -43,18 +44,38 @@ function setupStandardMocks() {
     if (s.includes('FROM users u')) return activeDriver();
     if (s.includes('trip_leg_assignments a JOIN buses b')) return null;
     if (s.includes('SELECT tl.*')) return legRow();
+    if (s.includes('company_settings')) return null;
+    if (s.includes('UPDATE trips t')) return { ops_status: 'confirmed' };
     if (s.includes('location_travel_times')) return { minutes: 90 };
     return null;
   });
-  mockQ.mockImplementation((sql: string) => {
+  mockQ.mockImplementation((sql: string, params?: any[]) => {
     const s = String(sql);
-    if (s.includes('FROM buses WHERE id = ANY')) return [{ id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45 }];
-    if (s.includes('FROM users u JOIN user_roles')) return [{ id: DRIVER_A, name: 'Driver A', email: 'a@test.com' }];
+    if (s.includes('FROM buses WHERE id = ANY')) return [{ id: 'bus-1', plate_number: 'ABC 123', capacity_seated: 45, status: 'active' }];
+    if (s.includes('FROM users u') && s.includes('ANY($1::uuid[])')) {
+      return (params?.[0] || []).map((id: string) => activeDriver(id));
+    }
     if (s.includes('FROM driver_leaves')) return [];
-    if (s.includes('FROM trip_leg_assignments a JOIN trip_legs tl ON tl.id = a.trip_leg_id')) {
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('WHERE a.trip_leg_id = $1')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.driver_id = ANY')) {
       return []; // no conflicts by default
     }
-    if (s.includes('FROM trips t LEFT JOIN routes r')) return [];
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('a.bus_id = ANY')) return [];
+    if (s.includes('FROM trips t') && s.includes('LEFT JOIN routes r')) return [];
+    if (s.includes('location_travel_times')) {
+      // Batch lookup used by assignLegSlots.
+      const rows: any[] = [];
+      for (const from of params?.[1] || []) {
+        for (const to of params?.[2] || []) {
+          rows.push({
+            from_location_id: from, to_location_id: to,
+            vehicle_type: 'Bus', minutes: 90, updated_at: '2026-01-01',
+          });
+        }
+      }
+      return rows;
+    }
+    if (s.includes('FROM locations')) return [];
     return [];
   });
   mockTx.mockImplementation(async (fn: any) => {
@@ -136,23 +157,37 @@ describe('WP 2.1.4 — travel-time-aware conflict detection', () => {
       const baseQuery = mockQ.getMockImplementation()!;
       mockQ.mockImplementation((sql: string, params: any[]) => {
         const s = String(sql);
-        if (s.includes('a.driver_id = $1') && s.includes('LEFT JOIN buses b')) {
+        if (s.includes('a.driver_id = ANY') && s.includes('tl.leg_date')) {
           return Promise.resolve([{
-            id: 'other-leg', departure_time: '08:00', arrival_time: '09:00',
+            driver_id: DRIVER_A,
+            id: 'other-leg', leg_code: 'TR-0-L1', origin: 'Jeddah', destination: 'Makkah',
+            departure_time: '08:00', arrival_time: '09:00',
             destination_location_id: 'loc-makkah', origin_location_id: 'loc-jeddah',
             leg_date: '2027-01-15', trip_number: 'TR-0', trip_title: 'Earlier leg',
-            vehicle_type: 'Bus',
+            trip_deleted_at: null, vehicle_type: 'Bus',
           }]);
+        }
+        if (s.includes('location_travel_times')) {
+          // Generic row 30 min would not conflict; the Bus row (90 min) must win.
+          return [
+            { from_location_id: 'loc-makkah', to_location_id: 'loc-jeddah', vehicle_type: null, minutes: 30, updated_at: '2026-01-01' },
+            { from_location_id: 'loc-makkah', to_location_id: 'loc-jeddah', vehicle_type: 'Bus', minutes: 90, updated_at: '2026-01-01' },
+          ];
         }
         return baseQuery(sql, params);
       });
 
       await expect(
         assignLegSlots(TID, 'leg-1', { slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }] }),
-      ).rejects.toMatchObject({ statusCode: 409 });
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining('ends too close to this leg\'s pickup (90 min travel'),
+      });
 
-      const travelLookup = mockQ1.mock.calls.find((c) => String(c[0]).includes('location_travel_times'));
-      expect(travelLookup![1]).toEqual([TID, 'loc-makkah', 'loc-jeddah', 'Bus']);
+      const travelLookup = mockQ.mock.calls.find((c) => String(c[0]).includes('location_travel_times'));
+      expect(travelLookup).toBeTruthy();
+      expect(travelLookup![1]).toEqual([TID, ['loc-makkah'], ['loc-jeddah']]);
+      expect(String(travelLookup![0])).toContain('ANY($2::uuid[])');
     });
 
     it('rejects partial slots without override reason', async () => {

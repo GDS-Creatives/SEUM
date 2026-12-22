@@ -28,7 +28,6 @@ describe('assignDriver', () => {
       .mockResolvedValueOnce({ id: TRIP_ID, status: 'scheduled' }) // trip exists
       .mockResolvedValueOnce({ id: DRIVER_ID }) // driver exists
       .mockResolvedValueOnce(null) // tripForEmail (email lookup)
-      .mockResolvedValueOnce(null) // notification pref lookup
       .mockResolvedValueOnce({ // getTripById result
         id: TRIP_ID, tenant_id: TID, route_id: 'r1', bus_id: 'b1',
         driver_id: DRIVER_ID, trip_type: 'regular', status: 'scheduled',

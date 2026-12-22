@@ -217,6 +217,82 @@ export async function estimateTravelMinutes(
   return estimateDriveMinutes(from, to, vehicleType);
 }
 
+export interface TravelTimeRequest {
+  fromLocationId: string | null;
+  toLocationId: string | null;
+  vehicleType?: string | null;
+}
+
+/**
+ * B10: batch variant of getTravelTime for assignment checks. One query fetches
+ * every configured row for the requested location pairs; pairs without a
+ * configured row fall back to the distance estimate in parallel. Returns the
+ * minutes aligned with the input requests (null when unknown/unconfigured).
+ */
+export async function getTravelTimesBatch(
+  tenantId: string,
+  requests: TravelTimeRequest[],
+): Promise<Array<number | null>> {
+  const results: Array<number | null> = requests.map(() => null);
+  const valid = requests
+    .map((r, i) => ({
+      i,
+      from: r.fromLocationId,
+      to: r.toLocationId,
+      vt: r.vehicleType ?? null,
+    }))
+    .filter((r): r is { i: number; from: string; to: string; vt: string | null } => !!r.from && !!r.to);
+  if (valid.length === 0) return results;
+
+  const fromIds = Array.from(new Set(valid.map((r) => r.from)));
+  const toIds = Array.from(new Set(valid.map((r) => r.to)));
+  const rows = await query<any>(
+    `SELECT from_location_id, to_location_id, vehicle_type, minutes, updated_at
+       FROM location_travel_times
+      WHERE tenant_id = $1
+        AND from_location_id = ANY($2::uuid[])
+        AND to_location_id = ANY($3::uuid[])`,
+    [tenantId, fromIds, toIds],
+  );
+  const byPair = new Map<string, any[]>();
+  for (const row of rows || []) {
+    const key = `${row.from_location_id}|${row.to_location_id}`;
+    const list = byPair.get(key) || [];
+    list.push(row);
+    byPair.set(key, list);
+  }
+
+  const missing: Array<{ i: number; from: string; to: string; vt: string | null }> = [];
+  for (const req of valid) {
+    // C3: a vehicle-type row wins over the generic (NULL) row; latest updated_at
+    // wins within the same tier. Without a vehicle type only generic rows apply.
+    const candidates = (byPair.get(`${req.from}|${req.to}`) || []).filter((row) =>
+      req.vt ? row.vehicle_type === req.vt || row.vehicle_type === null : row.vehicle_type === null,
+    );
+    candidates.sort((a, b) => {
+      const aGeneric = a.vehicle_type === null ? 1 : 0;
+      const bGeneric = b.vehicle_type === null ? 1 : 0;
+      if (aGeneric !== bGeneric) return aGeneric - bGeneric;
+      return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+    });
+    if (candidates.length > 0) {
+      results[req.i] = Number(candidates[0].minutes);
+    } else {
+      missing.push(req);
+    }
+  }
+
+  if (missing.length > 0) {
+    const estimates = await Promise.all(
+      missing.map((req) => estimateTravelMinutes(tenantId, req.from, req.to, req.vt)),
+    );
+    missing.forEach((req, idx) => {
+      results[req.i] = estimates[idx];
+    });
+  }
+  return results;
+}
+
 /**
  * Resolves a travel time from free-text place names (used by the trip form).
  * When no configured row exists, returns an estimated value marked

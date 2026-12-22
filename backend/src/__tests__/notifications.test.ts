@@ -11,13 +11,13 @@ beforeEach(() => { jest.resetAllMocks(); });
 
 describe('createNotification', () => {
   it('creates notification from input object', async () => {
-    mockQ.mockResolvedValue([]);
+    mockQ.mockResolvedValue([{ id: 'n1' }]);
     const { createNotification } = require('../services/notificationService');
     await expect(createNotification({ tenantId: TID, userId: UID, type: 'invoice_paid', title: 'Test', message: 'Hello' })).resolves.not.toThrow();
   });
 
   it('stores data payload as JSON', async () => {
-    mockQ.mockResolvedValue([]);
+    mockQ.mockResolvedValue([{ id: 'n1' }]);
     const { createNotification } = require('../services/notificationService');
     const ok = await createNotification({
       tenantId: TID, userId: UID, type: 'trip_delayed', title: 'Delayed',
@@ -30,18 +30,21 @@ describe('createNotification', () => {
   });
 
   it('skips creation when in-app preference is disabled', async () => {
-    mockQ1.mockResolvedValue({ in_app: false, email: true });
+    // B10/B16: preference check is part of the INSERT ... SELECT statement, so
+    // an empty RETURNING result means the preference suppressed the insert.
     mockQ.mockResolvedValue([]);
     const { createNotification } = require('../services/notificationService');
     const ok = await createNotification({ tenantId: TID, userId: UID, type: 'trip_delayed', title: 'Delayed' });
     expect(ok).toBe(false);
-    const inserts = mockQ.mock.calls.filter((c) => c[0] && c[0].includes('INSERT INTO notifications'));
-    expect(inserts).toHaveLength(0);
+    const insert = mockQ.mock.calls.find((c) => c[0] && c[0].includes('INSERT INTO notifications'));
+    expect(insert).toBeTruthy();
+    expect(String(insert[0])).toContain('notification_preferences');
+    expect(String(insert[0])).toContain('in_app = false');
+    expect(insert[1][3]).toBe('trip_delayed');
   });
 
   it('defaults to allowed when no preference row exists', async () => {
-    mockQ1.mockResolvedValue(null);
-    mockQ.mockResolvedValue([]);
+    mockQ.mockResolvedValue([{ id: 'n1' }]);
     const { createNotification } = require('../services/notificationService');
     expect(await createNotification({ tenantId: TID, userId: UID, type: 'trip_assigned', title: 'Assigned' })).toBe(true);
   });
