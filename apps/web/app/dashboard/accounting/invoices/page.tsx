@@ -420,13 +420,17 @@ function InvoicesPageContent() {
 
               <div className={styles.lineItemsSection}>
                 <h3>{t("finance.invoices.lineItems")}</h3>
+                {/* B24: the option is "Add VAT on top of unit prices". It is
+                    ticked whenever VAT is added on top (i.e. selling prices do
+                    NOT include VAT), so it defaults to the company setting:
+                    company "Selling prices include VAT" OFF → ticked. */}
                 <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: "0.8125rem" }}>
                   <input
                     type="checkbox"
-                    checked={form.prices_include_vat}
-                    onChange={e => setForm({ ...form, prices_include_vat: e.target.checked })}
+                    checked={!form.prices_include_vat}
+                    onChange={e => setForm({ ...form, prices_include_vat: !e.target.checked })}
                   />
-                  <span>{form.prices_include_vat ? t("finance.invoices.vatInclusiveLabel") : t("finance.invoices.vatExclusiveLabel")}</span>
+                  <span>{t("finance.invoices.vatExclusiveLabel")}</span>
                 </label>
                 <table className={styles.lineTable}>
                   <thead>
