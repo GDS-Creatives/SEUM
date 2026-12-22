@@ -92,7 +92,10 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { label: "Companies", href: "/dashboard/companies", icon: Building2, capability: "platformAdmin" },
       { label: "Subscriptions", href: "/dashboard/subscriptions", icon: CreditCard, capability: "platformAdmin" },
-      { label: "Plans", href: "/dashboard/plans", icon: Package, capability: "planRead" },
+      // B17: Plans is platform management (subscription plan CRUD), so it is
+      // gated by platformAdmin like the rest of the Platform section — company
+      // admins no longer see it in the menu or reach it by URL.
+      { label: "Plans", href: "/dashboard/plans", icon: Package, capability: "platformAdmin" },
       { label: "Archived", href: "/dashboard/archived", icon: Archive, capability: "platformAdmin" },
       // Placeholders — kept out of the sidebar until they are built.
       { label: "Modules", href: "/dashboard/modules", icon: Package, capability: "platformAdmin", ready: false },

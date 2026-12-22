@@ -80,9 +80,10 @@ describe("visibleSections", () => {
     expect(items).not.toContain("Companies");
     expect(items).not.toContain("Subscriptions");
     expect(items).not.toContain("Archived");
-    // Plans stay visible because planRead really can open them (no redirect).
-    expect(items).toContain("Plans");
-    expect(canAccess(COMPANY_ADMIN, "/dashboard/plans")).toBe(true);
+    // B17: Plans is platform management, so it is hidden from company admins
+    // too (it was the last Platform link still gated by planRead).
+    expect(items).not.toContain("Plans");
+    expect(canAccess(COMPANY_ADMIN, "/dashboard/plans")).toBe(false);
     expect(canAccess(COMPANY_ADMIN, "/dashboard/companies")).toBe(false);
   });
 
