@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, Edit, User, Phone, Calendar, MapPin, FileText, AlertTriangle, Upload, Trash2, Clock, CheckCircle, XCircle, ClipboardList } from "lucide-react";
 import DriverScheduleView from "@/components/DriverScheduleView";
 import { useLanguage, formatDate } from "@/lib/i18n";
+import { uploadUrl } from "@/services/api";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -110,7 +111,7 @@ export default function DriverProfilePage() {
       <div className={styles.profileHeader}>
         <div className={styles.photoWrap}>
           <div className={styles.profilePhoto}>
-            {driver.photoUrl ? <img src={driver.photoUrl} alt="" className={styles.photoImg} /> : driver.name?.charAt(0).toUpperCase() || "?"}
+            {driver.photoUrl ? <img src={uploadUrl(driver.photoUrl)} alt="" className={styles.photoImg} /> : driver.name?.charAt(0).toUpperCase() || "?"}
           </div>
           <label className={styles.photoUploadBtn}>
             <Upload size={12} />

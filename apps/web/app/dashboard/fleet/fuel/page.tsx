@@ -13,7 +13,7 @@ import {
   Download,
   AlertTriangle,
 } from "lucide-react";
-import { API_URL } from "@/services/api";
+import { API_URL, uploadUrl } from "@/services/api";
 import { useLanguage, formatDate, formatNumber } from "@/lib/i18n";
 import styles from "./page.module.css";
 
@@ -176,7 +176,7 @@ export default function FuelLogsPage() {
                   <td><span className={styles.fuelTypeBadge}>{log.fuelType}</span></td>
                   <td>
                     {log.receiptUrl ? (
-                      <button className={styles.receiptBtn} onClick={() => setPreviewUrl(log.receiptUrl)}>
+                      <button className={styles.receiptBtn} onClick={() => setPreviewUrl(uploadUrl(log.receiptUrl))}>
                         <Image size={14} /> {t("fleet.fuel.view")}
                       </button>
                     ) : "—"}

@@ -29,9 +29,35 @@ describe('upload ownership', () => {
     mockQ1.mockResolvedValueOnce({ tenant_id: TID });
     await expect(getUploadTenantId('receipt.pdf')).resolves.toBe(TID);
     expect(mockQ1).toHaveBeenCalledWith(
-      'SELECT tenant_id FROM expenses WHERE receipt_url = $1 LIMIT 1',
+      'SELECT tenant_id AS tenant_id FROM expenses WHERE expenses.receipt_url = $1 LIMIT 1',
       ['/uploads/receipt.pdf']
     );
+  });
+
+  it('resolves a driver document through its driver tenant', async () => {
+    mockQ1
+      .mockResolvedValueOnce(null) // expenses
+      .mockResolvedValueOnce(null) // fuel_logs
+      .mockResolvedValueOnce({ tenant_id: TID }); // driver_documents joined to drivers
+    await expect(getUploadTenantId('licence.pdf')).resolves.toBe(TID);
+    expect(mockQ1).toHaveBeenNthCalledWith(
+      3,
+      'SELECT d.tenant_id AS tenant_id FROM driver_documents JOIN drivers d ON d.id = driver_documents.driver_id WHERE driver_documents.file_url = $1 LIMIT 1',
+      ['/uploads/licence.pdf']
+    );
+  });
+
+  it('returns null for an unknown filename instead of throwing', async () => {
+    mockQ1.mockResolvedValue(null);
+    await expect(getUploadTenantId('missing.pdf')).resolves.toBeNull();
+  });
+
+  it('skips an optional source whose schema column is missing', async () => {
+    const missingColumn = Object.assign(new Error('column "tenant_id" does not exist'), { code: '42703' });
+    mockQ1
+      .mockRejectedValueOnce(missingColumn)
+      .mockResolvedValueOnce({ tenant_id: TID });
+    await expect(getUploadTenantId('receipt.pdf')).resolves.toBe(TID);
   });
 
   it('rejects traversal and unsafe filenames', () => {

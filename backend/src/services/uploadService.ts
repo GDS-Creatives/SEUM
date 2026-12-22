@@ -1,24 +1,44 @@
 import { queryOne } from '../db';
 
-const UPLOAD_SOURCES = [
-  { table: 'expenses', column: 'receipt_url' },
-  { table: 'fuel_logs', column: 'receipt_url' },
-  { table: 'driver_documents', column: 'file_url' },
-  { table: 'employee_documents', column: 'file_url' },
-  { table: 'employee_contracts', column: 'file_url' },
-  { table: 'bus_documents', column: 'file_url' },
-  { table: 'drivers', column: 'photo_url' },
-] as const;
+interface UploadSource {
+  table: string;
+  column: string;
+  /** Tenant column expression; some child tables only reach the tenant via a parent row. */
+  tenantColumn: string;
+  /** Optional join needed to resolve the owning tenant. */
+  join?: string;
+}
+
+const UPLOAD_SOURCES: readonly UploadSource[] = [
+  { table: 'expenses', column: 'receipt_url', tenantColumn: 'tenant_id' },
+  { table: 'fuel_logs', column: 'receipt_url', tenantColumn: 'tenant_id' },
+  // driver_documents has no tenant_id column: ownership comes from the driver.
+  {
+    table: 'driver_documents',
+    column: 'file_url',
+    tenantColumn: 'd.tenant_id',
+    join: 'JOIN drivers d ON d.id = driver_documents.driver_id',
+  },
+  { table: 'employee_documents', column: 'file_url', tenantColumn: 'tenant_id' },
+  { table: 'employee_contracts', column: 'file_url', tenantColumn: 'tenant_id' },
+  { table: 'bus_documents', column: 'file_url', tenantColumn: 'tenant_id' },
+  { table: 'drivers', column: 'photo_url', tenantColumn: 'tenant_id' },
+];
 
 /** Return the tenant that owns an uploaded file, or null when it is unknown. */
 export async function getUploadTenantId(filename: string): Promise<string | null> {
   const url = `/uploads/${filename}`;
   for (const source of UPLOAD_SOURCES) {
-    const row = await queryOne<{ tenant_id: string }>(
-      `SELECT tenant_id FROM ${source.table} WHERE ${source.column} = $1 LIMIT 1`,
-      [url]
-    );
-    if (row?.tenant_id) return row.tenant_id;
+    const from = source.join ? `${source.table} ${source.join}` : source.table;
+    const sql = `SELECT ${source.tenantColumn} AS tenant_id FROM ${from} WHERE ${source.table}.${source.column} = $1 LIMIT 1`;
+    try {
+      const row = await queryOne<{ tenant_id: string }>(sql, [url]);
+      if (row?.tenant_id) return row.tenant_id;
+    } catch (err: any) {
+      // A missing column/table in one optional source must not turn an unknown
+      // filename into a 500; real connection errors still surface.
+      if (err?.code !== '42703' && err?.code !== '42P01') throw err;
+    }
   }
   return null;
 }

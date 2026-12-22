@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { Plus, X, CheckCircle, DollarSign, Upload } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { uploadUrl } from "@/services/api";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -349,7 +350,7 @@ export default function ExpensesPage() {
             <div style={{ marginTop: 16 }}>
               <span className={styles.infoLabel}>{t("finance.expenses.receipt")}</span>
               {detailTarget.receiptUrl ? (
-                <img src={detailTarget.receiptUrl} alt={t("finance.expenses.receiptAlt")} className={styles.receiptImg} />
+                <img src={uploadUrl(detailTarget.receiptUrl)} alt={t("finance.expenses.receiptAlt")} className={styles.receiptImg} />
               ) : (
                 <div style={{ marginTop: 8 }}>
                   <label className={`${styles.actionBtn} ${styles.secondaryBtn}`} style={{ cursor: "pointer" }}>

@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Edit, User, Briefcase, FileText, Clock, Phone, Calendar, MapPin, Hash, Mail, Upload, Trash2, FileUp } from "lucide-react";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { uploadUrl } from "@/services/api";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -341,7 +342,7 @@ function ContractsTab({ employeeId }: { employeeId: string }) {
                     </span>
                   </td>
                   <td>
-                    {c.fileUrl ? <a href={`${API.replace("/api/v1", "")}${c.fileUrl}`} target="_blank" rel="noreferrer" className={styles.fileLink}><Upload size={12} /> {t("hr.contracts.view")}</a> : "—"}
+                    {c.fileUrl ? <a href={uploadUrl(c.fileUrl)} target="_blank" rel="noreferrer" className={styles.fileLink}><Upload size={12} /> {t("hr.contracts.view")}</a> : "—"}
                   </td>
                   <td>
                     <button className={styles.iconBtn} onClick={() => handleDelete(c.id)} title={t("hr.profile.deleteTitle")}><Trash2 size={14} /></button>
@@ -488,7 +489,7 @@ function DocumentsTab({ employeeId }: { employeeId: string }) {
                   <td><ExpiryBadge date={d.expiryDate} /></td>
                   <td className={styles.benefitsCell}>{d.notes || "—"}</td>
                   <td>
-                    {d.fileUrl ? <a href={`${API.replace("/api/v1", "")}${d.fileUrl}`} target="_blank" rel="noreferrer" className={styles.fileLink}><Upload size={12} /> {t("hr.docs.view")}</a> : "—"}
+                    {d.fileUrl ? <a href={uploadUrl(d.fileUrl)} target="_blank" rel="noreferrer" className={styles.fileLink}><Upload size={12} /> {t("hr.docs.view")}</a> : "—"}
                   </td>
                   <td>
                     <button className={styles.iconBtn} onClick={() => handleDelete(d.id)} title={t("hr.profile.deleteTitle")}><Trash2 size={14} /></button>

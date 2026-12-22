@@ -189,3 +189,18 @@ export const api = {
 };
 
 export { API_URL };
+
+/**
+ * Uploaded files are stored as `/uploads/<file>` paths and served by the
+ * authenticated API origin, not by the web app. Resolve them against the API
+ * origin so images and links hit the endpoint that checks the session cookie.
+ */
+export function uploadUrl(url?: string | null): string {
+  if (!url) return "";
+  if (/^(?:https?:)?\/\//i.test(url) || url.startsWith("blob:") || url.startsWith("data:")) return url;
+  if (url.startsWith("/uploads/")) {
+    const origin = API_URL.replace(/\/api\/v1\/?$/, "").replace(/\/$/, "");
+    return `${origin}${url}`;
+  }
+  return url;
+}

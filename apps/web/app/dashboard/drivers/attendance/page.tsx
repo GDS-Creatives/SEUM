@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { ArrowLeft, Clock, LogOut, Edit3, RefreshCw } from "lucide-react";
 import { useLanguage, localeOf } from "@/lib/i18n";
+import { uploadUrl } from "@/services/api";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -256,7 +257,7 @@ export default function DriverAttendancePage() {
                   <td>
                     <div className={styles.driverCell}>
                       {r.driver?.photoUrl ? (
-                        <img src={r.driver.photoUrl} alt="" className={styles.driverPhoto} />
+                        <img src={uploadUrl(r.driver.photoUrl)} alt="" className={styles.driverPhoto} />
                       ) : (
                         <div className={styles.driverPhotoPlaceholder}>
                           {(r.driver?.name || "?").charAt(0)}

@@ -1,0 +1,20 @@
+# 21 December client re-test — code fix plan
+
+Source: `phase2pdfs/SEUM-Trips-Retest-21-Dec-2026.pdf` (5 pages).
+Baseline: `main` at `60b56d4`.
+
+## Verification convention
+
+- **Code fixed** means implementation + targeted automated tests at current HEAD, then full backend/web regression, both `tsc --noEmit`, web i18n check and production build.
+- **Live verified** is separate. No item is claimed live on `test.seumerp.com` until the build is deployed and checked there.
+
+## Stepwise checklist
+
+- [x] **1. B11 uploaded files public / missing file 500.** Root cause of the 500 fixed: `getUploadTenantId` selected `tenant_id` from `driver_documents`, which has no such column; it now joins `drivers` (`d.tenant_id`) so an unknown filename returns 404 instead of a SQL error. Missing optional schema columns are skipped rather than aborting the lookup. Frontend now resolves stored `/uploads/...` paths against the authenticated API origin via a shared `uploadUrl()` helper (expense receipts, fuel receipts, driver photos, HR contracts/documents) instead of the web origin. Live probes on 22 Dec: `api.seumerp.com/uploads/<file>` and a missing filename both return 401 anonymously; `test.seumerp.com/uploads/...` returns Next.js 404; `/uploads` is only mounted through `routes/uploads.ts` with `authenticate`. **Verified:** backend `uploads-security.test.ts` 12/12, web `upload-url.test.ts` 3/3, both `tsc --noEmit`; configured DB smoke resolved the reported receipt to its tenant and returned null for a missing filename. **Deployment/nginx check pending:** confirm the deployed API build includes the authenticated upload route and nginx/VPS does not alias `/uploads` to disk.
+- [ ] **2. B21 approved-override leg cannot start + hidden error.** Pending.
+- [ ] **3. B22 partner vehicle cost not counted in trip finance.** Pending.
+- [ ] **4. B10 assignment takes ~12 s.** Pending.
+- [ ] **5. B23 day plan proposes nothing on partial coverage.** Pending.
+- [ ] **6. B24 New Invoice VAT default.** Pending.
+- [ ] **7. Notes:** B17 hide "Plans" for company admin; B12 suggest-vehicles fills remaining slots/explains; D6 manifest save confirmation; D8 partner vehicle type list; B16 variable API latency. Pending.
+- [ ] **8. Full regression + client-facing 21 Dec report + docs.**

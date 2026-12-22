@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { UserPlus, Search, AlertTriangle, User, Phone, Calendar, ExternalLink, Camera, FileText, Filter } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
+import { uploadUrl } from "@/services/api";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -154,7 +155,7 @@ export default function DriversListPage() {
                   <tr key={d.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/drivers/${d.id}`)}>
                     <td>
                       <div className={styles.avatar}>
-                        {d.photoUrl ? <img src={d.photoUrl} alt="" className={styles.avatarImg} /> : d.name?.charAt(0).toUpperCase() || "?"}
+                        {d.photoUrl ? <img src={uploadUrl(d.photoUrl)} alt="" className={styles.avatarImg} /> : d.name?.charAt(0).toUpperCase() || "?"}
                       </div>
                     </td>
                     <td>
