@@ -7,6 +7,11 @@ import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
+// D8 note: partner vehicle types are a fixed list (the same categories used by
+// fleet vehicles, rate cards and travel times) instead of free text, so a
+// partner vehicle's type stays consistent with the rest of the fleet.
+const VEHICLE_TYPES = ["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"];
+
 type PartnerVehicle = {
   id: string;
   plateNumber: string;
@@ -270,11 +275,14 @@ export default function PartnersPage() {
                         value={vf.plateNumber}
                         onChange={(e) => setVehicleForms({ ...vehicleForms, [partner.id]: { ...vf, plateNumber: e.target.value } })}
                       />
-                      <input
-                        placeholder={t("partners.vehicleType")}
+                      <select
+                        aria-label={t("partners.vehicleType")}
                         value={vf.vehicleType}
                         onChange={(e) => setVehicleForms({ ...vehicleForms, [partner.id]: { ...vf, vehicleType: e.target.value } })}
-                      />
+                      >
+                        <option value="">{t("partners.vehicleType")}</option>
+                        {VEHICLE_TYPES.map((vt) => <option key={vt} value={vt}>{vt}</option>)}
+                      </select>
                       <input
                         type="number"
                         min={0}

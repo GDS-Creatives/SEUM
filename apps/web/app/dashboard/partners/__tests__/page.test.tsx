@@ -103,6 +103,23 @@ describe("D8 PartnersPage", () => {
     });
   });
 
+  it("adds a vehicle with a type chosen from the list (D8 note)", async () => {
+    render(<PartnersPage />);
+    await screen.findByText("Al Safar Rentals");
+
+    fireEvent.change(screen.getByPlaceholderText("Plate number"), { target: { value: "NEW-2" } });
+    fireEvent.change(screen.getByLabelText("Vehicle type"), { target: { value: "Coaster" } });
+    fireEvent.change(screen.getByPlaceholderText("Seats"), { target: { value: "22" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add vehicle" }));
+    await waitFor(() => {
+      const post = mockFetch.mock.calls.find(([url, init]) =>
+        String(url).endsWith("/operations/partners/company-1/vehicles") && init?.method === "POST"
+      );
+      expect(post).toBeTruthy();
+      expect(JSON.parse(post![1].body)).toEqual({ plateNumber: "NEW-2", vehicleType: "Coaster", capacitySeated: 22 });
+    });
+  });
+
   it("validates required names before submitting", async () => {
     render(<PartnersPage />);
     await screen.findByText("Al Safar Rentals");
