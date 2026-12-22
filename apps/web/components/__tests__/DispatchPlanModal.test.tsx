@@ -175,6 +175,48 @@ describe("DispatchPlanModal", () => {
     expect((screen.getByRole("button", { name: "trips.dispatch.planApprove" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("shows the partial-plan shortage warning and approves the covered slots (B23)", async () => {
+    const partial: any = planPayload();
+    partial.data.plan.legs[0].requiredVehicles = 2;
+    partial.data.plan.legs[0].passengerCount = 40;
+    partial.data.plan.legs[0].shortage = {
+      missingVehicles: 1,
+      code: "short_driver",
+      availableDrivers: 1,
+      availableBuses: 2,
+      reason: "Only 1 driver(s) available for this leg; 2 needed.",
+    };
+    const { onApproved } = setup({ planResponse: partial });
+    await waitFor(() => expect(screen.getByText(/TR-001-L1/)).toBeTruthy());
+    expect(screen.getByText(/trips.dispatch.planPartialShortage/)).toBeTruthy();
+    expect(screen.getByText(/trips.dispatch.planReasonShortDriver/)).toBeTruthy();
+    expect(screen.queryByText(/trips.dispatch.planPartialSeatsShort/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "trips.dispatch.planApprove" }));
+    await waitFor(() => expect(onApproved).toHaveBeenCalledTimes(1));
+    const call = approveCall();
+    const body = JSON.parse(call![1].body);
+    expect(body.legs).toEqual([{ legId: "leg-1", slots: [{ busId: "bus-1", driverId: "drv-1" }] }]);
+  });
+
+  it("warns when a partial plan does not cover every seat (B23)", async () => {
+    const partial: any = planPayload();
+    partial.data.plan.legs[0].requiredVehicles = 2;
+    partial.data.plan.legs[0].passengerCount = 90;
+    partial.data.plan.legs[0].slots[0].capacitySeated = 50;
+    partial.data.plan.legs[0].shortage = {
+      missingVehicles: 1,
+      code: "short_driver",
+      availableDrivers: 1,
+      availableBuses: 2,
+      reason: "Only 1 driver(s) available for this leg; 2 needed.",
+    };
+    setup({ planResponse: partial });
+    await waitFor(() => expect(screen.getByText(/TR-001-L1/)).toBeTruthy());
+    expect(screen.getByText(/trips.dispatch.planPartialShortage/)).toBeTruthy();
+    expect(screen.getByText(/trips.dispatch.planPartialSeatsShort/)).toBeTruthy();
+  });
+
   it("shows server validation errors without closing the review", async () => {
     const { onApproved } = setup({
       approveResponse: {

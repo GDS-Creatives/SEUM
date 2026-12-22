@@ -30,6 +30,14 @@ interface PlanExistingSlot {
   isPartner: boolean;
 }
 
+interface PlanLegShortage {
+  missingVehicles: number;
+  code: string;
+  availableDrivers: number;
+  availableBuses: number;
+  reason: string;
+}
+
 interface PlanLeg {
   legId: string;
   tripNumber: string | null;
@@ -44,6 +52,7 @@ interface PlanLeg {
   vehicleType: string | null;
   existingSlots: PlanExistingSlot[];
   slots: PlanSlot[];
+  shortage?: PlanLegShortage | null;
   emptyKm: number;
 }
 
@@ -58,6 +67,8 @@ interface UnassignedLeg {
   missingSlots: number;
   code: string;
   reason: string;
+  availableDrivers?: number | null;
+  availableBuses?: number | null;
 }
 
 interface AlreadyAssignedLeg {
@@ -247,8 +258,35 @@ export default function DispatchPlanModal({ open, date, onClose, onApproved }: P
       case "no_pair": return t("trips.dispatch.planReasonNoPair");
       case "capacity": return t("trips.dispatch.planReasonCapacity");
       case "over_assigned": return t("trips.dispatch.planReasonOverAssigned");
+      // B23: real shortage with counts instead of the generic pair message.
+      case "short_driver": return t("trips.dispatch.planReasonShortDriver")
+        .replace("{{n}}", String(unassigned.availableDrivers ?? 0))
+        .replace("{{needed}}", String(unassigned.missingSlots));
+      case "short_bus": return t("trips.dispatch.planReasonShortBus")
+        .replace("{{n}}", String(unassigned.availableBuses ?? 0))
+        .replace("{{needed}}", String(unassigned.missingSlots));
       default: return unassigned.reason;
     }
+  }
+
+  function shortageReasonOf(shortage: PlanLegShortage, requiredVehicles: number): string {
+    if (shortage.code === "short_driver") {
+      return t("trips.dispatch.planReasonShortDriver")
+        .replace("{{n}}", String(shortage.availableDrivers))
+        .replace("{{needed}}", String(requiredVehicles));
+    }
+    if (shortage.code === "short_bus") {
+      return t("trips.dispatch.planReasonShortBus")
+        .replace("{{n}}", String(shortage.availableBuses))
+        .replace("{{needed}}", String(requiredVehicles));
+    }
+    return shortage.reason;
+  }
+
+  function coveredSeats(leg: PlanLeg): number {
+    const existing = leg.existingSlots.reduce((sum, slot) => sum + Number(slot.capacitySeated || 0), 0);
+    const proposed = leg.slots.reduce((sum, slot) => sum + Number(slot.capacitySeated || 0), 0);
+    return existing + proposed;
   }
 
   function legTitle(leg: { legCode: string | null; legNo?: number | null; tripNumber: string | null; departureTime: string | null; origin: string; destination: string }) {
@@ -339,6 +377,26 @@ export default function DispatchPlanModal({ open, date, onClose, onApproved }: P
                                 {slot.plateNumber || "—"}{slot.driverName ? ` · ${slot.driverName}` : ""}
                               </span>
                             ))}
+                          </div>
+                        )}
+
+                        {leg.shortage && (
+                          <div className={styles.partialWarning} role="alert">
+                            <AlertTriangle size={12} />
+                            <span>
+                              {t("trips.dispatch.planPartialShortage")
+                                .replace("{{covered}}", String(leg.requiredVehicles - leg.shortage.missingVehicles))
+                                .replace("{{required}}", String(leg.requiredVehicles))}
+                              {" — "}
+                              {shortageReasonOf(leg.shortage, leg.requiredVehicles)}
+                            </span>
+                          </div>
+                        )}
+                        {leg.shortage && leg.passengerCount > 0 && coveredSeats(leg) < leg.passengerCount && (
+                          <div className={styles.partialSeats} role="alert">
+                            {t("trips.dispatch.planPartialSeatsShort")
+                              .replace("{{covered}}", String(coveredSeats(leg)))
+                              .replace("{{pax}}", String(leg.passengerCount))}
                           </div>
                         )}
 

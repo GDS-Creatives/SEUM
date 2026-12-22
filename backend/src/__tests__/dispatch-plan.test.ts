@@ -254,6 +254,24 @@ describe('dispatchPlanService', () => {
       }));
     });
 
+    it('proposes a partial plan with the real shortage when only one driver is free (B23)', async () => {
+      mockQueries({
+        legs: [legRow({ required_vehicle_count: 2, passenger_count: 40 })],
+        buses: [busRow(), busRow({ id: 'bus-2', plate_number: 'BUS-2' })],
+        drivers: [driverRow()],
+      });
+      const result = await getDayPlan(TID, DATE);
+      expect(result.plan.legs).toHaveLength(1);
+      expect(result.plan.legs[0].slots).toHaveLength(1);
+      expect(result.plan.legs[0].shortage).toEqual(expect.objectContaining({
+        missingVehicles: 1,
+        code: 'short_driver',
+        availableDrivers: 1,
+        availableBuses: 2,
+      }));
+      expect(result.plan.unassigned).toHaveLength(0);
+    });
+
     it('rejects a past date before loading anything', async () => {
       await expect(getDayPlan(TID, '2020-01-01')).rejects.toMatchObject({
         statusCode: 422,
@@ -325,6 +343,22 @@ describe('dispatchPlanService', () => {
       });
       expect(mockTx).not.toHaveBeenCalled();
       expect(mockAudit).not.toHaveBeenCalled();
+    });
+
+    it('approves a partial plan when the seats still cover the passengers (B23)', async () => {
+      mockQueries({
+        legs: [legRow({ required_vehicle_count: 2, passenger_count: 40 })],
+        drivers: [driverRow()],
+      });
+      const result = await approveDayPlan(
+        TID,
+        DATE,
+        [{ legId: 'leg-1', slots: [{ busId: 'bus-1', driverId: 'drv-1' }] }],
+        { userId: 'user-dispatcher', roles: [] },
+      );
+      expect(result).toEqual(expect.objectContaining({ assignedSlots: 1, approvedLegs: 1 }));
+      expect(mockTx).toHaveBeenCalledTimes(1);
+      expect(clientQuery).toHaveBeenCalledTimes(1);
     });
 
     it('rejects an empty submission', async () => {

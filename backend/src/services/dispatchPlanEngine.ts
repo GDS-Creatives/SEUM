@@ -134,6 +134,18 @@ export interface PlanExistingSlot {
   isPartner: boolean;
 }
 
+export interface PlanLegShortage {
+  /** Vehicle slots still unfilled after the proposal. */
+  missingVehicles: number;
+  /** Why the remaining slots could not be filled: short_driver · short_bus · no_pair. */
+  code: string;
+  /** Eligible (free and rule-satisfying) pool sizes at proposal time. */
+  availableDrivers: number;
+  availableBuses: number;
+  /** English fallback message; the UI translates by code when it can. */
+  reason: string;
+}
+
 export interface PlanLeg {
   legId: string;
   tripId: string;
@@ -151,6 +163,8 @@ export interface PlanLeg {
   vehicleType: string | null;
   existingSlots: PlanExistingSlot[];
   slots: PlanSlot[];
+  /** B23: set when the proposal covers fewer vehicles than the leg requires. */
+  shortage?: PlanLegShortage | null;
   emptyKm: number;
 }
 
@@ -171,6 +185,9 @@ export interface PlanUnassignedLeg {
   missingSlots: number;
   code: string;
   reason: string;
+  /** B23: eligible pool sizes when the engine could compute them. */
+  availableDrivers?: number | null;
+  availableBuses?: number | null;
 }
 
 export interface PlanAlreadyAssignedLeg {
@@ -672,8 +689,15 @@ function isLegLocked(leg: EngineLeg): boolean {
   );
 }
 
-function unassignedOf(leg: EngineLeg, code: string, reason: string, missingSlots: number): PlanUnassignedLeg {
+function unassignedOf(
+  leg: EngineLeg,
+  code: string,
+  reason: string,
+  missingSlots: number,
+  extras?: Partial<PlanUnassignedLeg>,
+): PlanUnassignedLeg {
   return {
+    ...extras,
     legId: leg.id,
     tripId: leg.tripId,
     tripNumber: leg.tripNumber,
@@ -693,10 +717,43 @@ function unassignedOf(leg: EngineLeg, code: string, reason: string, missingSlots
   };
 }
 
+function planSlotsOf(
+  selected: Array<{
+    bus: EngineBus;
+    driver: EngineDriver;
+    deadheadKm: number;
+    keptPair: boolean;
+    keptBus: boolean;
+    keptDriver: boolean;
+  }>,
+  existingCount: number,
+): PlanSlot[] {
+  return selected.map((slot, index) => ({
+    slotIndex: index,
+    overallSlotIndex: existingCount + index,
+    busId: slot.bus.id,
+    plateNumber: slot.bus.plateNumber,
+    vehicleType: slot.bus.vehicleType,
+    capacitySeated: Number(slot.bus.capacitySeated || 0),
+    driverId: slot.driver.id,
+    driverName: slot.driver.name,
+    deadheadKm: slot.deadheadKm,
+    keptPair: slot.keptPair,
+    keptBus: slot.keptBus,
+    keptDriver: slot.keptDriver,
+  }));
+}
+
 /**
  * Build a full-day assignment proposal. Existing assignments are kept fixed;
  * only missing vehicle slots are proposed. A leg that cannot be completed
  * without breaking a hard rule is left untouched and reported in `unassigned`.
+ *
+ * B23: when the eligible bus/driver pools are smaller than the required slots,
+ * the engine still proposes the slots it can fill and marks the leg with a
+ * `shortage` describing the real constraint (e.g. only 1 driver free, 2
+ * needed) instead of dropping the whole leg. A leg whose seats cannot cover
+ * its passengers is never proposed partially — capacity stays unassigned.
  */
 export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlanResult> {
   const busMap = new Map(input.buses.map((bus) => [bus.id, bus]));
@@ -774,6 +831,7 @@ export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlan
             ? `No eligible ${leg.vehicleType} is available for this leg.`
             : 'No eligible bus is available for this leg.',
           missingSlots,
+          { availableBuses: 0 },
         ),
       );
       continue;
@@ -793,9 +851,30 @@ export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlan
           'no_driver',
           'No available driver satisfies the schedule and rest rules for this leg.',
           missingSlots,
+          { availableDrivers: 0, availableBuses: eligibleBuses.length },
         ),
       );
       continue;
+    }
+
+    // B23: when the eligible pools cannot cover every missing slot, remember
+    // the real constraint so the proposal (or the unassigned reason) can say
+    // e.g. "only 1 driver is available for this leg; 2 needed" instead of the
+    // generic "no bus and driver pair satisfies the rules".
+    const maxPairs = Math.min(eligibleBuses.length, eligibleDrivers.length);
+    let poolShortage: { code: string; reason: string } | null = null;
+    if (maxPairs < missingSlots) {
+      if (eligibleDrivers.length <= eligibleBuses.length) {
+        poolShortage = {
+          code: 'short_driver',
+          reason: `Only ${eligibleDrivers.length} driver(s) available for this leg; ${missingSlots} needed.`,
+        };
+      } else {
+        poolShortage = {
+          code: 'short_bus',
+          reason: `Only ${eligibleBuses.length} bus(es) available for this leg; ${missingSlots} needed.`,
+        };
+      }
     }
 
     let capacity = existingCapacityOf(leg, busMap);
@@ -904,25 +983,50 @@ export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlan
     }
 
     if (failure) {
+      if (selected.length > 0 && failure.code !== 'capacity') {
+        // B23: keep the slots that do work as a PARTIAL proposal instead of
+        // discarding everything, and report the real shortage next to them.
+        const partialSlots = planSlotsOf(selected, existing.length);
+        proposedLegs.push({
+          legId: leg.id,
+          tripId: leg.tripId,
+          tripNumber: leg.tripNumber,
+          tripTitle: leg.tripTitle,
+          legNo: leg.legNo,
+          legCode: leg.legCode,
+          legDate: leg.legDate,
+          departureTime: leg.departureTime,
+          arrivalTime: leg.arrivalTime,
+          origin: leg.origin,
+          destination: leg.destination,
+          passengerCount: leg.passengerCount,
+          requiredVehicles: required,
+          vehicleType: leg.vehicleType,
+          existingSlots: existingViews,
+          slots: partialSlots,
+          shortage: {
+            missingVehicles: missingSlots - selected.length,
+            code: poolShortage?.code || failure.code,
+            availableDrivers: eligibleDrivers.length,
+            availableBuses: eligibleBuses.length,
+            reason: poolShortage?.reason || failure.reason,
+          },
+          emptyKm: Math.round(partialSlots.reduce((sum, slot) => sum + Number(slot.deadheadKm || 0), 0) * 10) / 10,
+        });
+        continue;
+      }
       removeProposedEntries(state, leg, selected.map((slot) => ({ busId: slot.bus.id, driverId: slot.driver.id })));
-      unassigned.push(unassignedOf(leg, failure.code, failure.reason, missingSlots));
+      const reason = failure.code === 'capacity'
+        ? `No available bus combination seats ${leg.passengerCount} passenger(s) on this leg (${eligibleBuses.length} bus(es) and ${eligibleDrivers.length} driver(s) are free).`
+        : poolShortage?.reason || failure.reason;
+      unassigned.push(unassignedOf(leg, failure.code, reason, missingSlots, {
+        availableDrivers: eligibleDrivers.length,
+        availableBuses: eligibleBuses.length,
+      }));
       continue;
     }
 
-    const slots: PlanSlot[] = selected.map((slot, index) => ({
-      slotIndex: index,
-      overallSlotIndex: existing.length + index,
-      busId: slot.bus.id,
-      plateNumber: slot.bus.plateNumber,
-      vehicleType: slot.bus.vehicleType,
-      capacitySeated: Number(slot.bus.capacitySeated || 0),
-      driverId: slot.driver.id,
-      driverName: slot.driver.name,
-      deadheadKm: slot.deadheadKm,
-      keptPair: slot.keptPair,
-      keptBus: slot.keptBus,
-      keptDriver: slot.keptDriver,
-    }));
+    const slots = planSlotsOf(selected, existing.length);
 
     proposedLegs.push({
       legId: leg.id,
@@ -941,6 +1045,7 @@ export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlan
       vehicleType: leg.vehicleType,
       existingSlots: existingViews,
       slots,
+      shortage: null,
       emptyKm: Math.round(slots.reduce((sum, slot) => sum + Number(slot.deadheadKm || 0), 0) * 10) / 10,
     });
   }
@@ -960,6 +1065,10 @@ export async function buildOptimisedPlan(input: EngineInput): Promise<EnginePlan
  * Re-check a dispatcher-edited plan before saving. The same hard rules as the
  * planner apply; existing assignments stay fixed and submitted slots are the
  * new slots to insert. Nothing is written unless this returns `ok: true`.
+ *
+ * B23: a leg may be approved with fewer vehicles than it requires (partial
+ * proposal for a driver/bus shortage) as long as the seats still cover every
+ * passenger — the capacity check below is the hard gate.
  */
 export async function validateSubmittedPlan(
   input: EngineBaseInput,
@@ -1015,12 +1124,15 @@ export async function validateSubmittedPlan(
       errors.push(`Leg ${label} has no proposed slots.`);
       continue;
     }
-    if (existing.length + slots.length !== required) {
+    if (existing.length + slots.length > required) {
       errors.push(
         `Leg ${label} needs ${required} vehicle(s) but would have ${existing.length + slots.length} (${existing.length} existing + ${slots.length} proposed).`,
       );
       continue;
     }
+    // B23: fewer slots than required are allowed (partial proposal). The
+    // seat-capacity check below still blocks any plan that cannot carry the
+    // passengers, so a short leg is only approvable when it seats everyone.
 
     const existingBusIds = new Set(existing.map((a) => a.busId).filter(Boolean) as string[]);
     const existingDriverIds = new Set(existing.map((a) => a.driverId).filter(Boolean) as string[]);

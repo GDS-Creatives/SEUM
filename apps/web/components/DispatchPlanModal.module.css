@@ -31,6 +31,8 @@
 .legMeta { margin-top: 3px; font-size: 11px; color: var(--color-text-secondary, #475569); }
 .linkBtn { padding: 2px 4px; border: none; background: none; color: var(--color-primary, #2563eb); font-size: 11px; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .existingRow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.partialWarning { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding: 8px 10px; border: 1px solid #fed7aa; border-radius: var(--radius-md, 8px); background: #fffbeb; color: #92400e; font-size: 11px; line-height: 1.5; }
+.partialSeats { margin-top: 6px; padding: 8px 10px; border: 1px solid #fecaca; border-radius: var(--radius-md, 8px); background: #fef2f2; color: #991b1b; font-size: 11px; line-height: 1.5; }
 .tag { padding: 2px 8px; border-radius: 9999px; background: #e0e7ff; color: #3730a3; font-size: 10px; font-weight: 700; text-transform: uppercase; }
 .existingChip { padding: 2px 8px; border: 1px solid var(--color-border, #e2e8f0); border-radius: 9999px; font-size: 10px; color: var(--color-text-secondary, #475569); }
 

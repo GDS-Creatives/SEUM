@@ -323,6 +323,58 @@ describe('dispatchPlanEngine', () => {
       }));
     });
 
+    it('proposes a partial plan with the real shortage when drivers run out (B23)', async () => {
+      const plan = await buildOptimisedPlan(inputOf({
+        legs: [leg({ passengerCount: 40, requiredVehicles: 2 })],
+        buses: [
+          bus({ id: 'bus-1', plateNumber: 'BUS-1', capacitySeated: 50 }),
+          bus({ id: 'bus-2', plateNumber: 'BUS-2', capacitySeated: 40 }),
+        ],
+        drivers: [driver({ id: 'drv-1', name: 'Ahmed' })],
+      }));
+      expect(plan.legs).toHaveLength(1);
+      expect(plan.legs[0].slots).toHaveLength(1);
+      expect(plan.legs[0].shortage).toEqual(expect.objectContaining({
+        missingVehicles: 1,
+        code: 'short_driver',
+        availableDrivers: 1,
+        availableBuses: 2,
+      }));
+      expect(plan.unassigned).toHaveLength(0);
+      expect(plan.totalProposedSlots).toBe(1);
+    });
+
+    it('proposes a partial plan when buses run out and names the shortage (B23)', async () => {
+      const plan = await buildOptimisedPlan(inputOf({
+        legs: [leg({ passengerCount: 40, requiredVehicles: 2 })],
+        buses: [bus({ id: 'bus-1', plateNumber: 'BUS-1', capacitySeated: 50 })],
+        drivers: [driver({ id: 'drv-1', name: 'Ahmed' }), driver({ id: 'drv-2', name: 'Bilal' })],
+      }));
+      expect(plan.legs).toHaveLength(1);
+      expect(plan.legs[0].slots).toHaveLength(1);
+      expect(plan.legs[0].shortage).toEqual(expect.objectContaining({
+        missingVehicles: 1,
+        code: 'short_bus',
+        availableDrivers: 2,
+        availableBuses: 1,
+      }));
+      expect(plan.unassigned).toHaveLength(0);
+    });
+
+    it('never proposes a partial plan that cannot seat the passengers (B23)', async () => {
+      const plan = await buildOptimisedPlan(inputOf({
+        legs: [leg({ passengerCount: 120, requiredVehicles: 2 })],
+        buses: [
+          bus({ id: 'bus-1', plateNumber: 'BUS-1', capacitySeated: 50 }),
+          bus({ id: 'bus-2', plateNumber: 'BUS-2', capacitySeated: 40 }),
+        ],
+        drivers: [driver({ id: 'drv-1', name: 'Ahmed' })],
+      }));
+      expect(plan.legs).toHaveLength(0);
+      expect(plan.unassigned).toHaveLength(1);
+      expect(plan.unassigned[0].code).toBe('capacity');
+    });
+
     it('flags an existing assignment that has no driver instead of overwriting it', async () => {
       const plan = await buildOptimisedPlan(inputOf({
         legs: [leg({ existingAssignments: [{ busId: 'bus-1', driverId: null }] })],
@@ -403,6 +455,38 @@ describe('dispatchPlanEngine', () => {
       ]);
       expect(result.ok).toBe(false);
       expect(result.errors.join(' ')).toContain('already on');
+    });
+
+    it('accepts a partial plan when the seats still cover the passengers (B23)', async () => {
+      const result = await validateSubmittedPlan(baseInputOf({
+        legs: [leg({ passengerCount: 40, requiredVehicles: 2 })],
+      }), [{ legId: 'leg-1', slots: [{ busId: 'bus-1', driverId: 'drv-1' }] }]);
+      expect(result).toEqual({ ok: true, errors: [] });
+    });
+
+    it('rejects a partial plan that leaves passengers without seats (B23)', async () => {
+      const result = await validateSubmittedPlan(baseInputOf({
+        legs: [leg({ passengerCount: 80, requiredVehicles: 2 })],
+      }), [{ legId: 'leg-1', slots: [{ busId: 'bus-1', driverId: 'drv-1' }] }]);
+      expect(result.ok).toBe(false);
+      expect(result.errors.join(' ')).toContain('below 80 passenger');
+    });
+
+    it('still rejects more vehicles than the leg requires (B23)', async () => {
+      const result = await validateSubmittedPlan(baseInputOf({
+        buses: [bus({ id: 'bus-1' }), bus({ id: 'bus-2', plateNumber: 'BUS-2' })],
+        drivers: [driver({ id: 'drv-1' }), driver({ id: 'drv-2', name: 'Bilal' })],
+      }), [
+        {
+          legId: 'leg-1',
+          slots: [
+            { busId: 'bus-1', driverId: 'drv-1' },
+            { busId: 'bus-2', driverId: 'drv-2' },
+          ],
+        },
+      ]);
+      expect(result.ok).toBe(false);
+      expect(result.errors.join(' ')).toContain('needs 1 vehicle(s)');
     });
 
     it('rejects a leg that is already fully assigned and a leg from another date', async () => {
