@@ -226,6 +226,7 @@ export default function TripDetailPage() {
       if (!json.success) { alert(json.message || `${t("trips.detail.failedTo")} ${action}`); return; }
       setShowDelay(false); setShowCancel(false);
       await fetchTrip();
+      await fetchFinancials();
     } catch { alert(`${t("trips.detail.failedTo")} ${action}`); } finally { setActionLoading(""); }
   }
 
@@ -1218,7 +1219,10 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
         <PartnerAssignModal
           leg={trip.legs.find((leg: any) => leg.id === partnerAssignLegId)}
           onClose={() => setPartnerAssignLegId(null)}
-          onAssigned={fetchTrip}
+          onAssigned={() => {
+            fetchTrip();
+            fetchFinancials();
+          }}
         />
       )}
       {showBulkAssign && trip.legs?.length > 0 && (

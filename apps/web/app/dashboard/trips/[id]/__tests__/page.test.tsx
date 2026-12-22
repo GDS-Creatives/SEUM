@@ -719,6 +719,75 @@ describe("TripDetailPage D8 partner vehicles", () => {
     });
   });
 
+  it("refreshes trip financials after assigning a partner vehicle (B22)", async () => {
+    const legBefore = { ...partnerLeg, assignments: [] };
+    const emptyFinancials = {
+      success: true,
+      data: {
+        ...partnerFinancials.data,
+        summary: { ...partnerFinancials.data.summary, partnerCosts: 0, profit: 4000 },
+        partnerAssignments: [],
+      },
+    };
+    let financialsCalls = 0;
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes("/trip-profitability/")) {
+        financialsCalls += 1;
+        return Promise.resolve({
+          json: () => Promise.resolve(financialsCalls === 1 ? emptyFinancials : partnerFinancials),
+        });
+      }
+      if (u.endsWith("/operations/partners")) {
+        return Promise.resolve({
+          json: () => Promise.resolve({
+            success: true,
+            data: [{
+              id: "company-1",
+              name: "Al Safar Rentals",
+              vehicles: [{ id: "pvehicle-1", plateNumber: "PARTNER-1", vehicleType: "Bus", capacitySeated: 45 }],
+              drivers: [{ id: "pdriver-1", name: "Partner Driver", phone: "+966500000000" }],
+              vehicleCount: 1,
+              driverCount: 1,
+            }],
+          }),
+        });
+      }
+      if (u.includes("/partner-assignments") && init?.method === "POST") {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: { assignmentId: "new-assign" } }) });
+      }
+      return Promise.resolve({
+        json: () => Promise.resolve({
+          success: true,
+          data: {
+            trip: {
+              id: "trip-1",
+              tripNumber: "TR-1",
+              tripTitle: "Partner trip",
+              status: "scheduled",
+              legs: [init?.method === "POST" ? partnerLeg : legBefore],
+            },
+            passengers: [],
+          },
+        }),
+      });
+    });
+
+    render(<TripDetailPage />);
+
+    expect(await screen.findByText("No partner vehicle costs")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Partner vehicle" }));
+    const dialog = await screen.findByRole("dialog", { name: "Assign partner (rented) vehicle" });
+    fireEvent.change(within(dialog).getAllByLabelText("Cost per leg")[0], { target: { value: "850" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign partner vehicle" }));
+
+    await waitFor(() => expect(financialsCalls).toBeGreaterThanOrEqual(2));
+    expect(await screen.findByText("Al Safar Rentals")).toBeInTheDocument();
+    expect(screen.queryByText("No partner vehicle costs")).toBeNull();
+    expect(screen.getAllByText(/SAR 850\.00/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/SAR 3,150\.00/).length).toBeGreaterThan(0);
+  });
+
   it("validates cost per leg before submitting a partner assignment", async () => {
     mockPartnerApi();
     render(<TripDetailPage />);
