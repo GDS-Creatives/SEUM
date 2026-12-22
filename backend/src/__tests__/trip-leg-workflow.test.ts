@@ -41,10 +41,20 @@ const DRIVER_A = 'user-driver-a';
 const DRIVER_B = 'user-driver-b';
 const DISPATCHER = { userId: 'dispatcher-1', roles: ['operations_manager'] };
 
-type Assignment = { busId: string; driverId: string | null; capacitySeated: number };
+type Assignment = {
+  busId: string;
+  driverId: string | null;
+  capacitySeated: number;
+  capacityOverrideReason?: string | null;
+};
 
-function assignment(busId: string, driverId: string | null, capacitySeated = 45): Assignment {
-  return { busId, driverId, capacitySeated };
+function assignment(
+  busId: string,
+  driverId: string | null,
+  capacitySeated = 45,
+  capacityOverrideReason: string | null = null
+): Assignment {
+  return { busId, driverId, capacitySeated, capacityOverrideReason };
 }
 
 const activeDriver = (id = DRIVER_A, over: Record<string, unknown> = {}) => ({
@@ -181,6 +191,37 @@ describe('leg status transitions — assignment gates', () => {
     expect(await refusal(workflow.assertLegTransition(TID, leg, { status: 'en_route' }, DISPATCHER))).toBe(
       'ASSIGN_MORE_VEHICLES'
     );
+  });
+
+  it('allows a leg to start when the vehicle shortage was approved with an override', async () => {
+    const leg = baseLeg({
+      required_vehicle_count: 2,
+      assignment_json: [assignment('bus-1', DRIVER_A, 45, 'Only one valid driver in demo data')],
+    });
+    await expect(
+      workflow.assertLegTransition(TID, leg, { status: 'en_route' }, DISPATCHER)
+    ).resolves.toBeUndefined();
+  });
+
+  it('still refuses a shortage when the override reason is blank', async () => {
+    const leg = baseLeg({
+      required_vehicle_count: 2,
+      assignment_json: [assignment('bus-1', DRIVER_A, 45, '   ')],
+    });
+    expect(await refusal(workflow.assertLegTransition(TID, leg, { status: 'en_route' }, DISPATCHER))).toBe(
+      'ASSIGN_MORE_VEHICLES'
+    );
+  });
+
+  it('allows seats below pax when the shortage was approved with an override', async () => {
+    const leg = baseLeg({
+      pax_planned: 40,
+      passenger_count: 40,
+      assignment_json: [assignment('bus-1', DRIVER_A, 30, 'Smaller bus approved by operations')],
+    });
+    await expect(
+      workflow.assertLegTransition(TID, leg, { status: 'en_route' }, DISPATCHER)
+    ).resolves.toBeUndefined();
   });
 
   it('falls back to the trip vehicle requirement when the leg has none', async () => {
@@ -639,6 +680,38 @@ describe('updateLegStatus writes', () => {
     await expect(
       updateLegStatus(TID, 'leg-1', { status: 'en_route' }, DISPATCHER)
     ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('starts a raw SQL leg whose vehicle shortage has an approved override', async () => {
+    const row = rawLeg({
+      status: 'scheduled',
+      required_vehicle_count: 2,
+      // Shape produced by LEG_SELECT json_build_object before mapAssignment.
+      assignment_json: [{
+        id: 'a-1',
+        tripLegId: 'leg-1',
+        busId: 'bus-1',
+        plateNumber: 'STU 9012',
+        capacitySeated: 53,
+        driverId: DRIVER_A,
+        driverName: 'Mohammed Ali',
+        licenseExpiry: '2030-01-01',
+        isPartner: false,
+        capacityOverrideReason: 'TEST - only one valid driver in demo data',
+      }],
+    });
+    mockQueryOne
+      .mockResolvedValueOnce(row) // getLegRow
+      .mockResolvedValueOnce({ total: 1, completed: 0, cancelled: 0, active: 1 }) // recalc
+      .mockResolvedValueOnce({ ...row, status: 'en_route' }); // getLegById
+
+    const leg = await updateLegStatus(TID, 'leg-1', { status: 'en_route' }, DISPATCHER);
+
+    expect(leg.status).toBe('en_route');
+    expect(mockQuery).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE trip_legs'),
+      expect.arrayContaining(['en_route'])
+    );
   });
 });
 

@@ -15,6 +15,7 @@ import {
   assertLegTransition,
   createAllowancesForLeg,
   recalcTripOpsStatus,
+  requiredVehicles,
   type LegStatusInput,
   type StatusActor,
   type StatusLeg,
@@ -132,6 +133,7 @@ function mapAssignment(a: any) {
     partnerDriverName,
     partnerCost: Number.isFinite(partnerCostNumber as number) ? partnerCostNumber : null,
     partnerCurrency: a.partnerCurrency ?? a.partner_currency ?? null,
+    capacityOverrideReason: a.capacityOverrideReason ?? a.capacity_override_reason ?? null,
   };
 }
 
@@ -532,7 +534,8 @@ const LEG_SELECT = `
                'partnerDriverId', a.partner_driver_id,
                'partnerDriverName', pd.name,
                'partnerCost', a.partner_cost,
-               'partnerCurrency', a.partner_currency
+               'partnerCurrency', a.partner_currency,
+               'capacityOverrideReason', a.capacity_override_reason
              ) ORDER BY COALESCE(b.plate_number, pv.plate_number)) AS assignment_json
         FROM trip_leg_assignments a
         LEFT JOIN buses b ON b.id = a.bus_id
@@ -701,7 +704,27 @@ export async function updateLegStatus(
     throw new ConflictError('Cancelled legs cannot be reopened');
   }
 
-  await assertLegTransition(tenantId, leg as unknown as StatusLeg, input, actor);
+  // Raw assignment_json uses SQL aliases; map it to the StatusLeg contract
+  // (driverLicenseExpiry, capacityOverrideReason, ...) before the workflow gate.
+  const statusLeg = {
+    ...leg,
+    assignment_json: (leg.assignment_json || []).map(mapAssignment),
+  } as unknown as StatusLeg;
+  await assertLegTransition(tenantId, statusLeg, input, actor);
+
+  const assignments = statusLeg.assignment_json || [];
+  const required = requiredVehicles(statusLeg);
+  const overrideReasons = assignments
+    .map((a) => (typeof a.capacityOverrideReason === 'string' ? a.capacityOverrideReason.trim() : ''))
+    .filter(Boolean);
+  const shortageOverride =
+    status === 'en_route' && overrideReasons.length > 0 && assignments.length < required
+      ? {
+          assignedVehicles: assignments.length,
+          requiredVehicles: required,
+          reason: overrideReasons[0],
+        }
+      : null;
 
   const fields = ['status = $1', 'updated_at = NOW()'];
   const values: any[] = [status];
@@ -837,6 +860,7 @@ export async function updateLegStatus(
       delayReason: input.delayReason ?? leg.delay_reason,
       estimatedAt: input.estimatedAt ?? leg.estimated_at,
       cancelReason: input.cancelReason ?? null,
+      shortageOverride,
     },
     ipAddress: null,
     userAgent: null,

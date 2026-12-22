@@ -60,6 +60,8 @@ export default function DailyDispatchPage() {
   const [showScrollHint, setShowScrollHint] = useState(true);
   const [busAvailability, setBusAvailability] = useState<BusAvailability[]>([]);
   const [busLoading, setBusLoading] = useState(false);
+  const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<DispatchViewMode>("week");
   const [selectedDate, setSelectedDate] = useState(today);
   const legRequestSeq = useRef(0);
@@ -179,6 +181,13 @@ export default function DailyDispatchPage() {
   }
 
   async function setLegStatus(leg: Leg, nextStatus: LegStatus) {
+    setStatusErrors((prev) => {
+      if (!(leg.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[leg.id];
+      return next;
+    });
+    setStatusBusyId(leg.id);
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/operations/trip-legs/${leg.id}/status`, {
@@ -186,11 +195,19 @@ export default function DailyDispatchPage() {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ status: nextStatus }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setLegs(legs.map((l) => l.id === leg.id ? json.data : l));
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setLegs((prev) => prev.map((l) => l.id === leg.id ? json.data : l));
+      } else {
+        const message =
+          json?.error?.message || json?.message || t("trips.dispatch.statusUpdateFailed");
+        setStatusErrors((prev) => ({ ...prev, [leg.id]: message }));
       }
-    } catch {}
+    } catch {
+      setStatusErrors((prev) => ({ ...prev, [leg.id]: t("trips.dispatch.statusUpdateFailed") }));
+    } finally {
+      setStatusBusyId(null);
+    }
   }
 
   function openAssign(leg: Leg) {
@@ -504,7 +521,7 @@ export default function DailyDispatchPage() {
                       <button
                         key={o.value}
                         className={styles.statusBtn}
-                        disabled={leg.status === o.value || loading}
+                        disabled={leg.status === o.value || loading || statusBusyId === leg.id}
                         onClick={(e) => {
                           e.stopPropagation();
                           setLegStatus(leg, o.value);
@@ -514,6 +531,11 @@ export default function DailyDispatchPage() {
                       </button>
                     ))}
                   </div>
+                  {statusErrors[leg.id] && (
+                    <div className={styles.statusError} role="alert" onClick={(e) => e.stopPropagation()}>
+                      {statusErrors[leg.id]}
+                    </div>
+                  )}
                 </td>
               </tr>
             ))}

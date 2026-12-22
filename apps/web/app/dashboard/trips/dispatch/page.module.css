@@ -104,6 +104,7 @@
 .warnChip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 9999px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; background: #fef2f2; color: #991b1b; white-space: nowrap; }
 
 .statusActions { display: flex; gap: 4px; flex-wrap: wrap; }
+.statusError { margin-top: 4px; color: #b91c1c; font-size: 10px; line-height: 1.35; max-width: 170px; white-space: normal; }
 .statusBtn { padding: 3px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 9px; font-weight: 600; cursor: pointer; text-transform: capitalize; white-space: nowrap; }
 .statusBtn:hover:not(:disabled) { background: var(--color-hover); }
 .statusBtn:disabled { opacity: 0.4; cursor: not-allowed; }

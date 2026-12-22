@@ -130,4 +130,46 @@ describe("DailyDispatchPage date filters", () => {
     expect(viewDate!.value).toBe(today);
     expect(dispatchParams().some((params) => params.get("startDate") === "")).toBe(false);
   });
+
+  it("shows the server refusal next to the status buttons when a leg cannot start", async () => {
+    const leg = {
+      id: "leg-s2", legNo: 3, legCode: "TR-2026-0035-S2", tripId: "trip-35", tripNumber: "TR-2026-0035",
+      tripTitle: null, tripStatus: "scheduled", routeName: null, agentId: null, agentName: null,
+      legDate: today, departureTime: "09:00", arrivalTime: "12:00", routeType: "ziyarah", notes: null,
+      status: "scheduled", requiredVehicleCount: 2, vehicleType: "Bus", passengerCount: 50,
+      assignments: [{ id: "a-1", busId: "bus-1", plateNumber: "STU 9012", driverId: "d-1", driverName: "Mohammed Ali" }],
+      assignedBusCount: 1, assignedDriverCount: 1, totalCapacity: 53, warnings: [],
+    };
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (target.includes("/operations/dispatch")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: [leg], meta: { total: 1, page: 1, pageSize: 50 } }),
+        });
+      }
+      if (target.includes("/operations/trip-legs/leg-s2/status")) {
+        expect(init?.method).toBe("PATCH");
+        return Promise.resolve({
+          ok: false,
+          status: 422,
+          json: () => Promise.resolve({
+            success: false,
+            error: { code: "ASSIGN_MORE_VEHICLES", message: "1 of 2 required vehicles assigned." },
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("TR-2026-0035")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "En Route" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("1 of 2 required vehicles assigned.");
+    });
+  });
 });

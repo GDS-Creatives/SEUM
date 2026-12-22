@@ -50,6 +50,8 @@ export interface StatusLeg {
     isPartner?: boolean;
     partnerDriverId?: string | null;
     partnerVehicleId?: string | null;
+    /** Approved reason recorded when this assignment accepted a vehicle/seat shortage. */
+    capacityOverrideReason?: string | null;
   }> | null;
 }
 
@@ -108,11 +110,16 @@ async function assertDispatcherOrAssignedDriver(leg: StatusLeg, actor: StatusAct
 async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
   const assignments = assignmentsOf(leg);
   const required = requiredVehicles(leg);
+  // A shortage approved with an override reason at assignment time is allowed
+  // to depart; every other readiness gate below still applies.
+  const hasApprovedOverride = assignments.some(
+    (a) => typeof a.capacityOverrideReason === 'string' && a.capacityOverrideReason.trim().length > 0
+  );
 
   if (assignments.length === 0) {
     throw new CodedError('ASSIGN_DRIVER_FIRST', 422, 'Assign a driver first.');
   }
-  if (assignments.length < required) {
+  if (assignments.length < required && !hasApprovedOverride) {
     throw new CodedError('ASSIGN_MORE_VEHICLES', 422,
       `${assignments.length} of ${required} required vehicles assigned.`
     );
@@ -143,7 +150,7 @@ async function assertReadyForDeparture(tenantId: string, leg: StatusLeg) {
 
   const seats = assignments.reduce((sum, a) => sum + Number(a.capacitySeated || 0), 0);
   const pax = Number(leg.pax_planned ?? leg.passenger_count ?? 0);
-  if (pax > 0 && seats < pax) {
+  if (pax > 0 && seats < pax && !hasApprovedOverride) {
     throw new CodedError('SEATS_BELOW_PAX', 422,
       `Seats below pax by ${pax - seats}. Add capacity or record a capacity override with a reason.`
     );
