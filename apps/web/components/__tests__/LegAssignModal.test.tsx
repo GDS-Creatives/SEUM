@@ -146,6 +146,63 @@ describe("LegAssignModal vehicle suggestions (B12)", () => {
 
     expect(await screen.findByText(/Insufficient combined capacity: 29 seats/)).toBeInTheDocument();
   });
+
+  it("fills the remaining required slots from other free buses (B12 note)", async () => {
+    const leg40 = { ...leg, requiredVehicleCount: 2, passengerCount: 40 };
+    mockWithSuggestion({
+      pax: 40,
+      enoughCapacity: true,
+      totalSeats: 98,
+      best: { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+      suggestedSet: [
+        { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+      ],
+      suggestedVehicles: [
+        { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+        { id: "bus-b", plateNumber: "XYZ 5678", vehicleType: "Bus", seats: 45 },
+      ],
+      message: null,
+    });
+
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg40} />);
+    const button = await screen.findByRole("button", { name: "Suggest vehicles" });
+    await screen.findAllByRole("option", { name: /STU 9012/ });
+    fireEvent.click(button);
+
+    // One 53-seat bus covers 40 pax, but the leg needs 2 vehicles, so suggest
+    // extends with the other free bus to fill slot 2.
+    expect(await screen.findByText("Suggested 2 vehicles with 98 seats for 40 passengers.")).toBeInTheDocument();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(selects[0].value).toBe("bus-a");
+    expect(selects[2].value).toBe("bus-b");
+  });
+
+  it("explains when not enough free buses fill every required slot (B12 note)", async () => {
+    const leg40 = { ...leg, requiredVehicleCount: 2, passengerCount: 40 };
+    mockWithSuggestion({
+      pax: 40,
+      enoughCapacity: true,
+      totalSeats: 53,
+      best: { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+      suggestedSet: [
+        { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+      ],
+      suggestedVehicles: [
+        { id: "bus-a", plateNumber: "STU 9012", vehicleType: "Bus", seats: 53 },
+      ],
+      message: null,
+    });
+
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg40} />);
+    const button = await screen.findByRole("button", { name: "Suggest vehicles" });
+    await screen.findAllByRole("option", { name: /STU 9012/ });
+    fireEvent.click(button);
+
+    // Only one free bus for a 2-vehicle leg: slot 1 fills and the shortfall is explained.
+    expect(await screen.findByText(/requires 2 vehicle\(s\) but only 1 can be suggested/)).toBeInTheDocument();
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(selects[0].value).toBe("bus-a");
+  });
 });
 
 describe("LegAssignModal assignment UX (B13)", () => {

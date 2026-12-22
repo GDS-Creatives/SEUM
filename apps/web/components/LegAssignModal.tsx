@@ -385,15 +385,32 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         return;
       }
 
+      // B12 note: a leg can require more vehicles than the passenger count
+      // needs (e.g. 2 vehicles for 40 pax when a 53-seat bus is free). The
+      // suggested set only covers the pax, so extend it with the other free
+      // buses to fill every required slot; when not enough are free the
+      // shortfall is explained below instead of leaving a silent empty slot.
+      let fullPicks: any[] = picks;
+      if (picks.length < requiredSlots) {
+        const pickIds = new Set(picks.map((p: any) => p.id));
+        const freePool: any[] = (Array.isArray(data.suggestedVehicles) ? data.suggestedVehicles : [])
+          .filter((b: any) => b?.id && !pickIds.has(b.id));
+        fullPicks = [...picks];
+        let poolIdx = 0;
+        while (fullPicks.length < requiredSlots && poolIdx < freePool.length) {
+          fullPicks.push(freePool[poolIdx++]);
+        }
+      }
+
       // B12: a leg may need several buses (e.g. 50 pax on 45-seat buses).
       // Fill empty slots (adding slots up to the suggested set size when needed).
       const next = slots.map((s) => ({ ...s }));
       let assigned = 0;
-      for (const bus of picks) {
+      for (const bus of fullPicks) {
         if (next.some((s) => s.busId === bus.id)) continue;
         let idx = next.findIndex((s) => !s.busId);
         if (idx < 0) {
-          if (next.length >= Math.max(requiredSlots, picks.length)) break;
+          if (next.length >= Math.max(requiredSlots, fullPicks.length)) break;
           next.push({ busId: null, driverId: null });
           idx = next.length - 1;
         }
@@ -401,19 +418,28 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         assigned++;
       }
 
-      if (assigned > 0) {
+      const busFilled = next.filter((s) => s.busId).length;
+      if (assigned > 0 || busFilled > 0) {
         setSlots(next);
-        if (picks.length > 1) {
-          const seats = picks.reduce((sum: number, b: any) => sum + Number(b.seats || 0), 0);
+        if (busFilled < requiredSlots) {
+          setSuggestionText(
+            interpolate(t("trips.dispatch.suggestedShortfall"), {
+              required: requiredSlots,
+              filled: busFilled,
+              pax: Number(data.pax ?? leg.passengerCount ?? 0),
+            }),
+          );
+        } else if (fullPicks.length > 1) {
+          const seats = fullPicks.reduce((sum: number, b: any) => sum + Number(b.seats || 0), 0);
           setSuggestionText(
             interpolate(t("trips.dispatch.suggestedSet"), {
-              n: picks.length,
+              n: fullPicks.length,
               seats,
               pax: Number(data.pax ?? leg.passengerCount ?? 0),
             }),
           );
         } else {
-          const best = picks[0];
+          const best = fullPicks[0];
           setSuggestionText(`${best.plateNumber} · ${best.vehicleType} · ${best.seats} seats`);
         }
       } else {
