@@ -96,6 +96,10 @@ export default function VehicleManifestModal({ legId, onClose }: { legId: string
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // D6 note: confirm a successful split-passenger save instead of silently
+  // updating the form. Cleared on the next load and hidden again as soon as
+  // the dispatcher edits (dirty) so it never lingers over stale data.
+  const [saved, setSaved] = useState(false);
   const [mode, setMode] = useState<AllocationMode>("count");
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [nameAssignments, setNameAssignments] = useState<Record<string, string>>({});
@@ -105,6 +109,7 @@ export default function VehicleManifestModal({ legId, onClose }: { legId: string
     let active = true;
     setLoading(true);
     setError("");
+    setSaved(false);
     setManifest(null);
 
     async function loadManifest() {
@@ -232,6 +237,7 @@ export default function VehicleManifestModal({ legId, onClose }: { legId: string
 
     setSaving(true);
     setError("");
+    setSaved(false);
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/operations/trip-legs/${legId}/vehicle-manifest`, {
@@ -249,6 +255,7 @@ export default function VehicleManifestModal({ legId, onClose }: { legId: string
       setCounts(drafts.counts);
       setNameAssignments(drafts.names);
       setDirty(false);
+      setSaved(true);
     } catch {
       setError(t("trips.detail.allocationSaveFailed"));
     } finally {
@@ -313,6 +320,12 @@ export default function VehicleManifestModal({ legId, onClose }: { legId: string
                 </div>
 
                 {error && <div className={styles.vehicleSplitError} role="alert">{error}</div>}
+
+                {saved && !dirty && !error && (
+                  <div className={styles.vehicleSplitSaved} role="status">
+                    {t("trips.detail.allocationSaved")}
+                  </div>
+                )}
 
                 {mode === "count" ? (
                   <>

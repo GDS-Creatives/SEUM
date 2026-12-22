@@ -475,6 +475,9 @@ describe("TripDetailPage per-vehicle passenger manifests", () => {
       ],
     });
 
+    // D6 note: a successful save shows an explicit confirmation.
+    expect(await screen.findByText("Passenger allocation saved.")).toBeInTheDocument();
+
     const bus1Manifest = screen.getByTestId("vehicle-manifest-assign-1");
     const bus2Manifest = screen.getByTestId("vehicle-manifest-assign-2");
     expect(await within(bus1Manifest).findByText("Vehicle passengers: 35")).toBeInTheDocument();
