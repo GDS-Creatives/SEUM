@@ -45,17 +45,30 @@ describe('reportBreakdown', () => {
 });
 
 describe('listBreakdowns', () => {
-  it('returns paginated breakdowns with filters', async () => {
-    mockQ1.mockResolvedValue({ count: 1 });
-    mockQ.mockResolvedValue([{ ...ROW, status: 'dispatched', dispatched_mechanic: 'Ali' }]);
+  it('returns paginated breakdowns with filters in a single query (B16)', async () => {
+    mockQ.mockResolvedValue([{ ...ROW, status: 'dispatched', dispatched_mechanic: 'Ali', total_count: 1 }]);
     const { listBreakdowns } = require('../services/breakdownService');
     const r = await listBreakdowns(TID, { page: 1, pageSize: 20, status: 'reported', severity: 'high', bus_id: BID, search: 'BUS' });
     expect(r.data).toHaveLength(1);
     expect(r.data[0].bus.plateNumber).toBe('BUS-001');
-    const sql = mockQ1.mock.calls[0][0] as string;
+    expect(r.meta.total).toBe(1);
+    // B16: one query carries both the page and the COUNT(*) OVER() total, so
+    // there is no separate COUNT round-trip and no queryOne call.
+    expect(mockQ).toHaveBeenCalledTimes(1);
+    expect(mockQ1).not.toHaveBeenCalled();
+    const sql = mockQ.mock.calls[0][0] as string;
+    expect(sql).toContain('COUNT(*) OVER()');
     expect(sql).toContain('b.status');
     expect(sql).toContain('b.severity');
     expect(sql).toContain('bd.plate_number ILIKE');
+  });
+
+  it('totals zero when the page is empty', async () => {
+    mockQ.mockResolvedValue([]);
+    const { listBreakdowns } = require('../services/breakdownService');
+    const r = await listBreakdowns(TID, { page: 1, pageSize: 20 });
+    expect(r.meta.total).toBe(0);
+    expect(r.data).toHaveLength(0);
   });
 });
 

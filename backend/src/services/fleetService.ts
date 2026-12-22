@@ -119,18 +119,20 @@ export async function listBuses(tenantId: string, queryParams: ListBusesQuery, i
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-  const countResult = await query<{ count: string }>(
-    `SELECT COUNT(*) FROM buses b ${whereClause}`, values
-  );
-  const total = parseInt(countResult[0].count, 10);
-
   const offset = (queryParams.page - 1) * queryParams.pageSize;
+  // B16: one query instead of a separate COUNT + page. COUNT(*) OVER() carries
+  // the pagination total alongside the rows, so the request is a single DB
+  // round-trip on a single pooled connection. The remote DB charges ~190ms per
+  // round-trip and a cold connection ~1.5s for the TLS handshake, and a second
+  // concurrent query can force another cold connection. The window total is
+  // computed over the filtered set before LIMIT/OFFSET, so it is the true total.
   const rows = await query<BusRow>(
-    `SELECT b.* FROM buses b ${whereClause}
+    `SELECT b.*, COUNT(*) OVER()::int AS total_count FROM buses b ${whereClause}
      ORDER BY b.created_at DESC
      LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
     [...values, queryParams.pageSize, offset]
   );
+  const total = rows.length > 0 ? Number((rows[0] as any).total_count) : 0;
 
   return {
     data: rows.map(mapBus),

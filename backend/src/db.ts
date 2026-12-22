@@ -23,6 +23,14 @@ export const pool = new Pool({
   statement_timeout: statementTimeoutMs,
   query_timeout: statementTimeoutMs,
   connectionTimeoutMillis: 10000,
+  // B16: the API talks to a remote database, so a cold connection costs a
+  // ~1.5s TLS handshake while a warm pooled query is ~200ms. pg's default
+  // 10s idle timeout destroys pooled connections during ordinary gaps between
+  // requests, so the next request pays the handshake again (the reported
+  // "fast at first, slow later" variance). Keep idle connections warm longer
+  // and cap how many we hold open.
+  idleTimeoutMillis: 30000,
+  max: 10,
 });
 
 pool.on('error', (err) => {

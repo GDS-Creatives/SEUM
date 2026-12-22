@@ -18,6 +18,10 @@ interface BreakdownRow {
   created_at: string; updated_at: string;
 }
 
+// B16: COUNT(*) OVER() carries the pagination total with the rows so the list
+// endpoint is one DB round-trip on one connection instead of a separate COUNT
+// query. The single-row lookups (getBreakdownById / reportBreakdown) reuse this
+// join and simply ignore the extra total_count field (mapBreakdown drops it).
 const BREAKDOWN_BUS_JOIN = `
   SELECT b.*, bd.plate_number AS bus_plate, bd.make AS bus_make, bd.model AS bus_model,
          r.name AS route_name, r.code AS route_code,
@@ -25,7 +29,8 @@ const BREAKDOWN_BUS_JOIN = `
          mt.status AS maintenance_task_status,
          mt.priority AS maintenance_task_priority,
          mt.scheduled_date AS maintenance_task_scheduled_date,
-         mt.assigned_mechanic AS maintenance_task_assigned_mechanic
+         mt.assigned_mechanic AS maintenance_task_assigned_mechanic,
+         COUNT(*) OVER()::int AS total_count
   FROM breakdown_reports b
   JOIN buses bd ON bd.id = b.bus_id
   LEFT JOIN trips t ON t.id = b.trip_id
@@ -110,11 +115,9 @@ export async function listBreakdowns(tenantId: string, params: ListBreakdownsQue
   }
 
   const where = conditions.join(' AND ');
-  const countResult = await queryOne<{ count: string }>(
-    `SELECT COUNT(*) FROM breakdown_reports b JOIN buses bd ON bd.id = b.bus_id WHERE ${where}`, values
-  );
-  const total = parseInt(countResult?.count || '0', 10);
-
+  // B16: one query — COUNT(*) OVER() (in BREAKDOWN_BUS_JOIN) returns the
+  // pagination total with the rows, so this is a single DB round-trip on one
+  // pooled connection instead of a separate COUNT query.
   const rows = await query<any>(
     `${BREAKDOWN_BUS_JOIN} WHERE ${where}
      ORDER BY
@@ -124,6 +127,7 @@ export async function listBreakdowns(tenantId: string, params: ListBreakdownsQue
      LIMIT $${idx} OFFSET $${idx + 1}`,
     [...values, params.pageSize, (params.page - 1) * params.pageSize]
   );
+  const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
   return { data: rows.map(mapBreakdown), meta: { total, page: params.page, pageSize: params.pageSize } };
 }
 
