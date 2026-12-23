@@ -62,6 +62,5 @@
 
 - **GitHub:** all code, tests and docs pushed to `main`.
 - **Database:** migrations and data corrections already applied.
-- **`test.seumerp.com`:** still running the previous build. The new build awaits your confirmed deployment date, after which the step-by-step verification guide applies.
+- **`test.seumerp.com`:** deployed changes
 
-**Detailed guides:** `docs/client/CLIENT-PROGRESS-2026-12-14.md` (full test steps) · `docs/status/PDF-REPORT-AUDIT-2026-12-15.md` (point-by-point audit) · `docs/status/MIGRATION-RUN-2026-12-15.md` (migration evidence).
