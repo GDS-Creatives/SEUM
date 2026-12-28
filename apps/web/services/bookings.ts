@@ -111,6 +111,7 @@ export interface Customer {
 export interface TripSummary {
   id: string;
   tripType: string;
+  tripNumber?: string | null;
   scheduledDate: string;
   scheduledStartTime: string;
   status: string;
@@ -130,6 +131,7 @@ export interface TripAvailability {
   occupied: number[];
   available: number[];
   bookedCount: number;
+  groupPax?: number;
 }
 
 export type WaitlistStatus = "waiting" | "offered" | "converted" | "expired";
@@ -387,7 +389,11 @@ export const customerService = {
 };
 
 export const tripService = {
-  bookable: paginated<TripSummary>("/operations/trips"),
+  // B28: future, scheduled trips that can still be booked (New Booking page).
+  bookable: (params: Record<string, string> = {}) =>
+    paginated<TripSummary>("/operations/trips")({ ...params, bookable: "true" }),
+  // All trips (e.g. the waitlist filter must still find started/completed trips).
+  all: paginated<TripSummary>("/operations/trips"),
 };
 
 export async function downloadBookingTicket(id: string, filename: string): Promise<void> {

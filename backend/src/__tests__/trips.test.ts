@@ -414,6 +414,52 @@ describe("listTrips", () => {
     expect(countSql).toContain("tl.trip_id = t.id");
     expect(mockQueryOne.mock.calls[0][1].slice(0, 2)).toEqual([TID, "bus-9"]);
   });
+
+  it("filters bookable trips to future, not-yet-started scheduled trips (B28)", async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 0 });
+    mockQuery.mockResolvedValueOnce([]);
+
+    await listTrips(TID, { page: 1, pageSize: 100, bookable: true } as any);
+
+    const countSql = String(mockQueryOne.mock.calls[0][0]);
+    const rowSql = String(mockQuery.mock.calls[0][0]);
+    expect(countSql).toContain("t.status = 'scheduled'");
+    expect(countSql).toContain("t.scheduled_date >= CURRENT_DATE");
+    expect(countSql).toContain("t.actual_start_time IS NULL");
+    expect(rowSql).toContain("t.scheduled_date >= CURRENT_DATE");
+    expect(rowSql).toContain("ORDER BY t.scheduled_date ASC");
+    // No extra bind params are needed for the bookable filter.
+    expect(mockQueryOne.mock.calls[0][1].slice(0, 1)).toEqual([TID]);
+    expect(mockQueryOne.mock.calls[0][1][1]).toBe(100);
+  });
+
+  it("derives route origin/destination/name from legs when trip has no route (B28)", async () => {
+    mockQueryOne.mockResolvedValueOnce({ count: 1 });
+    mockQuery.mockResolvedValueOnce([{
+      id: TRIP_ID, route_id: null, bus_id: BID, driver_id: null,
+      trip_type: "single", trip_number: "TR-2026-0035", trip_title: "Umrah Group 50",
+      scheduled_date: "2099-12-20", scheduled_start_time: "08:00:00",
+      status: "scheduled", created_at: "", updated_at: "",
+      route_name: null, origin: "Jeddah", destination: "Makkah",
+      plate_number: "STU 9012", driver_name: null,
+      no_of_pax: 50, leg_count: 1,
+    }]);
+
+    const result = await listTrips(TID, { page: 1, pageSize: 20 });
+    const row = result.data[0];
+    expect(row.routeName).toBe("Jeddah → Makkah");
+    expect(row.origin).toBe("Jeddah");
+    expect(row.destination).toBe("Makkah");
+    expect(row.tripNumber).toBe("TR-2026-0035");
+    expect(row.tripTitle).toBe("Umrah Group 50");
+
+    const rowSql = String(mockQuery.mock.calls[0][0]);
+    expect(rowSql).toContain("LEFT JOIN LATERAL");
+    expect(rowSql).toContain("COALESCE(r.origin, leg_route.origin)");
+    expect(rowSql).toContain("COALESCE(r.destination, leg_route.destination)");
+    expect(rowSql).toContain("ORDER BY tl.leg_no ASC");
+    expect(rowSql).toContain("ORDER BY tl.leg_no DESC");
+  });
 });
 
 describe("getTripById", () => {
@@ -730,5 +776,12 @@ describe("trip validators (2.7 trip types)", () => {
   it("filters trips by single/round type", () => {
     expect(tripQuerySchema.parse({ tripType: "round" }).tripType).toBe("round");
     expect(() => tripQuerySchema.parse({ tripType: "charter" })).toThrow();
+  });
+
+  it("parses the bookable filter flag (B28)", () => {
+    expect(tripQuerySchema.parse({ bookable: "true" }).bookable).toBe(true);
+    expect(tripQuerySchema.parse({ bookable: "false" }).bookable).toBe(false);
+    expect(tripQuerySchema.parse({}).bookable).toBeUndefined();
+    expect(() => tripQuerySchema.parse({ bookable: "yes" })).toThrow();
   });
 });

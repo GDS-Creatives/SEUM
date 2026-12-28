@@ -52,7 +52,42 @@ const ACTIVE_STATUSES = ['pending', 'confirmed', 'draft', 'pending_approval', 'a
 const CANCELABLE_STATUSES = ['pending', 'confirmed', 'draft', 'pending_approval', 'approved', 'planning', 'assigned', 'in_progress'];
 // Statuses that occupy a seat (exclude draft, cancelled, refunded, rejected)
 const OCCUPIED_STATUSES = ['pending', 'pending_approval', 'approved', 'planning', 'assigned', 'confirmed', 'in_progress', 'completed'];
-const BOOKABLE_TRIP_STATUSES = ['scheduled', 'en_route', 'delayed'];
+// B28: only not-yet-started scheduled trips in the future can be booked.
+const BOOKABLE_TRIP_STATUSES = ['scheduled'];
+
+function isoDateOnly(value: unknown): string {
+  if (!value) return '';
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+function isTripInPast(scheduledDate: unknown, now: Date = new Date()): boolean {
+  const date = isoDateOnly(scheduledDate);
+  if (!date) return false;
+  return date < now.toISOString().slice(0, 10);
+}
+
+function parseGroupsPax(groups: unknown): number {
+  let list: any[] = [];
+  if (Array.isArray(groups)) list = groups;
+  else if (typeof groups === 'string') {
+    try {
+      const parsed = JSON.parse(groups);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch { /* ignore malformed groups */ }
+  }
+  return list.reduce((sum, g) => sum + Math.max(0, Number(g?.noOfPax) || 0), 0);
+}
+
+/** B28: group/manifest passengers already hold seats on the trip. Mirrors dispatch:
+ *  trip_passengers manifest rows win, then trips.no_of_pax, then groups[].noOfPax. */
+function resolveGroupPax(trip: any): number {
+  const manifest = Number(trip.manifest_pax || 0);
+  if (manifest > 0) return manifest;
+  const declared = Number(trip.no_of_pax || 0);
+  if (declared > 0) return declared;
+  return parseGroupsPax(trip.groups);
+}
 
 export const CHANNELS = ['internal', 'excel', 'b2b_portal', 'b2c_website', 'cs_employee', 'whatsapp'] as const;
 export type BookingChannel = typeof CHANNELS[number];
@@ -183,10 +218,17 @@ async function nextBookingReference(tenantId: string): Promise<string> {
   return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 }
 
-async function getTripSeatContext(tenantId: string, tripId: string, excludeBookingId?: string) {
+async function getTripSeatContext(
+  tenantId: string,
+  tripId: string,
+  excludeBookingId?: string,
+  opts: { enforceBookable?: boolean } = {}
+) {
+  const enforceBookable = opts.enforceBookable !== false;
   const trip = await queryOne<any>(
     `SELECT t.*, r.name AS route_name, r.origin, r.destination,
-            bus.capacity_seated, bus.capacity_standing, bus.plate_number
+            bus.capacity_seated, bus.capacity_standing, bus.plate_number,
+            (SELECT COUNT(*)::int FROM trip_passengers tp WHERE tp.trip_id = t.id) AS manifest_pax
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
      LEFT JOIN buses bus ON bus.id = t.bus_id
@@ -194,8 +236,16 @@ async function getTripSeatContext(tenantId: string, tripId: string, excludeBooki
     [tripId, tenantId]
   );
   if (!trip) throw new NotFoundError('Trip not found');
-  if (!BOOKABLE_TRIP_STATUSES.includes(trip.status)) {
-    throw new ConflictError(`Trip is ${trip.status} and not available for booking`);
+  if (enforceBookable) {
+    if (!BOOKABLE_TRIP_STATUSES.includes(trip.status)) {
+      throw new ConflictError(`Trip is ${trip.status} and not available for booking`);
+    }
+    if (trip.actual_start_time) {
+      throw new ConflictError('Trip has already started and is not available for booking');
+    }
+    if (isTripInPast(trip.scheduled_date)) {
+      throw new ConflictError(`Trip scheduled for ${isoDateOnly(trip.scheduled_date)} is in the past and not available for booking`);
+    }
   }
   const params: any[] = [tenantId, tripId];
   let excludeSql = '';
@@ -206,8 +256,33 @@ async function getTripSeatContext(tenantId: string, tripId: string, excludeBooki
      WHERE bk.tenant_id = $1 AND bk.trip_id = $2 AND bk.status IN (${statusList}) AND bk.deleted_at IS NULL ${excludeSql}`,
     params
   );
-  const occupied = new Set<number>(occupiedRows.map((r: any) => Number(r.seat)));
-  return { trip, occupied, capacity: Number(trip.capacity_seated || 0) };
+  const occupied = new Set<number>((occupiedRows || []).map((r: any) => Number(r.seat)));
+  const capacity = Number(trip.capacity_seated || 0);
+  // B28: when editing a booking, reserve its own current seats so the group's
+  // lowest-free-seat fill skips them. They are NOT added to `occupied` so the
+  // booking can keep (or re-submit) its own seats without self-conflict.
+  const ownSeats = new Set<number>();
+  if (excludeBookingId) {
+    const own = await queryOne<{ seat_numbers: number[] }>(
+      `SELECT seat_numbers FROM bookings WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+      [excludeBookingId, tenantId]
+    );
+    for (const seat of own?.seat_numbers || []) ownSeats.add(Number(seat));
+  }
+  // B28: the trip's own group/manifest passengers occupy seats too. Keep every
+  // booked seat and fill the lowest remaining seat numbers for the group, so
+  // occupancy = booked seats + group pax (capped at the bus capacity).
+  const groupPax = resolveGroupPax(trip);
+  const occupiedInBus = [...occupied].filter((s) => s >= 1 && s <= capacity).length;
+  const ownSeatsInBus = [...ownSeats].filter((s) => s >= 1 && s <= capacity && !occupied.has(s)).length;
+  let groupSeatsToAssign = Math.min(groupPax, Math.max(0, capacity - occupiedInBus - ownSeatsInBus));
+  for (let seat = 1; seat <= capacity && groupSeatsToAssign > 0; seat++) {
+    if (!occupied.has(seat) && !ownSeats.has(seat)) {
+      occupied.add(seat);
+      groupSeatsToAssign--;
+    }
+  }
+  return { trip, occupied, capacity, groupPax };
 }
 
 function validateSeats(seatNumbers: number[], capacity: number, occupied: Set<number>, isUpdate: boolean) {
@@ -250,6 +325,7 @@ export async function getTripAvailability(tenantId: string, tripId: string) {
     occupied: [...ctx.occupied].sort((a, b) => a - b),
     available,
     bookedCount: ctx.occupied.size,
+    groupPax: ctx.groupPax,
   };
 }
 
@@ -399,7 +475,7 @@ export async function updateBooking(tenantId: string, bookingId: string, input: 
     if (!booking.trip_id) {
       throw new ValidationError([{ field: 'seat_numbers', message: 'Cannot assign seats to a booking without a trip — assign a trip first' }]);
     }
-    const ctx = await getTripSeatContext(tenantId, booking.trip_id, bookingId);
+    const ctx = await getTripSeatContext(tenantId, booking.trip_id, bookingId, { enforceBookable: false });
     validateSeats(input.seat_numbers, ctx.capacity, ctx.occupied, true);
     seatNumbers = input.seat_numbers;
   }

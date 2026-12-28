@@ -49,7 +49,7 @@ export default function WaitlistPage() {
   }
 
   useEffect(() => {
-    tripService.bookable({ pageSize: "100" })
+    tripService.all({ pageSize: "100" })
       .then((r) => {
         const sorted = [...r.data].sort((a, b) => (a.scheduledDate < b.scheduledDate ? -1 : 1));
         setTrips(sorted);

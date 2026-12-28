@@ -5,10 +5,32 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Search, X, Check, User, Building2, CalendarDays, Clock, Route as RouteIcon } from "lucide-react";
 import SeatMap from "@/components/SeatMap";
 import { bookingService, customerService, tripService, waitlistService, type Customer, type TripSummary } from "@/services/bookings";
-import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { useLanguage, formatDate, formatNumber, formatCurrency, type Lang } from "@/lib/i18n";
 import styles from "./page.module.css";
 
-const BOOKABLE_STATUSES = ["scheduled", "en_route", "delayed"];
+// B28: only not-yet-started scheduled trips in the future are bookable.
+const BOOKABLE_STATUSES = ["scheduled"];
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function tripRouteLabel(t: TripSummary): string {
+  if (t.origin && t.destination) return `${t.origin} → ${t.destination}`;
+  if (t.routeName) return t.routeName;
+  return "—";
+}
+
+function tripOptionLabel(t: TripSummary, lang: Lang): string {
+  const time = t.scheduledStartTime ? ` ${t.scheduledStartTime}` : "";
+  return [
+    t.tripNumber || null,
+    t.tripTitle || null,
+    tripRouteLabel(t),
+    `${formatDate(t.scheduledDate, lang)}${time}`,
+    t.busPlate || null,
+  ].filter(Boolean).join(" · ");
+}
 
 interface PassengerForm {
   name: string;
@@ -51,7 +73,13 @@ export default function NewBookingPage() {
   useEffect(() => {
     tripService.bookable({ pageSize: "100" })
       .then((r) => {
-        const bookable = r.data.filter((t) => BOOKABLE_STATUSES.includes(t.status));
+        const today = todayIso();
+        const bookable = r.data.filter(
+          (t) =>
+            BOOKABLE_STATUSES.includes(t.status) &&
+            !!t.scheduledDate &&
+            String(t.scheduledDate).slice(0, 10) >= today,
+        );
         bookable.sort((a, b) => (a.scheduledDate < b.scheduledDate ? -1 : 1));
         setTrips(bookable);
       })
@@ -261,15 +289,17 @@ export default function NewBookingPage() {
                 <option value="">{tr("bookings.new.selectTrip")}</option>
                 {trips.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.origin || "—"} → {t.destination || "—"} · {formatDate(t.scheduledDate, lang)} {t.scheduledStartTime || ""}{t.busPlate ? ` · ${t.busPlate}` : ""}
+                    {tripOptionLabel(t, lang)}
                   </option>
                 ))}
               </select>
               {selectedTrip && (
                 <div className={styles.tripSummary}>
+                  {selectedTrip.tripNumber && <span className={styles.tripPill}>{selectedTrip.tripNumber}</span>}
+                  {selectedTrip.tripTitle && <span className={styles.tripPill}>{selectedTrip.tripTitle}</span>}
                   <span className={styles.tripPill}><CalendarDays size={12} /> {formatDate(selectedTrip.scheduledDate, lang)}</span>
                   <span className={styles.tripPill}><Clock size={12} /> {selectedTrip.scheduledStartTime || "—"}</span>
-                  <span className={styles.tripPill}><RouteIcon size={12} /> {selectedTrip.routeName || `${selectedTrip.origin} → ${selectedTrip.destination}`}</span>
+                  <span className={styles.tripPill}><RouteIcon size={12} /> {tripRouteLabel(selectedTrip)}</span>
                   {selectedTrip.busPlate && <span className={styles.tripPill}>{selectedTrip.busPlate}</span>}
                   <span className={`${styles.tripPill} ${styles.tripStatus}`}>{selectedTrip.status}</span>
                 </div>

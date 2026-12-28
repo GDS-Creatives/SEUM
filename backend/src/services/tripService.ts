@@ -668,6 +668,14 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
   };
   mapFilter('status')(queryParams.status);
   mapFilter('trip_type')(queryParams.tripType);
+  // B28: trips open for booking = future, not-yet-started, scheduled trips.
+  if (queryParams.bookable) {
+    conditions.push(
+      "t.status = 'scheduled'",
+      't.scheduled_date >= CURRENT_DATE',
+      't.actual_start_time IS NULL',
+    );
+  }
   // B8: a bus's trips include trips where the bus is assigned to any leg, not
   // only the legacy trips.bus_id column (used by the breakdown report form).
   if (queryParams.busId) {
@@ -697,7 +705,10 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
   const offset = (queryParams.page - 1) * queryParams.pageSize;
   params.push(queryParams.pageSize, offset);
   const rows = await query<any>(
-     `SELECT t.*, r.name AS route_name, r.origin, r.destination, b.plate_number,
+     `SELECT t.*, r.name AS route_name,
+            COALESCE(r.origin, leg_route.origin) AS origin,
+            COALESCE(r.destination, leg_route.destination) AS destination,
+            b.plate_number,
             u.name AS driver_name,
             c.id AS agent_id, c.name AS agent_name, c.company_name AS agent_company_name,
             c.phone AS agent_phone, c.email AS agent_email,
@@ -711,34 +722,49 @@ export async function listTrips(tenantId: string, queryParams: TripQuery) {
             ) AS leg_assigned
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
+     LEFT JOIN LATERAL (
+       SELECT
+         (SELECT tl.origin FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled'
+           ORDER BY tl.leg_no ASC, tl.leg_date ASC LIMIT 1) AS origin,
+         (SELECT tl.destination FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled'
+           ORDER BY tl.leg_no DESC, tl.leg_date DESC LIMIT 1) AS destination
+     ) leg_route ON true
      LEFT JOIN buses b ON b.id = t.bus_id
      LEFT JOIN users u ON u.id = t.driver_id
      LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
-     WHERE ${where} ORDER BY t.scheduled_date DESC, t.scheduled_start_time ASC
+     WHERE ${where}
+     ORDER BY t.scheduled_date ${queryParams.bookable ? 'ASC' : 'DESC'}, t.scheduled_start_time ASC
      LIMIT $${idx} OFFSET $${idx + 1}`,
     params
   );
 
   return {
-    data: rows.map((r: any) => ({
-      id: r.id, routeId: r.route_id, busId: r.bus_id, driverId: r.driver_id,
-      tripType: r.trip_type, scheduledDate: r.scheduled_date,
-      scheduledStartTime: r.scheduled_start_time, scheduledEndTime: r.scheduled_end_time,
-      actualStartTime: r.actual_start_time, actualEndTime: r.actual_end_time,
-      status: r.status, delayMinutes: r.delay_minutes, delayReason: r.delay_reason,
-      notes: r.notes, rejectionReason: r.rejection_reason,
-      createdAt: r.created_at, updatedAt: r.updated_at,
-      routeName: r.route_name, origin: r.origin, destination: r.destination,
-      busPlate: r.plate_number, driverName: r.driver_name,
-      tripTitle: r.trip_title, groupLeader: r.group_leader, groupNo: r.group_no,
-      noOfPax: r.no_of_pax, legCount: r.leg_count || 0,
-      vehicleType: r.vehicle_type, vehicleCount: r.vehicle_count,
-      tripNumber: r.trip_number || null,
-      agent: r.agent, agentId: r.agent_id, agentName: r.agent_name,
-      agentCompanyName: r.agent_company_name, agentPhone: r.agent_phone, agentEmail: r.agent_email,
-      ...progressFromCounts(r),
-      progress: progressFromCounts(r),
-    })),
+    data: rows.map((r: any) => {
+      const origin = r.origin || null;
+      const destination = r.destination || null;
+      const routeName = r.route_name || (origin && destination ? `${origin} → ${destination}` : null);
+      return {
+        id: r.id, routeId: r.route_id, busId: r.bus_id, driverId: r.driver_id,
+        tripType: r.trip_type, scheduledDate: r.scheduled_date,
+        scheduledStartTime: r.scheduled_start_time, scheduledEndTime: r.scheduled_end_time,
+        actualStartTime: r.actual_start_time, actualEndTime: r.actual_end_time,
+        status: r.status, delayMinutes: r.delay_minutes, delayReason: r.delay_reason,
+        notes: r.notes, rejectionReason: r.rejection_reason,
+        createdAt: r.created_at, updatedAt: r.updated_at,
+        routeName, origin, destination,
+        busPlate: r.plate_number, driverName: r.driver_name,
+        tripTitle: r.trip_title, groupLeader: r.group_leader, groupNo: r.group_no,
+        noOfPax: r.no_of_pax, legCount: r.leg_count || 0,
+        vehicleType: r.vehicle_type, vehicleCount: r.vehicle_count,
+        tripNumber: r.trip_number || null,
+        agent: r.agent, agentId: r.agent_id, agentName: r.agent_name,
+        agentCompanyName: r.agent_company_name, agentPhone: r.agent_phone, agentEmail: r.agent_email,
+        ...progressFromCounts(r),
+        progress: progressFromCounts(r),
+      };
+    }),
     meta: { total, page: queryParams.page, pageSize: queryParams.pageSize },
   };
 }

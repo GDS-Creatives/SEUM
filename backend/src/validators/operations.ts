@@ -189,6 +189,11 @@ export const tripQuerySchema = z.object({
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   search: z.string().optional(),
+  /** B28: only future, not-yet-started, scheduled trips open for booking. */
+  bookable: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
 });
 
 // ─── Leg-level dispatch ───
@@ -256,7 +261,9 @@ export const legAssignmentSchema = z.object({
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();
 
-/** Bulk slot assignment: one entry per required vehicle slot. */
+/** Bulk slot assignment: one entry per required vehicle slot.
+ *  B30: an empty array is allowed so the last own-fleet assignment can be
+ *  removed from a leg that is covered by partner (rented) vehicles. */
 export const bulkLegAssignmentSchema = z.object({
   slots: z.array(
     z.object({
@@ -266,7 +273,7 @@ export const bulkLegAssignmentSchema = z.object({
       notes: z.string().max(500).nullable().optional(),
       capacityOverrideReason: z.string().max(500).nullable().optional(),
     })
-  ).min(1, 'At least one slot is required'),
+  ).min(0),
   overrideReason: z.string().max(500).optional(),
 });
 export type BulkLegAssignmentInput = z.infer<typeof bulkLegAssignmentSchema>;

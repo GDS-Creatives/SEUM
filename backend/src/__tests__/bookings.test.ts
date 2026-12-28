@@ -13,10 +13,11 @@ const mockQ1 = queryOne as jest.Mock;
 const TID = 't1', CID = 'c1', TRIP = 'tr1';
 
 const TRIP_CTX = {
-  id: TRIP, tenant_id: TID, status: 'scheduled', scheduled_date: '2026-08-20',
-  scheduled_start_time: '08:00:00', route_id: 'r1', bus_id: 'b1',
+  id: TRIP, tenant_id: TID, status: 'scheduled', scheduled_date: '2099-08-20',
+  scheduled_start_time: '08:00:00', actual_start_time: null, route_id: 'r1', bus_id: 'b1',
   route_name: 'Jeddah-Makkah', origin: 'Jeddah', destination: 'Makkah',
   capacity_seated: 50, capacity_standing: 0, plate_number: 'SEUM-100',
+  no_of_pax: null, manifest_pax: 0,
 };
 
 const BOOKING = {
@@ -103,6 +104,47 @@ describe('createBooking', () => {
       customer_id: CID, trip_id: TRIP, seat_numbers: [1], total_amount: 100,
     })).rejects.toThrow('not available for booking');
   });
+
+  it('rejects booking on a started (en_route) trip', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ id: CID })
+      .mockResolvedValueOnce({ ...TRIP_CTX, status: 'en_route' });
+    const { createBooking } = require('../services/bookingService');
+    await expect(createBooking(TID, {
+      customer_id: CID, trip_id: TRIP, seat_numbers: [1], total_amount: 100,
+    })).rejects.toThrow('not available for booking');
+  });
+
+  it('rejects booking on a delayed trip', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ id: CID })
+      .mockResolvedValueOnce({ ...TRIP_CTX, status: 'delayed' });
+    const { createBooking } = require('../services/bookingService');
+    await expect(createBooking(TID, {
+      customer_id: CID, trip_id: TRIP, seat_numbers: [1], total_amount: 100,
+    })).rejects.toThrow('not available for booking');
+  });
+
+  it('rejects booking on a past scheduled trip (B28)', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ id: CID })
+      .mockResolvedValueOnce({ ...TRIP_CTX, scheduled_date: '2020-01-01' });
+    const { createBooking } = require('../services/bookingService');
+    await expect(createBooking(TID, {
+      customer_id: CID, trip_id: TRIP, seat_numbers: [1], total_amount: 100,
+    })).rejects.toThrow('in the past and not available for booking');
+  });
+
+  it('rejects booking a seat occupied by the trip group (B28)', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ id: CID })
+      .mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50 });
+    mockQ.mockResolvedValueOnce([]);
+    const { createBooking } = require('../services/bookingService');
+    await expect(createBooking(TID, {
+      customer_id: CID, trip_id: TRIP, seat_numbers: [1], total_amount: 100,
+    })).rejects.toThrow('already taken');
+  });
 });
 
 describe('getTripAvailability', () => {
@@ -115,6 +157,57 @@ describe('getTripAvailability', () => {
     expect(a.occupied).toEqual([2]);
     expect(a.available).toHaveLength(49);
     expect(a.available).not.toContain(2);
+  });
+
+  it('counts group passengers as occupied seats (B28)', async () => {
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50, manifest_pax: 0 });
+    mockQ.mockResolvedValueOnce([{ seat: 53 }]);
+    const { getTripAvailability } = require('../services/bookingService');
+    const a = await getTripAvailability(TID, TRIP);
+    expect(a.capacity).toBe(53);
+    expect(a.groupPax).toBe(50);
+    expect(a.occupied).toEqual([...Array.from({ length: 50 }, (_, i) => i + 1), 53]);
+    expect(a.available).toEqual([51, 52]);
+    expect(a.bookedCount).toBe(51);
+  });
+
+  it('keeps booked seats and fills remaining group seats without double-counting (B28)', async () => {
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50 });
+    mockQ.mockResolvedValueOnce([{ seat: 1 }]);
+    const { getTripAvailability } = require('../services/bookingService');
+    const a = await getTripAvailability(TID, TRIP);
+    expect(a.occupied).toEqual(Array.from({ length: 51 }, (_, i) => i + 1));
+    expect(a.available).toEqual([52, 53]);
+    expect(a.bookedCount).toBe(51);
+  });
+
+  it('prefers trip_passengers manifest count over no_of_pax (B28)', async () => {
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 10, manifest_pax: 50 });
+    mockQ.mockResolvedValueOnce([]);
+    const { getTripAvailability } = require('../services/bookingService');
+    const a = await getTripAvailability(TID, TRIP);
+    expect(a.groupPax).toBe(50);
+    expect(a.occupied).toHaveLength(50);
+    expect(a.available).toEqual([51, 52, 53]);
+  });
+
+  it('caps group occupancy at bus capacity when the group exceeds it (B28)', async () => {
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 45, no_of_pax: 50 });
+    mockQ.mockResolvedValueOnce([]);
+    const { getTripAvailability } = require('../services/bookingService');
+    const a = await getTripAvailability(TID, TRIP);
+    expect(a.occupied).toHaveLength(45);
+    expect(a.available).toEqual([]);
+    expect(a.bookedCount).toBe(45);
+  });
+
+  it('rejects availability for a started or past trip (B28)', async () => {
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, status: 'en_route' });
+    const { getTripAvailability } = require('../services/bookingService');
+    await expect(getTripAvailability(TID, TRIP)).rejects.toThrow('not available for booking');
+
+    mockQ1.mockResolvedValueOnce({ ...TRIP_CTX, scheduled_date: '2020-01-01' });
+    await expect(getTripAvailability(TID, TRIP)).rejects.toThrow('not available for booking');
   });
 });
 
@@ -188,6 +281,7 @@ describe('booking lifecycle', () => {
     mockQ1
       .mockResolvedValueOnce({ ...BOOKING })
       .mockResolvedValueOnce({ ...TRIP_CTX })
+      .mockResolvedValueOnce({ seat_numbers: [5, 6] })
       .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [7, 8] });
     mockQ
       .mockResolvedValueOnce([])
@@ -198,6 +292,73 @@ describe('booking lifecycle', () => {
     expect(b.seatNumbers).toEqual([7, 8]);
     const vals = mockQ.mock.calls[0][1] as any[];
     expect(vals).toContain('bk1');
+  });
+});
+
+describe('updateBooking seat edits (B28 follow-ups)', () => {
+  it('allows seat edits on an en_route trip (bookable checks skipped)', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ ...BOOKING })
+      .mockResolvedValueOnce({ ...TRIP_CTX, status: 'en_route', actual_start_time: '2026-08-20T08:00:00Z' })
+      .mockResolvedValueOnce({ seat_numbers: [5, 6] })
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [7, 8] });
+    mockQ.mockResolvedValue([]);
+    const { updateBooking } = require('../services/bookingService');
+    const b = await updateBooking(TID, 'bk1', { seat_numbers: [7, 8] });
+    expect(b.seatNumbers).toEqual([7, 8]);
+    const updateCall = mockQ.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE bookings SET'));
+    expect(updateCall).toBeDefined();
+    expect(updateCall![1]).toContain('bk1');
+  });
+
+  it('allows seat edits on a past scheduled trip', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ ...BOOKING })
+      .mockResolvedValueOnce({ ...TRIP_CTX, scheduled_date: '2020-01-01' })
+      .mockResolvedValueOnce({ seat_numbers: [5, 6] })
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [9, 10] });
+    mockQ.mockResolvedValue([]);
+    const { updateBooking } = require('../services/bookingService');
+    const b = await updateBooking(TID, 'bk1', { seat_numbers: [9, 10] });
+    expect(b.seatNumbers).toEqual([9, 10]);
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes('UPDATE bookings SET'))).toBe(true);
+  });
+
+  it('keeps its own seats when group pax fills the lowest remaining seats', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [1, 2] })
+      .mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50, manifest_pax: 0 })
+      .mockResolvedValueOnce({ seat_numbers: [1, 2] })
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [1, 2] });
+    mockQ.mockResolvedValue([]);
+    const { updateBooking } = require('../services/bookingService');
+    const b = await updateBooking(TID, 'bk1', { seat_numbers: [1, 2] });
+    expect(b.seatNumbers).toEqual([1, 2]);
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes('UPDATE bookings SET'))).toBe(true);
+  });
+
+  it('rejects choosing a seat held by the group', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [1, 2] })
+      .mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50, manifest_pax: 0 })
+      .mockResolvedValueOnce({ seat_numbers: [1, 2] });
+    mockQ.mockResolvedValueOnce([]);
+    const { updateBooking } = require('../services/bookingService');
+    await expect(updateBooking(TID, 'bk1', { seat_numbers: [3] }))
+      .rejects.toThrow('Seat 3 is already taken');
+  });
+
+  it('allows a seat outside the group range when own seats are reserved', async () => {
+    mockQ1
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [1, 2] })
+      .mockResolvedValueOnce({ ...TRIP_CTX, capacity_seated: 53, no_of_pax: 50, manifest_pax: 0 })
+      .mockResolvedValueOnce({ seat_numbers: [1, 2] })
+      .mockResolvedValueOnce({ ...BOOKING, seat_numbers: [53] });
+    mockQ.mockResolvedValue([]);
+    const { updateBooking } = require('../services/bookingService');
+    const b = await updateBooking(TID, 'bk1', { seat_numbers: [53] });
+    expect(b.seatNumbers).toEqual([53]);
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes('UPDATE bookings SET'))).toBe(true);
   });
 });
 
