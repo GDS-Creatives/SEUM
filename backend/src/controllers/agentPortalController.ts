@@ -3,6 +3,7 @@ import * as agentPortalService from '../services/agentPortalService';
 import {
   agentInvoicesQuerySchema,
   agentPaymentsQuerySchema,
+  agentRequestCreateSchema,
   agentTripsQuerySchema,
 } from '../validators/agentPortal';
 import { sendSuccess, sendPaginated } from '../utils/response';
@@ -89,5 +90,61 @@ export async function listPayments(req: Request, res: Response, next: NextFuncti
     const query = agentPaymentsQuerySchema.parse(req.query);
     const result = await agentPortalService.listAgentPayments(req.user!.tenantId, req.user!.userId, query);
     sendSuccess(res, result, 'Agent payments retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function listBookings(req: Request, res: Response, next: NextFunction) {
+  try {
+    const bookings = await agentPortalService.listAgentBookings(req.user!.tenantId, req.user!.userId);
+    sendSuccess(res, bookings, 'Agent bookings retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function getBooking(req: Request, res: Response, next: NextFunction) {
+  try {
+    const booking = await agentPortalService.getAgentBooking(
+      req.user!.tenantId, req.user!.userId, req.params.id,
+    );
+    sendSuccess(res, booking, 'Agent booking retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function downloadTripConfirmationPdf(req: Request, res: Response, next: NextFunction) {
+  try {
+    const pdf = await agentPortalService.generateAgentTripConfirmationPdf(
+      req.user!.tenantId, req.user!.userId, req.params.id,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="confirmation-${req.params.id.slice(0, 8)}.pdf"`);
+    res.send(pdf);
+  } catch (err) { next(err); }
+}
+
+export async function listRequests(req: Request, res: Response, next: NextFunction) {
+  try {
+    const requests = await agentPortalService.listAgentRequests(req.user!.tenantId, req.user!.userId);
+    sendSuccess(res, requests, 'Agent requests retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function createRequest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = agentRequestCreateSchema.parse(req.body || {});
+    const created = await agentPortalService.createAgentRequest(
+      req.user!.tenantId,
+      req.user!.userId,
+      input,
+      { ipAddress: req.ip || null, userAgent: req.headers['user-agent'] || null },
+    );
+    sendSuccess(res, created, 'Request submitted for office approval', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function cancelRequest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const cancelled = await agentPortalService.cancelAgentRequest(
+      req.user!.tenantId, req.user!.userId, req.params.id,
+    );
+    sendSuccess(res, cancelled, 'Request cancelled');
   } catch (err) { next(err); }
 }

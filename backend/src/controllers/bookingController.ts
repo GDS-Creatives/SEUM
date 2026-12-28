@@ -6,9 +6,11 @@ import {
   createBookingSchema, updateBookingSchema, listBookingsQuerySchema, cancelBookingSchema,
   rejectBookingSchema,
   joinWaitlistSchema, listWaitlistQuerySchema,
+  confirmProgrammeBookingSchema, createVehicleHoldSchema, extendVehicleHoldSchema, listVehicleHoldsQuerySchema,
 } from '../validators/bookings';
 import { sendSuccess, sendPaginated } from '../utils/response';
 import * as bookingImportService from '../services/bookingImportService';
+import * as vehicleHoldService from '../services/vehicleHoldService';
 
 export async function getTripAvailability(req: Request, res: Response, next: NextFunction) {
   try {
@@ -67,6 +69,59 @@ export async function refundBooking(req: Request, res: Response, next: NextFunct
   try {
     const result = await bookingService.refundBooking(req.user!.tenantId, req.params.id);
     sendSuccess(res, result, 'Booking refunded');
+  } catch (err) { next(err); }
+}
+
+// ─── D11 / D12 / D13 — programme bookings, availability, vehicle holds ───
+
+export async function confirmProgrammeBooking(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = confirmProgrammeBookingSchema.parse(req.body ?? {});
+    const result = await bookingService.confirmProgrammeBooking(
+      req.user!.tenantId,
+      req.params.id,
+      { userId: req.user!.id, roles: req.user!.roles || [] },
+      { shortageOverrideReason: input.shortageOverrideReason },
+    );
+    sendSuccess(res, result, 'Programme booking confirmed');
+  } catch (err) { next(err); }
+}
+
+export async function getProgrammeAvailability(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await bookingService.getProgrammeAvailability(req.user!.tenantId, req.params.id);
+    sendSuccess(res, result, 'Programme availability fetched');
+  } catch (err) { next(err); }
+}
+
+export async function createVehicleHolds(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = createVehicleHoldSchema.parse(req.body ?? {});
+    const result = await vehicleHoldService.createHolds(req.user!.tenantId, req.user!.id, input);
+    sendSuccess(res, result, 'Vehicle holds created', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function listVehicleHolds(req: Request, res: Response, next: NextFunction) {
+  try {
+    const queryParams = listVehicleHoldsQuerySchema.parse(req.query);
+    const result = await vehicleHoldService.listHolds(req.user!.tenantId, queryParams.booking_id);
+    sendSuccess(res, result, 'Vehicle holds fetched');
+  } catch (err) { next(err); }
+}
+
+export async function extendVehicleHold(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = extendVehicleHoldSchema.parse(req.body ?? {});
+    const result = await vehicleHoldService.extendHold(req.user!.tenantId, req.params.id, input.minutes);
+    sendSuccess(res, result, 'Vehicle hold extended');
+  } catch (err) { next(err); }
+}
+
+export async function releaseVehicleHold(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await vehicleHoldService.releaseHold(req.user!.tenantId, req.params.id);
+    sendSuccess(res, result, 'Vehicle hold released');
   } catch (err) { next(err); }
 }
 

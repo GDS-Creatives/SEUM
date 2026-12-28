@@ -19,6 +19,7 @@ const updateUserSchema = z.object({
   roles: z.array(z.string()).min(1).optional(),
   isActive: z.boolean().optional(),
   agentId: z.string().uuid().nullable().optional(),
+  phone: z.string().trim().max(50).nullable().optional(),
 });
 
 const ROLE_QUERY = `COALESCE(
@@ -77,7 +78,7 @@ export async function listUsers(req: Request, res: Response, next: NextFunction)
 
     const offset = (queryParams.page - 1) * queryParams.pageSize;
     const rows = await query(
-      `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id,
+      `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id, u.phone,
               COALESCE(
                 (SELECT array_agg(r.name ORDER BY r.name) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id),
                 '{}'
@@ -183,7 +184,7 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
       const nextActive = data.isActive ?? undefined;
       if (
         nextName !== undefined || nextEmail !== undefined || nextActive !== undefined ||
-        data.agentId !== undefined
+        data.agentId !== undefined || data.phone !== undefined
       ) {
         const sets: string[] = [];
         const values: any[] = [];
@@ -192,6 +193,7 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
         if (nextEmail !== undefined) { sets.push(`email = $${p++}`); values.push(nextEmail); }
         if (nextActive !== undefined) { sets.push(`is_active = $${p++}`); values.push(nextActive); }
         if (data.agentId !== undefined) { sets.push(`agent_id = $${p++}`); values.push(data.agentId); }
+        if (data.phone !== undefined) { sets.push(`phone = $${p++}`); values.push(data.phone ? data.phone.trim() : null); }
         sets.push(`updated_at = NOW()`);
         values.push(target.id);
         await query(
@@ -213,7 +215,7 @@ export async function updateUser(req: Request, res: Response, next: NextFunction
       }
 
       const updated = await queryOne<any>(
-        `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id, u.is_active, u.created_at, ${ROLE_QUERY}
+        `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id, u.phone, u.is_active, u.created_at, ${ROLE_QUERY}
          FROM users u WHERE u.id = $1`,
         [target.id]
       );

@@ -838,6 +838,7 @@ export async function getTripById(tenantId: string, tripId: string) {
   return {
     id: row.id, tenantId: row.tenant_id, routeId: row.route_id, busId: row.bus_id,
     driverId: row.driver_id, tripType: row.trip_type,
+    bookingId: row.booking_id || null,
     scheduledDate: row.scheduled_date, scheduledStartTime: row.scheduled_start_time,
     scheduledEndTime: row.scheduled_end_time, actualStartTime: row.actual_start_time,
     actualEndTime: row.actual_end_time, status: row.status,

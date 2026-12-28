@@ -20,6 +20,8 @@ interface User {
   email: string;
   name: string;
   roles: string[];
+  agent_id?: string | null;
+  phone?: string | null;
   is_active: boolean;
   created_at: string;
   tenant_name: string;
@@ -28,6 +30,13 @@ interface User {
 interface Tenant {
   id: string;
   name: string;
+}
+
+interface AgentOption {
+  id: string;
+  displayName: string;
+  companyName?: string | null;
+  name?: string;
 }
 
 /**
@@ -56,6 +65,7 @@ export default function UsersPage() {
     : [...ASSIGNABLE_ROLES];
   const [users, setUsers] = useState<User[]>([]);
   const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [agents, setAgents] = useState<AgentOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -73,8 +83,10 @@ export default function UsersPage() {
   const [editForm, setEditForm] = useState({
     name: "",
     email: "",
+    phone: "",
     roles: [] as string[],
     isActive: true,
+    agentId: "",
   });
 
   // Add user modal state
@@ -86,8 +98,10 @@ export default function UsersPage() {
     tenantId: "",
     name: "",
     email: "",
+    phone: "",
     password: "",
     roles: [] as string[],
+    agentId: "",
   });
 
   async function fetchUsers() {
@@ -110,8 +124,17 @@ export default function UsersPage() {
     } catch {}
   }
 
+  async function fetchAgents() {
+    try {
+      // D9: agent logins must be linked to a company customer (agent company).
+      const data = await api.get<AgentOption[]>("/agents?pageSize=100");
+      setAgents(Array.isArray(data) ? data : []);
+    } catch {}
+  }
+
   useEffect(() => {
     fetchUsers();
+    fetchAgents();
     if (isSuper) fetchTenants();
   }, [isSuper]);
 
@@ -124,7 +147,7 @@ export default function UsersPage() {
   const allRoles = [...new Set(users.flatMap((u) => u.roles))].sort();
 
   const openAddModal = () => {
-    setFormData({ tenantId: tenants[0]?.id || "", name: "", email: "", password: "", roles: [] });
+    setFormData({ tenantId: tenants[0]?.id || "", name: "", email: "", phone: "", password: "", roles: [], agentId: "" });
     setSubmitError("");
     setShowAddModal(true);
   };
@@ -138,12 +161,18 @@ export default function UsersPage() {
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setSubmitError("");
+    if (formData.roles.includes("agent") && !formData.agentId) {
+      setSubmitError(t("admin.users.agentRequired"));
+      return;
+    }
+    setSaving(true);
     try {
+      const agentId = formData.roles.includes("agent") ? formData.agentId : undefined;
+      const phone = formData.phone.trim() || undefined;
       const payload = isSuper
-        ? { ...formData }
-        : { name: formData.name, email: formData.email, password: formData.password, roles: formData.roles };
+        ? { ...formData, agentId }
+        : { name: formData.name, email: formData.email, password: formData.password, roles: formData.roles, agentId, phone };
       await api.post("/auth/register", payload);
       setShowAddModal(false);
       fetchUsers();
@@ -168,7 +197,7 @@ export default function UsersPage() {
 
   const openEditModal = (u: User) => {
     setEditingUser(u);
-    setEditForm({ name: u.name, email: u.email, roles: u.roles, isActive: u.is_active });
+    setEditForm({ name: u.name, email: u.email, phone: u.phone || "", roles: u.roles, isActive: u.is_active, agentId: u.agent_id || "" });
     setEditError("");
   };
 
@@ -182,14 +211,20 @@ export default function UsersPage() {
   const handleEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
-    setSavingEdit(true);
     setEditError("");
+    if (editForm.roles.includes("agent") && !editForm.agentId) {
+      setEditError(t("admin.users.agentRequired"));
+      return;
+    }
+    setSavingEdit(true);
     try {
       await api.patch(`/users/${editingUser.id}`, {
         name: editForm.name,
         email: editForm.email,
+        phone: editForm.phone.trim() || null,
         roles: editForm.roles,
         isActive: editForm.isActive,
+        agentId: editForm.roles.includes("agent") ? editForm.agentId : null,
       });
       setEditingUser(null);
       fetchUsers();
@@ -342,6 +377,10 @@ export default function UsersPage() {
                   <label className={styles.label}>{t("admin.users.emailLabel")}</label>
                   <input className={styles.input} type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} required placeholder={t("admin.users.emailPh")} />
                 </div>
+                <div className={styles.field}>
+                  <label className={styles.label}>{t("admin.users.phoneLabel")}</label>
+                  <input className={styles.input} type="tel" value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} placeholder={t("admin.users.phonePh")} />
+                </div>
               </div>
 
               <div className={styles.field} style={{ marginTop: 16 }}>
@@ -358,6 +397,22 @@ export default function UsersPage() {
                   ))}
                 </div>
               </div>
+
+              {editForm.roles.includes("agent") && (
+                <div className={styles.field} style={{ marginTop: 16 }}>
+                  <label className={styles.label}>{t("admin.users.agentCompanyLabel")}</label>
+                  <select
+                    className={styles.select}
+                    value={editForm.agentId}
+                    onChange={(e) => setEditForm({ ...editForm, agentId: e.target.value })}
+                  >
+                    <option value="">{t("admin.users.agentCompanyPh")}</option>
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>{a.displayName || a.companyName || a.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className={styles.field} style={{ marginTop: 16 }}>
                 <label className={styles.label}>{t("admin.users.accountStatus")}</label>
@@ -418,6 +473,10 @@ export default function UsersPage() {
                   <input className={styles.input} type="email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} required placeholder={t("admin.users.emailPh")} />
                 </div>
                 <div className={styles.field}>
+                  <label className={styles.label}>{t("admin.users.phoneLabel")}</label>
+                  <input className={styles.input} type="tel" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder={t("admin.users.phonePh")} />
+                </div>
+                <div className={styles.field}>
                   <label className={styles.label}>{t("admin.users.passwordLabel")}</label>
                   <div className={styles.pwInputWrap}>
                     <input className={styles.input} type={showPassword ? "text" : "password"} value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} required minLength={8} placeholder={t("admin.users.passwordPh")} />
@@ -442,6 +501,22 @@ export default function UsersPage() {
                   ))}
                 </div>
               </div>
+
+              {formData.roles.includes("agent") && (
+                <div className={styles.field} style={{ marginTop: 16 }}>
+                  <label className={styles.label}>{t("admin.users.agentCompanyLabel")}</label>
+                  <select
+                    className={styles.select}
+                    value={formData.agentId}
+                    onChange={(e) => setFormData({ ...formData, agentId: e.target.value })}
+                  >
+                    <option value="">{t("admin.users.agentCompanyPh")}</option>
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>{a.displayName || a.companyName || a.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {submitError && (
                 <div className={styles.submitError}>

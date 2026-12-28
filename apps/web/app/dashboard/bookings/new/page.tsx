@@ -2,11 +2,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Search, X, Check, User, Building2, CalendarDays, Clock, Route as RouteIcon } from "lucide-react";
+import { ArrowLeft, Search, X, Check, User, Building2, CalendarDays, Clock, Route as RouteIcon, Plus, Trash2, Plane, Hotel as HotelIcon, Bus as BusIcon } from "lucide-react";
 import SeatMap from "@/components/SeatMap";
-import { bookingService, customerService, tripService, waitlistService, type Customer, type TripSummary } from "@/services/bookings";
+import { bookingService, customerService, tripService, waitlistService, type Customer, type TripSummary, type ProgrammeFlight, type ProgrammeHotel } from "@/services/bookings";
 import { useLanguage, formatDate, formatNumber, formatCurrency, type Lang } from "@/lib/i18n";
 import styles from "./page.module.css";
+
+const VEHICLE_TYPES = ["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"] as const;
 
 // B28: only not-yet-started scheduled trips in the future are bookable.
 const BOOKABLE_STATUSES = ["scheduled"];
@@ -66,6 +68,23 @@ export default function NewBookingPage() {
   const [totalAmount, setTotalAmount] = useState("");
   const [paidAmount, setPaidAmount] = useState("");
   const [notes, setNotes] = useState("");
+
+  // D11 — programme booking mode
+  const [bookingType, setBookingType] = useState<"seat" | "programme">("seat");
+  const [groupName, setGroupName] = useState("");
+  const [groupNo, setGroupNo] = useState("");
+  const [nusukGroupNo, setNusukGroupNo] = useState("");
+  const [supervisorName, setSupervisorName] = useState("");
+  const [supervisorPhone, setSupervisorPhone] = useState("");
+  const [flights, setFlights] = useState<ProgrammeFlight[]>([
+    { flightNo: "", airline: "", from: "", to: "", date: "", time: "", flightType: "arrival" },
+  ]);
+  const [hotels, setHotels] = useState<ProgrammeHotel[]>([
+    { city: "", hotel: "", from: "", to: "" },
+  ]);
+  const [vehicleType, setVehicleType] = useState("Bus");
+  const [vehicleCount, setVehicleCount] = useState("1");
+  const [programmePax, setProgrammePax] = useState("1");
 
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -149,9 +168,87 @@ export default function NewBookingPage() {
     setPassengers((prev) => prev.map((p, i) => (i === index ? { ...p, ...patch } : p)));
   }
 
+  function updateFlight(index: number, patch: Partial<ProgrammeFlight>) {
+    setFlights((prev) => prev.map((f, i) => (i === index ? { ...f, ...patch } : f)));
+  }
+
+  function updateHotel(index: number, patch: Partial<ProgrammeHotel>) {
+    setHotels((prev) => prev.map((h, i) => (i === index ? { ...h, ...patch } : h)));
+  }
+
+  async function submitProgrammeBooking() {
+    if (!customerSelected) { setSubmitError(tr("bookings.new.errCustomer")); return; }
+    if (!groupName.trim()) { setSubmitError(tr("bookings.new.errGroupName")); return; }
+    const pax = Number(programmePax);
+    if (!programmePax || !Number.isFinite(pax) || pax <= 0) { setSubmitError(tr("bookings.new.errProgrammePax")); return; }
+    const total = Number(totalAmount);
+    if (!totalAmount || total <= 0) { setSubmitError(tr("bookings.new.errTotal")); return; }
+    if (paidAmount && Number(paidAmount) > total) { setSubmitError(tr("bookings.new.errPaid")); return; }
+
+    const flightRows = flights.filter((f) => (f.flightNo || f.airline || f.from || f.to || f.date || f.time || "").toString().trim() !== "");
+    if (flightRows.some((f) => !f.from?.trim() || !f.to?.trim() || !f.date || !f.time)) {
+      setSubmitError(tr("bookings.new.errFlightRoute"));
+      return;
+    }
+    const hotelRows = hotels.filter((h) => (h.city || h.hotel || h.from || h.to || "").toString().trim() !== "");
+    if (hotelRows.some((h) => !h.city?.trim() || !h.hotel?.trim() || !h.from || !h.to)) {
+      setSubmitError(tr("bookings.new.errHotelRow"));
+      return;
+    }
+    if (flightRows.length === 0 && hotelRows.length === 0) {
+      setSubmitError(tr("bookings.new.errProgrammeLegs"));
+      return;
+    }
+
+    const countNum = Number(vehicleCount);
+    setSubmitting(true);
+    try {
+      const created = await bookingService.create({
+        customer_id: customerSelected.id,
+        booking_type: "programme",
+        group_name: groupName.trim(),
+        group_no: groupNo.trim() || null,
+        nusuk_group_no: nusukGroupNo.trim() || null,
+        supervisor_name: supervisorName.trim() || null,
+        supervisor_phone: supervisorPhone.trim() || null,
+        flights: flightRows.map((f) => ({
+          flightNo: f.flightNo?.trim() || undefined,
+          airline: f.airline?.trim() || undefined,
+          from: f.from?.trim() || undefined,
+          to: f.to?.trim() || undefined,
+          date: f.date || undefined,
+          time: f.time || undefined,
+          flightType: f.flightType || "arrival",
+        })),
+        hotels: hotelRows.map((h) => ({
+          city: h.city?.trim() || undefined,
+          hotel: h.hotel?.trim() || undefined,
+          from: h.from || undefined,
+          to: h.to || undefined,
+        })),
+        programme_json: {
+          noOfPax: pax,
+          vehicleType,
+          vehicleCount: countNum > 0 ? Math.floor(countNum) : 1,
+        },
+        total_amount: total,
+        paid_amount: paidAmount ? Number(paidAmount) : undefined,
+        notes: notes.trim() || undefined,
+      });
+      router.push(`/dashboard/bookings/${created.id}`);
+    } catch (err) {
+      setSubmitError((err as Error).message || tr("bookings.new.errCreate"));
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitError("");
+    if (bookingType === "programme") {
+      await submitProgrammeBooking();
+      return;
+    }
     if (!customerSelected) { setSubmitError(tr("bookings.new.errCustomer")); return; }
     if (!tripId) { setSubmitError(tr("bookings.new.errTrip")); return; }
     if (selectedSeats.length === 0) { setSubmitError(tr("bookings.new.errSeats")); return; }
@@ -215,12 +312,33 @@ export default function NewBookingPage() {
       <div className={styles.header}>
         <div>
           <h1>{tr("bookings.new.title")}</h1>
-          <p className={styles.subtitle}>{tr("bookings.new.subtitle")}</p>
+          <p className={styles.subtitle}>{bookingType === "programme" ? tr("bookings.new.programmeSubtitle") : tr("bookings.new.subtitle")}</p>
         </div>
       </div>
 
       <form onSubmit={handleSubmit} className={styles.form}>
         {submitError && <div className={styles.error}>{submitError}</div>}
+
+        <section className={styles.card}>
+          <div className={styles.typeToggle} role="group" aria-label={tr("bookings.new.typeLabel")}>
+            <button
+              type="button"
+              className={bookingType === "seat" ? styles.typeBtnActive : styles.typeBtn}
+              aria-pressed={bookingType === "seat"}
+              onClick={() => { setBookingType("seat"); setSubmitError(""); }}
+            >
+              <BusIcon size={14} /> {tr("bookings.new.typeSeat")}
+            </button>
+            <button
+              type="button"
+              className={bookingType === "programme" ? styles.typeBtnActive : styles.typeBtn}
+              aria-pressed={bookingType === "programme"}
+              onClick={() => { setBookingType("programme"); setSubmitError(""); }}
+            >
+              <RouteIcon size={14} /> {tr("bookings.new.typeProgramme")}
+            </button>
+          </div>
+        </section>
 
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>{tr("bookings.new.stepCustomer")}</h2>
@@ -276,6 +394,7 @@ export default function NewBookingPage() {
           )}
         </section>
 
+        {bookingType === "seat" && (
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>{tr("bookings.new.stepTrip")}</h2>
           {tripsLoading ? (
@@ -347,7 +466,9 @@ export default function NewBookingPage() {
             </>
           )}
         </section>
+        )}
 
+        {bookingType === "seat" && (
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>{tr("bookings.new.stepPassengers")}</h2>
           {selectedSeats.length === 0 ? (
@@ -392,6 +513,146 @@ export default function NewBookingPage() {
             </div>
           )}
         </section>
+        )}
+
+        {bookingType === "programme" && (
+          <>
+            <section className={styles.card}>
+              <h2 className={styles.cardTitle}>{tr("bookings.new.stepProgramme")}</h2>
+              <div className={styles.formRow}>
+                <div className={styles.field}>
+                  <label htmlFor="programmeGroupName">{tr("bookings.new.groupName")}</label>
+                  <input id="programmeGroupName" value={groupName} onChange={(e) => setGroupName(e.target.value)} />
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmeGroupNo">{tr("bookings.new.groupNo")}</label>
+                  <input id="programmeGroupNo" value={groupNo} onChange={(e) => setGroupNo(e.target.value)} />
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmeNusukGroupNo">{tr("bookings.new.nusukGroupNo")}</label>
+                  <input id="programmeNusukGroupNo" value={nusukGroupNo} onChange={(e) => setNusukGroupNo(e.target.value)} />
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmeSupervisorName">{tr("bookings.new.supervisorName")}</label>
+                  <input id="programmeSupervisorName" value={supervisorName} onChange={(e) => setSupervisorName(e.target.value)} />
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmeSupervisorPhone">{tr("bookings.new.supervisorPhone")}</label>
+                  <input id="programmeSupervisorPhone" value={supervisorPhone} onChange={(e) => setSupervisorPhone(e.target.value)} />
+                </div>
+              </div>
+            </section>
+
+            <section className={styles.card}>
+              <div className={styles.sectionHead}>
+                <h2 className={styles.cardTitle}><Plane size={14} /> {tr("bookings.new.stepFlights")}</h2>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={() => setFlights((prev) => [...prev, { flightNo: "", airline: "", from: "", to: "", date: "", time: "", flightType: "arrival" }])}
+                >
+                  <Plus size={13} /> {tr("bookings.new.addFlight")}
+                </button>
+              </div>
+              {flights.length === 0 && <p className={styles.noResults}>{tr("bookings.new.noFlights")}</p>}
+              {flights.map((f, i) => (
+                <div key={i} className={styles.programmeRow}>
+                  <div className={styles.field}>
+                    <label htmlFor={`flightNo-${i}`}>{tr("bookings.new.flightNo")}</label>
+                    <input id={`flightNo-${i}`} aria-label={`${tr("bookings.new.flightNo")} ${i + 1}`} value={f.flightNo || ""} onChange={(e) => updateFlight(i, { flightNo: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`airline-${i}`}>{tr("bookings.new.airline")}</label>
+                    <input id={`airline-${i}`} aria-label={`${tr("bookings.new.airline")} ${i + 1}`} value={f.airline || ""} onChange={(e) => updateFlight(i, { airline: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`from-${i}`}>{tr("bookings.new.from")}</label>
+                    <input id={`from-${i}`} aria-label={`${tr("bookings.new.from")} ${i + 1}`} value={f.from || ""} onChange={(e) => updateFlight(i, { from: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`to-${i}`}>{tr("bookings.new.to")}</label>
+                    <input id={`to-${i}`} aria-label={`${tr("bookings.new.to")} ${i + 1}`} value={f.to || ""} onChange={(e) => updateFlight(i, { to: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`date-${i}`}>{tr("bookings.new.date")}</label>
+                    <input id={`date-${i}`} type="date" aria-label={`${tr("bookings.new.date")} ${i + 1}`} value={f.date || ""} onChange={(e) => updateFlight(i, { date: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`time-${i}`}>{tr("bookings.new.time")}</label>
+                    <input id={`time-${i}`} type="time" aria-label={`${tr("bookings.new.time")} ${i + 1}`} value={f.time || ""} onChange={(e) => updateFlight(i, { time: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`flightType-${i}`}>{tr("bookings.new.flightType")}</label>
+                    <select id={`flightType-${i}`} aria-label={`${tr("bookings.new.flightType")} ${i + 1}`} className={styles.select} value={f.flightType || "arrival"} onChange={(e) => updateFlight(i, { flightType: e.target.value as "arrival" | "departure" })}>
+                      <option value="arrival">{tr("bookings.new.flightArrival")}</option>
+                      <option value="departure">{tr("bookings.new.flightDeparture")}</option>
+                    </select>
+                  </div>
+                  <button type="button" className={styles.removeRowBtn} aria-label={`${tr("bookings.new.remove")} ${i + 1}`} onClick={() => setFlights((prev) => prev.filter((_, idx) => idx !== i))}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </section>
+
+            <section className={styles.card}>
+              <div className={styles.sectionHead}>
+                <h2 className={styles.cardTitle}><HotelIcon size={14} /> {tr("bookings.new.stepHotels")}</h2>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={() => setHotels((prev) => [...prev, { city: "", hotel: "", from: "", to: "" }])}
+                >
+                  <Plus size={13} /> {tr("bookings.new.addHotel")}
+                </button>
+              </div>
+              {hotels.length === 0 && <p className={styles.noResults}>{tr("bookings.new.noHotels")}</p>}
+              {hotels.map((h, i) => (
+                <div key={i} className={styles.hotelRow}>
+                  <div className={styles.field}>
+                    <label htmlFor={`hotelCity-${i}`}>{tr("bookings.new.city")}</label>
+                    <input id={`hotelCity-${i}`} aria-label={`${tr("bookings.new.city")} ${i + 1}`} value={h.city || ""} onChange={(e) => updateHotel(i, { city: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`hotelName-${i}`}>{tr("bookings.new.hotel")}</label>
+                    <input id={`hotelName-${i}`} aria-label={`${tr("bookings.new.hotel")} ${i + 1}`} value={h.hotel || ""} onChange={(e) => updateHotel(i, { hotel: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`hotelFrom-${i}`}>{tr("bookings.new.checkIn")}</label>
+                    <input id={`hotelFrom-${i}`} type="date" aria-label={`${tr("bookings.new.checkIn")} ${i + 1}`} value={h.from || ""} onChange={(e) => updateHotel(i, { from: e.target.value })} />
+                  </div>
+                  <div className={styles.field}>
+                    <label htmlFor={`hotelTo-${i}`}>{tr("bookings.new.checkOut")}</label>
+                    <input id={`hotelTo-${i}`} type="date" aria-label={`${tr("bookings.new.checkOut")} ${i + 1}`} value={h.to || ""} onChange={(e) => updateHotel(i, { to: e.target.value })} />
+                  </div>
+                  <button type="button" className={styles.removeRowBtn} aria-label={`${tr("bookings.new.remove")} ${tr("bookings.new.hotel")} ${i + 1}`} onClick={() => setHotels((prev) => prev.filter((_, idx) => idx !== i))}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </section>
+
+            <section className={styles.card}>
+              <h2 className={styles.cardTitle}><BusIcon size={14} /> {tr("bookings.new.stepVehicles")}</h2>
+              <div className={styles.programmeGrid}>
+                <div className={styles.field}>
+                  <label htmlFor="programmeVehicleType">{tr("bookings.new.vehicleType")}</label>
+                  <select id="programmeVehicleType" className={styles.select} value={vehicleType} onChange={(e) => setVehicleType(e.target.value)}>
+                    {VEHICLE_TYPES.map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmeVehicleCount">{tr("bookings.new.vehicleCount")}</label>
+                  <input id="programmeVehicleCount" type="number" min={1} value={vehicleCount} onChange={(e) => setVehicleCount(e.target.value)} />
+                </div>
+                <div className={styles.field}>
+                  <label htmlFor="programmePax">{tr("bookings.new.noOfPax")}</label>
+                  <input id="programmePax" type="number" min={1} value={programmePax} onChange={(e) => setProgrammePax(e.target.value)} />
+                </div>
+              </div>
+            </section>
+          </>
+        )}
 
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>{tr("bookings.new.stepPayment")}</h2>

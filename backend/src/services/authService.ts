@@ -52,7 +52,8 @@ export async function registerUser(
   password: string,
   name: string,
   roles: string[],
-  agentId?: string | null
+  agentId?: string | null,
+  phone?: string | null
 ) {
   const existing = await queryOne<UserRow>('SELECT id FROM users WHERE email = $1', [email]);
   if (existing) {
@@ -77,9 +78,9 @@ export async function registerUser(
   const id = uuid();
 
   await query(
-    `INSERT INTO users (id, tenant_id, email, name, password_hash, agent_id)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [id, tenantId, email, name, passwordHash, agentId || null]
+    `INSERT INTO users (id, tenant_id, email, name, password_hash, agent_id, phone)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, tenantId, email, name, passwordHash, agentId || null, phone?.trim() || null]
   );
 
   // Assign roles via junction table
@@ -92,7 +93,7 @@ export async function registerUser(
     );
   }
 
-  return { id, tenantId, email, name, roles, agentId: agentId || null, capabilities: capabilitiesFor(roles) };
+  return { id, tenantId, email, name, roles, agentId: agentId || null, phone: phone?.trim() || null, capabilities: capabilitiesFor(roles) };
 }
 
 export async function loginUser(email: string, password: string, ipAddress?: string, userAgent?: string) {
@@ -167,6 +168,7 @@ export async function loginUser(email: string, password: string, ipAddress?: str
       // "what may this user see", shared with the route gates above.
       capabilities: capabilitiesFor(user.roles),
       agentId: user.agent_id || null,
+      busId: user.bus_id || null,
       isActive: user.is_active,
       createdAt: user.created_at,
     },
@@ -296,7 +298,7 @@ export async function resetPassword(token: string, newPassword: string) {
 
 export async function getUserProfile(userId: string) {
   const user = await queryOne<any>(
-    `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id,
+    `SELECT u.id, u.tenant_id, u.email, u.name, u.agent_id, u.bus_id,
             ${ROLE_QUERY},
             u.is_active, u.created_at,
             t.name as tenant_name
@@ -318,6 +320,7 @@ export async function getUserProfile(userId: string) {
     roles: user.roles,
     capabilities: capabilitiesFor(user.roles),
     agentId: user.agent_id || null,
+    busId: user.bus_id || null,
     tenantName: user.tenant_name,
     isActive: user.is_active,
     createdAt: user.created_at,

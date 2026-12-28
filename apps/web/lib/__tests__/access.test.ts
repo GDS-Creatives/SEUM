@@ -69,6 +69,7 @@ const OPERATIONS_MANAGER = [
 
 const SUPER_ADMIN = [...COMPANY_ADMIN, "platformAdmin"];
 const DRIVER = ["driverSelfService", "driverRecordsRead"];
+const VEHICLE = ["vehicleScreen"];
 
 const labels = (caps: string[]) =>
   visibleSections(caps).flatMap((section) => section.items.map((i) => i.label));
@@ -157,6 +158,18 @@ describe("visibleSections", () => {
     expect(items).not.toContain("Fleet");
   });
 
+  it("gives a vehicle account only the Vehicle Screen (D24)", () => {
+    const items = labels(VEHICLE);
+    expect(items).toContain("Vehicle Screen");
+    expect(items).not.toContain("Trips");
+    expect(items).not.toContain("Fleet");
+    expect(items).not.toContain("Live Trips");
+    // Other roles never see the passenger screen link.
+    for (const caps of [SUPER_ADMIN, COMPANY_ADMIN, OPERATIONS_MANAGER, DRIVER]) {
+      expect(labels(caps)).not.toContain("Vehicle Screen");
+    }
+  });
+
   it("never shows a user two links to the same page", () => {
     for (const caps of [SUPER_ADMIN, COMPANY_ADMIN, OPERATIONS_MANAGER, DRIVER]) {
       const hrefs = visibleSections(caps).flatMap((s) => s.items.map((i) => i.href));
@@ -213,6 +226,14 @@ describe("canAccess", () => {
     expect(canAccess([], "/dashboard/fleet")).toBe(false);
     expect(canAccess(null, "/dashboard/fleet")).toBe(false);
   });
+
+  it("lets a vehicle account open only the vehicle screen", () => {
+    expect(canAccess(VEHICLE, "/dashboard/vehicle")).toBe(true);
+    expect(canAccess(VEHICLE, "/dashboard/fleet")).toBe(false);
+    expect(canAccess(VEHICLE, "/dashboard/trips")).toBe(false);
+    expect(canAccess(COMPANY_ADMIN, "/dashboard/vehicle")).toBe(false);
+    expect(canAccess(OPERATIONS_MANAGER, "/dashboard/vehicle")).toBe(false);
+  });
 });
 
 describe("homeFor", () => {
@@ -221,6 +242,7 @@ describe("homeFor", () => {
     expect(homeFor(COMPANY_ADMIN)).toBe("/dashboard/company");
     expect(homeFor(OPERATIONS_MANAGER)).toBe("/dashboard/operations");
     expect(homeFor(DRIVER)).toBe("/dashboard/schedules");
+    expect(homeFor(VEHICLE)).toBe("/dashboard/vehicle");
   });
 
   it("falls back to notifications for a capability-less account", () => {

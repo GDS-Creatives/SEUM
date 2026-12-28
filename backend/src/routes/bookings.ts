@@ -34,9 +34,17 @@ router.get('/waitlist', authenticate, requireRole(...BOOKING_READ), bookingContr
 router.post('/waitlist', authenticate, requireRole(...BOOKING_WRITE), bookingController.joinWaitlist);
 router.post('/waitlist/expire-offers', authenticate, requireRole(...BOOKING_WRITE), bookingController.expireWaitlistOffers);
 router.delete('/waitlist/:id', authenticate, requireRole(...BOOKING_WRITE), bookingController.removeWaitlistEntry);
+
+// D13 — temporary vehicle holds (must be registered before /:id routes)
+router.post('/vehicle-holds', authenticate, requireRole(...BOOKING_WRITE), bookingController.createVehicleHolds);
+router.get('/vehicle-holds', authenticate, requireRole(...BOOKING_READ), bookingController.listVehicleHolds);
+router.post('/vehicle-holds/:id/extend', authenticate, requireRole(...BOOKING_WRITE), bookingController.extendVehicleHold);
+router.post('/vehicle-holds/:id/release', authenticate, requireRole(...BOOKING_WRITE), bookingController.releaseVehicleHold);
+
 router.post('/', authenticate, requireRole(...BOOKING_WRITE), bookingController.createBooking);
 router.get('/', authenticate, requireRole(...BOOKING_READ), bookingController.listBookings);
 router.get('/:id', authenticate, requireRole(...BOOKING_READ), bookingController.getBooking);
+router.get('/:id/availability', authenticate, requireRole(...BOOKING_READ), bookingController.getProgrammeAvailability);
 router.get('/:id/history', authenticate, requireRole(...BOOKING_READ), bookingController.getBookingHistory);
 router.get('/:id/ticket', authenticate, requireRole(...BOOKING_READ), bookingController.downloadBookingTicket);
 router.patch('/:id', authenticate, requireRole(...BOOKING_WRITE), bookingController.updateBooking);
@@ -46,6 +54,7 @@ router.post('/:id/submit', authenticate, requireRole(...BOOKING_WRITE), bookingC
 router.post('/:id/approve', authenticate, requireRole(...SUPERVISOR_ROLES), bookingController.approveBooking);
 router.post('/:id/reject', authenticate, requireRole(...SUPERVISOR_ROLES), bookingController.rejectBooking);
 
+router.post('/:id/confirm-programme', authenticate, requireRole(...BOOKING_WRITE), bookingController.confirmProgrammeBooking);
 router.post('/:id/confirm', authenticate, requireRole(...BOOKING_WRITE), bookingController.confirmBooking);
 router.post('/:id/cancel', authenticate, requireRole(...BOOKING_WRITE), bookingController.cancelBooking);
 router.post('/:id/refund', authenticate, requireRole(...BOOKING_WRITE), bookingController.refundBooking);

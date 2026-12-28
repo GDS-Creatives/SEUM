@@ -445,6 +445,11 @@ export default function TripDetailPage() {
 t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumber || trip.id?.slice(0, 8)}</span>
         </h1>
         <div className={styles.headerRight}>
+          {trip.bookingId && (
+            <Link href={`/dashboard/bookings/${trip.bookingId}`} className={styles.editBtn}>
+              <FileText size={13} /> {t("bookings.detail.openBooking")}
+            </Link>
+          )}
           <span className={styles.typeTag}>{trip.tripType === "round" ? t("trips.detail.roundTrip") : t("trips.detail.singleTrip")}</span>
           {canModify && (
             <Link href={`/dashboard/trips/${id}/edit`} className={styles.editBtn}>

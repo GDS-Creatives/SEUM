@@ -44,8 +44,10 @@ import customerRoutes from './routes/customers';
 import bookingRoutes from './routes/bookings';
 import agentRoutes from './routes/agents';
 import agentPortalRoutes from './routes/agentPortal';
+import agentRequestRoutes from './routes/agentRequests';
 import communicationRoutes from './routes/communications';
 import gpsRoutes from './routes/gps';
+import vehicleRoutes from './routes/vehicle';
 import uploadRoutes from './routes/uploads';
 import { runReminderJob } from './services/customerCommunicationService';
 import { listTenants } from './services/authService';
@@ -107,9 +109,11 @@ app.use('/api/v1/bookings/customers', customerRoutes);
 app.use('/api/v1/bookings', bookingRoutes);
 app.use('/api/v1/agents', agentRoutes);
 app.use('/api/v1/agent', agentPortalRoutes);
+app.use('/api/v1/agent-requests', agentRequestRoutes);
 app.use('/api/v1/communications', communicationRoutes);
 app.use('/api/gps', gpsRoutes);
 app.use('/api/v1/gps', gpsRoutes);
+app.use('/api/v1/vehicle', vehicleRoutes);
 
 app.use(errorHandler);
 

@@ -423,3 +423,66 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* ─── D24: Vehicle screen account ─── */
+.screenBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+
+.screenBtn:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.screenModal {
+  max-width: 520px;
+  margin-top: 8vh;
+}
+
+.screenSubtitle {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.screenSubtitle strong {
+  color: var(--color-text-primary);
+}
+
+.screenFields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.successBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-success-light, rgba(16, 185, 129, 0.12));
+  border: 1px solid var(--color-success-border, rgba(16, 185, 129, 0.35));
+  color: var(--color-success-text, #047857);
+  font-size: 13px;
+  font-weight: 600;
+}

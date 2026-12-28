@@ -494,3 +494,106 @@
 :global([dir="rtl"]) .resultsList li button {
   text-align: right;
 }
+
+/* ─── Programme booking mode (D11) ─── */
+.typeToggle {
+  display: inline-flex;
+  gap: 8px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover, rgba(0, 0, 0, 0.04));
+}
+
+.typeBtn,
+.typeBtnActive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.typeBtnActive {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  color: var(--color-primary, #1d4ed8);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sectionHead .cardTitle {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sectionHead .secondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.programmeRow {
+  display: grid;
+  grid-template-columns: 0.9fr 1fr 0.9fr 0.9fr 1fr 0.8fr 0.9fr auto;
+  gap: 8px;
+  align-items: end;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.hotelRow {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr 1fr auto;
+  gap: 8px;
+  align-items: end;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.programmeGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 12px;
+}
+
+.removeRowBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: #dc2626;
+  cursor: pointer;
+}
+
+.removeRowBtn:hover {
+  background: #dc262618;
+}
+
+@media (max-width: 760px) {
+  .programmeRow,
+  .hotelRow,
+  .programmeGrid {
+    grid-template-columns: 1fr 1fr;
+  }
+}

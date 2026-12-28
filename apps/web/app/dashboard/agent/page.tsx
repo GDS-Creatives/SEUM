@@ -6,6 +6,7 @@ import {
   Calendar,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   CreditCard,
   Download,
@@ -15,9 +16,11 @@ import {
   Plane,
   RefreshCw,
   Receipt,
+  Send,
   User,
   Users,
   Wallet,
+  XCircle,
 } from "lucide-react";
 import { api } from "@/services/api";
 import { useLanguage, formatDate, formatDateTime, formatCurrency, formatNumber } from "@/lib/i18n";
@@ -141,7 +144,86 @@ type AgentPaymentsResult = {
   summary: { count: number; totalAmount: number };
 };
 
-type Tab = "trips" | "invoices" | "payments";
+type AgentBooking = {
+  id: string;
+  bookingReference: string | null;
+  bookingType: "seat" | "programme" | string;
+  status: string;
+  paymentStatus: string | null;
+  tripId: string | null;
+  tripNumber: string | null;
+  tripTitle: string | null;
+  groupName: string | null;
+  groupNo: string | null;
+  nusukGroupNo: string | null;
+  numberOfPassengers: number;
+  totalAmount: number;
+  paidAmount: number;
+  balance: number;
+  legsTotal: number;
+  legsAssigned: number;
+  arrivalDate: string | null;
+  departureDate: string | null;
+  flights: unknown[];
+  hotels: unknown[];
+  bookingDate: string | null;
+  notes: string | null;
+  createdAt: string;
+};
+
+type AgentRequest = {
+  id: string;
+  requestType: string;
+  status: string;
+  bookingId: string | null;
+  tripId: string | null;
+  bookingReference: string | null;
+  tripNumber: string | null;
+  payload: Record<string, any>;
+  reason: string | null;
+  decisionNote: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+};
+
+type Tab = "trips" | "bookings" | "requests" | "invoices" | "payments";
+
+function paymentStatusLabel(status: string | null, t: (key: string) => string): string {
+  switch (status) {
+    case "paid": return t("agent.payment.paid");
+    case "partial": return t("agent.payment.partial");
+    case "refunded": return t("agent.payment.refunded");
+    case "unpaid": return t("agent.payment.unpaid");
+    default: return status || "—";
+  }
+}
+
+function requestTypeLabel(type: string, t: (key: string) => string): string {
+  switch (type) {
+    case "new_booking": return t("agent.requestType.new_booking");
+    case "change_request": return t("agent.requestType.change_request");
+    default: return type;
+  }
+}
+
+function requestStatusLabel(status: string, t: (key: string) => string): string {
+  switch (status) {
+    case "pending": return t("agent.requestStatus.pending");
+    case "approved": return t("agent.requestStatus.approved");
+    case "rejected": return t("agent.requestStatus.rejected");
+    case "cancelled": return t("agent.requestStatus.cancelled");
+    default: return status;
+  }
+}
+
+function requestStatusColor(status: string): string {
+  switch (status) {
+    case "approved": return "#10b981";
+    case "rejected": return "#ef4444";
+    case "cancelled": return "#6b7280";
+    default: return "#f59e0b";
+  }
+}
 
 function statusColor(status: string): string {
   switch (status) {
@@ -168,6 +250,8 @@ export default function AgentPortalPage() {
   const { lang, t } = useLanguage();
   const [profile, setProfile] = useState<AgentProfile | null>(null);
   const [trips, setTrips] = useState<AgentTrip[]>([]);
+  const [bookings, setBookings] = useState<AgentBooking[]>([]);
+  const [requests, setRequests] = useState<AgentRequest[]>([]);
   const [invoices, setInvoices] = useState<AgentInvoice[]>([]);
   const [payments, setPayments] = useState<AgentPaymentsResult>({ data: [], summary: { count: 0, totalAmount: 0 } });
   const [loading, setLoading] = useState(true);
@@ -179,20 +263,38 @@ export default function AgentPortalPage() {
   const [openInvoices, setOpenInvoices] = useState<Set<string>>(new Set());
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [requestForm, setRequestForm] = useState({
+    requestType: "new_booking",
+    groupName: "",
+    groupNo: "",
+    noOfPax: "",
+    vehicleType: "Bus",
+    bookingId: "",
+    tripId: "",
+    reason: "",
+    notes: "",
+  });
+  const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [requestError, setRequestError] = useState("");
+  const [requestSuccess, setRequestSuccess] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     setActionError("");
     try {
-      const [profileRes, tripsRes, invoicesRes, paymentsRes] = await Promise.all([
+      const [profileRes, tripsRes, invoicesRes, paymentsRes, bookingsRes, requestsRes] = await Promise.all([
         api.get<AgentProfile>("/agent/me"),
         api.get<AgentTrip[]>("/agent/me/trips"),
         api.get<AgentInvoice[]>("/agent/me/invoices?pageSize=100"),
         api.get<AgentPaymentsResult>("/agent/me/payments"),
+        api.get<AgentBooking[]>("/agent/me/bookings"),
+        api.get<AgentRequest[]>("/agent/me/requests"),
       ]);
       setProfile(profileRes);
       setTrips(Array.isArray(tripsRes) ? tripsRes : []);
+      setBookings(Array.isArray(bookingsRes) ? bookingsRes : []);
+      setRequests(Array.isArray(requestsRes) ? requestsRes : []);
       setInvoices(Array.isArray(invoicesRes) ? invoicesRes : []);
       setPayments(paymentsRes && Array.isArray(paymentsRes.data) ? paymentsRes : { data: [], summary: { count: 0, totalAmount: 0 } });
     } catch (err: any) {
@@ -288,6 +390,92 @@ export default function AgentPortalPage() {
     }
   };
 
+  const downloadConfirmation = async (tripId: string, key: string, fallbackName: string) => {
+    setActionError("");
+    setDownloading(key);
+    try {
+      await api.download(`/agent/me/trips/${tripId}/confirmation/pdf`, fallbackName);
+    } catch (err: any) {
+      setActionError(err?.message || t("agent.failed"));
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const submitRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRequestError("");
+    setRequestSuccess("");
+    const isNew = requestForm.requestType === "new_booking";
+    if (isNew && !requestForm.groupName.trim()) {
+      setRequestError(t("agent.requests.groupRequired"));
+      return;
+    }
+    if (!isNew && !requestForm.bookingId && !requestForm.tripId) {
+      setRequestError(t("agent.requests.targetRequired"));
+      return;
+    }
+    if (!isNew && !requestForm.reason.trim() && !requestForm.notes.trim()) {
+      setRequestError(t("agent.requests.changeRequired"));
+      return;
+    }
+    setSubmittingRequest(true);
+    try {
+      const body = isNew
+        ? {
+            requestType: "new_booking",
+            payload: {
+              bookingType: "programme",
+              groupName: requestForm.groupName.trim(),
+              groupNo: requestForm.groupNo.trim() || undefined,
+              noOfPax: requestForm.noOfPax ? Number(requestForm.noOfPax) : undefined,
+              vehicleType: requestForm.vehicleType || undefined,
+              notes: requestForm.notes.trim() || undefined,
+            },
+          }
+        : {
+            requestType: "change_request",
+            bookingId: requestForm.bookingId || undefined,
+            tripId: requestForm.tripId || undefined,
+            reason: requestForm.reason.trim() || requestForm.notes.trim(),
+            payload: { changes: requestForm.notes.trim() || requestForm.reason.trim() },
+          };
+      const created = await api.post<AgentRequest>("/agent/me/requests", body);
+      setRequests((prev) => (created && created.id ? [created, ...prev] : prev));
+      setRequestForm({
+        requestType: requestForm.requestType,
+        groupName: "",
+        groupNo: "",
+        noOfPax: "",
+        vehicleType: "Bus",
+        bookingId: "",
+        tripId: "",
+        reason: "",
+        notes: "",
+      });
+      setRequestSuccess(t("agent.requests.submitted"));
+      if (!created || !created.id) {
+        const refreshed = await api.get<AgentRequest[]>("/agent/me/requests");
+        setRequests(Array.isArray(refreshed) ? refreshed : []);
+      }
+    } catch (err: any) {
+      setRequestError(err?.message || t("agent.failed"));
+    } finally {
+      setSubmittingRequest(false);
+    }
+  };
+
+  const cancelRequest = async (request: AgentRequest) => {
+    setRequestError("");
+    setRequestSuccess("");
+    try {
+      const updated = await api.post<AgentRequest>(`/agent/me/requests/${request.id}/cancel`, {});
+      setRequests((prev) => prev.map((r) => (r.id === request.id ? { ...r, ...updated } : r)));
+    } catch (err: any) {
+      setRequestError(err?.message || t("agent.failed"));
+    }
+  };
+
   if (loading) {
     return (
       <div className={styles.page}>
@@ -367,6 +555,22 @@ export default function AgentPortalPage() {
         </button>
         <button
           role="tab"
+          aria-selected={tab === "bookings"}
+          className={`${styles.tab} ${tab === "bookings" ? styles.tabActive : ""}`}
+          onClick={() => setTab("bookings")}
+        >
+          <FileText size={15} /> {t("agent.tabs.bookings")} ({bookings.length})
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "requests"}
+          className={`${styles.tab} ${tab === "requests" ? styles.tabActive : ""}`}
+          onClick={() => setTab("requests")}
+        >
+          <ClipboardList size={15} /> {t("agent.tabs.requests")} ({requests.length})
+        </button>
+        <button
+          role="tab"
           aria-selected={tab === "invoices"}
           className={`${styles.tab} ${tab === "invoices" ? styles.tabActive : ""}`}
           onClick={() => setTab("invoices")}
@@ -429,6 +633,23 @@ export default function AgentPortalPage() {
                     )}
                   </div>
 
+                  <div className={styles.actions}>
+                    <button
+                      className={styles.actionBtn}
+                      onClick={() =>
+                        downloadConfirmation(
+                          trip.id,
+                          `confirm:${trip.id}`,
+                          `confirmation-${trip.tripNumber || trip.id.slice(0, 8)}.pdf`,
+                        )
+                      }
+                      disabled={downloading === `confirm:${trip.id}`}
+                    >
+                      <Download size={14} />
+                      {downloading === `confirm:${trip.id}` ? t("agent.leg.downloading") : t("agent.trips.confirmationPdf")}
+                    </button>
+                  </div>
+
                   {trip.legs.length === 0 ? (
                     <div className={styles.muted}>{t("agent.trips.noLegs")}</div>
                   ) : (
@@ -452,6 +673,264 @@ export default function AgentPortalPage() {
                         </div>
                       )}
                     </>
+                  )}
+                </article>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {tab === "bookings" && (
+        <section className={styles.section}>
+          {bookings.length === 0 ? (
+            <div className={styles.empty}>
+              <FileText size={32} />
+              <p>{t("agent.bookings.empty")}</p>
+            </div>
+          ) : (
+            bookings.map((booking) => (
+              <article key={booking.id} className={styles.card}>
+                <div className={styles.cardHead}>
+                  <div className={styles.tripHead}>
+                    <span className={styles.tripNumber}>{booking.bookingReference || booking.id.slice(0, 8)}</span>
+                    <span className={styles.mutedInline}>
+                      {booking.bookingType === "programme" ? t("agent.bookings.programme") : t("agent.bookings.seat")}
+                    </span>
+                    {booking.tripNumber && <span className={styles.mutedInline}>· {booking.tripNumber}</span>}
+                  </div>
+                  <span className={styles.badge} style={{ backgroundColor: statusColor(booking.status) }}>
+                    {t(`agent.status.${booking.status}`)}
+                  </span>
+                </div>
+
+                <div className={styles.metaRow}>
+                  {booking.groupName && (
+                    <span className={styles.metaItem}>
+                      <Users size={14} /> {t("agent.bookings.group")}: {booking.groupName}
+                      {booking.groupNo ? ` (${booking.groupNo})` : ""}
+                    </span>
+                  )}
+                  <span className={styles.metaItem}>
+                    <Bus size={14} /> {t("agent.bookings.legsAssigned")}: {booking.legsAssigned}/{booking.legsTotal}
+                  </span>
+                  {booking.arrivalDate && (
+                    <span className={styles.metaItem}>
+                      <Calendar size={14} /> {t("agent.bookings.arrival")}: {formatDate(booking.arrivalDate, lang)}
+                    </span>
+                  )}
+                  {booking.departureDate && (
+                    <span className={styles.metaItem}>
+                      <Calendar size={14} /> {t("agent.bookings.departure")}: {formatDate(booking.departureDate, lang)}
+                    </span>
+                  )}
+                  <span className={styles.metaItem}>
+                    <Users size={14} /> {t("agent.trips.pax")}: {booking.numberOfPassengers}
+                  </span>
+                </div>
+
+                <div className={styles.metaRow}>
+                  <span className={styles.metaItem}>
+                    {t("agent.invoices.total")}: <strong>{formatCurrency(booking.totalAmount, lang)}</strong>
+                  </span>
+                  <span className={styles.metaItem}>
+                    {t("agent.invoices.paid")}: {formatCurrency(booking.paidAmount, lang)}
+                  </span>
+                  <span className={styles.metaItem}>
+                    {t("agent.invoices.balance")}: <strong>{formatCurrency(booking.balance, lang)}</strong>
+                  </span>
+                  <span className={styles.metaItem}>
+                    {t("agent.bookings.payment")}: {paymentStatusLabel(booking.paymentStatus, t)}
+                  </span>
+                </div>
+
+                {booking.tripId && (
+                  <div className={styles.actions}>
+                    <button
+                      className={styles.actionBtn}
+                      onClick={() =>
+                        downloadConfirmation(
+                          booking.tripId as string,
+                          `booking:${booking.id}`,
+                          `confirmation-${booking.tripNumber || booking.bookingReference || booking.id.slice(0, 8)}.pdf`,
+                        )
+                      }
+                      disabled={downloading === `booking:${booking.id}`}
+                    >
+                      <Download size={14} />
+                      {downloading === `booking:${booking.id}` ? t("agent.leg.downloading") : t("agent.trips.confirmationPdf")}
+                    </button>
+                  </div>
+                )}
+              </article>
+            ))
+          )}
+        </section>
+      )}
+
+      {tab === "requests" && (
+        <section className={styles.section}>
+          <form className={styles.card} onSubmit={submitRequest}>
+            <h3 className={styles.detailTitle}>{t("agent.requests.new")}</h3>
+            <div className={styles.formGrid}>
+              <label className={styles.field}>
+                <span>{t("agent.requests.type")}</span>
+                <select
+                  value={requestForm.requestType}
+                  onChange={(e) => setRequestForm({ ...requestForm, requestType: e.target.value })}
+                >
+                  <option value="new_booking">{t("agent.requestType.new_booking")}</option>
+                  <option value="change_request">{t("agent.requestType.change_request")}</option>
+                </select>
+              </label>
+              {requestForm.requestType === "new_booking" ? (
+                <>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.groupName")}</span>
+                    <input
+                      value={requestForm.groupName}
+                      onChange={(e) => setRequestForm({ ...requestForm, groupName: e.target.value })}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.groupNo")}</span>
+                    <input
+                      value={requestForm.groupNo}
+                      onChange={(e) => setRequestForm({ ...requestForm, groupNo: e.target.value })}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.pax")}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={requestForm.noOfPax}
+                      onChange={(e) => setRequestForm({ ...requestForm, noOfPax: e.target.value })}
+                    />
+                  </label>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.vehicleType")}</span>
+                    <select
+                      value={requestForm.vehicleType}
+                      onChange={(e) => setRequestForm({ ...requestForm, vehicleType: e.target.value })}
+                    >
+                      {["Bus", "Coaster", "Hiace", "Staria", "GMC", "Sedan"].map((v) => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.booking")}</span>
+                    <select
+                      value={requestForm.bookingId}
+                      onChange={(e) => setRequestForm({ ...requestForm, bookingId: e.target.value })}
+                    >
+                      <option value="">{t("agent.requests.selectBooking")}</option>
+                      {bookings.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.bookingReference || b.id.slice(0, 8)}{b.groupName ? ` — ${b.groupName}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className={styles.field}>
+                    <span>{t("agent.requests.trip")}</span>
+                    <select
+                      value={requestForm.tripId}
+                      onChange={(e) => setRequestForm({ ...requestForm, tripId: e.target.value })}
+                    >
+                      <option value="">{t("agent.requests.selectTrip")}</option>
+                      {trips.map((tr) => (
+                        <option key={tr.id} value={tr.id}>
+                          {tr.tripNumber || tr.id.slice(0, 8)}{tr.tripTitle ? ` — ${tr.tripTitle}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+            <label className={styles.field}>
+              <span>{requestForm.requestType === "new_booking" ? t("agent.requests.notes") : t("agent.requests.changes")}</span>
+              <textarea
+                rows={2}
+                value={requestForm.notes}
+                onChange={(e) => setRequestForm({ ...requestForm, notes: e.target.value })}
+              />
+            </label>
+            {requestForm.requestType === "change_request" && (
+              <label className={styles.field}>
+                <span>{t("agent.requests.reason")}</span>
+                <input
+                  value={requestForm.reason}
+                  onChange={(e) => setRequestForm({ ...requestForm, reason: e.target.value })}
+                />
+              </label>
+            )}
+            {requestError && <div className={styles.error}>{requestError}</div>}
+            {requestSuccess && <div className={styles.success}>{requestSuccess}</div>}
+            <div className={styles.actions}>
+              <button type="submit" className={styles.primaryBtn} disabled={submittingRequest}>
+                <Send size={14} />
+                {submittingRequest ? t("agent.requests.submitting") : t("agent.requests.submit")}
+              </button>
+            </div>
+          </form>
+
+          {requests.length === 0 ? (
+            <div className={styles.empty}>
+              <ClipboardList size={32} />
+              <p>{t("agent.requests.empty")}</p>
+            </div>
+          ) : (
+            requests.map((request) => {
+              const detail = typeof request.payload?.changes === "string" && request.payload.changes
+                ? request.payload.changes
+                : request.payload?.notes || request.reason || "";
+              return (
+                <article key={request.id} className={styles.card}>
+                  <div className={styles.cardHead}>
+                    <div className={styles.tripHead}>
+                      <span className={styles.tripNumber}>{requestTypeLabel(request.requestType, t)}</span>
+                      <span className={styles.mutedInline}>{formatDate(request.createdAt, lang)}</span>
+                    </div>
+                    <span className={styles.badge} style={{ backgroundColor: requestStatusColor(request.status) }}>
+                      {requestStatusLabel(request.status, t)}
+                    </span>
+                  </div>
+                  <div className={styles.metaRow}>
+                    {request.bookingReference && (
+                      <span className={styles.metaItem}>{t("agent.requests.booking")}: {request.bookingReference}</span>
+                    )}
+                    {request.tripNumber && (
+                      <span className={styles.metaItem}>{t("agent.requests.trip")}: {request.tripNumber}</span>
+                    )}
+                    {request.payload?.groupName && (
+                      <span className={styles.metaItem}>
+                        {t("agent.requests.groupName")}: {String(request.payload.groupName)}
+                      </span>
+                    )}
+                    {request.payload?.noOfPax && (
+                      <span className={styles.metaItem}>
+                        {t("agent.requests.pax")}: {String(request.payload.noOfPax)}
+                      </span>
+                    )}
+                  </div>
+                  {detail && <div className={styles.muted}>{detail}</div>}
+                  {request.decisionNote && (
+                    <div className={styles.muted}>
+                      {t("agent.requests.decisionNote")}: {request.decisionNote}
+                    </div>
+                  )}
+                  {request.status === "pending" && (
+                    <div className={styles.actions}>
+                      <button className={styles.actionBtn} onClick={() => cancelRequest(request)}>
+                        <XCircle size={14} /> {t("agent.requests.cancel")}
+                      </button>
+                    </div>
                   )}
                 </article>
               );

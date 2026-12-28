@@ -4,9 +4,9 @@ import Link from "next/link";
 import {
   ArrowLeft, Phone, Mail, Building2, CalendarDays, Clock, Route as RouteIcon,
   Bus, Armchair, Download, CheckCircle2, XCircle, RotateCcw, X, User, Send, MailX, MailCheck,
-  ShieldCheck, FileText, History, Edit3, Save, AlertTriangle, Clock3, Check,
+  ShieldCheck, FileText, History, Edit3, Save, AlertTriangle, Clock3, Check, Plane, Hotel,
 } from "lucide-react";
-import { bookingService, downloadBookingTicket, type Booking, type CommunicationLogEntry, type CommunicationType, type BookingHistoryEntry } from "@/services/bookings";
+import { bookingService, vehicleHoldService, downloadBookingTicket, type Booking, type CommunicationLogEntry, type CommunicationType, type BookingHistoryEntry, type ProgrammeAvailability, type ProgrammeLegAvailability, type VehicleHold } from "@/services/bookings";
 import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
 import styles from "./page.module.css";
 
@@ -63,6 +63,30 @@ function fmtTime(t: string | null) {
   return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
+const AVAILABILITY_LABEL_KEYS: Record<string, string> = {
+  available: "bookings.detail.availAvailable",
+  partly_available: "bookings.detail.availPartly",
+  needs_partner: "bookings.detail.availNeedsPartner",
+  not_available: "bookings.detail.availNotAvailable",
+};
+
+const AVAILABILITY_COLORS: Record<string, string> = {
+  available: "#059669",
+  partly_available: "#f59e0b",
+  needs_partner: "#7c3aed",
+  not_available: "#dc2626",
+};
+
+function formatCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
 function getUserRoles(): string[] {
   if (typeof window === "undefined") return [];
   try {
@@ -99,12 +123,43 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
   const [savingPrice, setSavingPrice] = useState(false);
   const [userRoles, setUserRoles] = useState<string[]>([]);
 
+  // D11/D12/D13 — programme booking actions
+  const [availability, setAvailability] = useState<ProgrammeAvailability | null>(null);
+  const [availLoading, setAvailLoading] = useState(false);
+  const [holds, setHolds] = useState<VehicleHold[]>([]);
+  const [holding, setHolding] = useState(false);
+  const [holdError, setHoldError] = useState("");
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [shortageMessages, setShortageMessages] = useState<string[]>([]);
+  const [showOverride, setShowOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [confirmingProgramme, setConfirmingProgramme] = useState(false);
+
+  const isProgrammeBooking = booking?.bookingType === "programme";
+
   useEffect(() => {
     setUserRoles(getUserRoles());
   }, []);
 
   const isSupervisor = userRoles.some((r) => ["company_admin", "operations_manager", "super_admin"].includes(r));
   const isPlanning = userRoles.some((r) => ["operations_manager", "fleet_manager", "company_admin", "super_admin"].includes(r));
+
+  // 1-second tick for active hold countdowns.
+  useEffect(() => {
+    if (!isProgrammeBooking) return;
+    const timer = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isProgrammeBooking]);
+
+  // Load vehicle holds for programme bookings.
+  useEffect(() => {
+    if (!isProgrammeBooking) return;
+    let mounted = true;
+    vehicleHoldService.list(params.id)
+      .then((rows) => { if (mounted) setHolds(Array.isArray(rows) ? rows : []); })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, [params.id, isProgrammeBooking, booking?.id]);
 
   useEffect(() => {
     bookingService.get(params.id)
@@ -261,6 +316,116 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
     setDownloading(false);
   }
 
+  // ─── D11/D12/D13 programme actions ───
+
+  async function checkProgrammeAvailability() {
+    setAvailLoading(true);
+    setActionError("");
+    setActionMsg("");
+    try {
+      const result = await bookingService.programmeAvailability(params.id);
+      setAvailability(result);
+    } catch (err) {
+      setActionError((err as Error).message || t("bookings.detail.availErrors"));
+    }
+    setAvailLoading(false);
+  }
+
+  async function holdVehicles() {
+    setHolding(true);
+    setHoldError("");
+    setActionError("");
+    setActionMsg("");
+    try {
+      let source = availability?.legs;
+      if (!source || source.length === 0) {
+        const result = await bookingService.programmeAvailability(params.id);
+        setAvailability(result);
+        source = result.legs;
+      }
+      const legs = (source || []).map((leg, idx) => ({
+        leg_label: `${t("bookings.detail.legLabel")} ${leg.index != null ? leg.index + 1 : idx + 1}${leg.routeType ? ` · ${leg.routeType}` : ""}`,
+        leg_date: leg.legDate,
+        departure_time: leg.departureTime,
+        arrival_time: leg.arrivalTime,
+        vehicle_type: leg.vehicleType,
+        vehicle_count: Math.max(1, Number(leg.requiredVehicles) || 1),
+      }));
+      if (legs.length === 0) { setHolding(false); return; }
+      const created = await vehicleHoldService.create({ booking_id: params.id, legs });
+      setHolds((prev) => [...created, ...prev]);
+      setNowTick(Date.now());
+      setActionMsg(t("bookings.detail.holdCreated"));
+    } catch (err) {
+      setHoldError((err as Error).message || t("bookings.detail.holdCreated"));
+    }
+    setHolding(false);
+  }
+
+  async function extendHold(id: string) {
+    setHoldError("");
+    setActionError("");
+    setActionMsg("");
+    try {
+      const updated = await vehicleHoldService.extend(id);
+      setHolds((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setNowTick(Date.now());
+      setActionMsg(t("bookings.detail.holdExtended"));
+    } catch (err) {
+      setHoldError((err as Error).message || t("bookings.detail.holdExtended"));
+    }
+  }
+
+  async function releaseHold(id: string) {
+    setHoldError("");
+    setActionError("");
+    setActionMsg("");
+    try {
+      const updated = await vehicleHoldService.release(id);
+      setHolds((prev) => prev.map((h) => (h.id === id ? updated : h)));
+      setActionMsg(t("bookings.detail.holdReleased"));
+    } catch (err) {
+      setHoldError((err as Error).message || t("bookings.detail.holdReleased"));
+    }
+  }
+
+  async function confirmProgramme(override?: string) {
+    setConfirmingProgramme(true);
+    setActionError("");
+    setActionMsg("");
+    setShortageMessages([]);
+    try {
+      const updated = await bookingService.confirmProgramme(params.id, override);
+      setBooking(updated);
+      setShowOverride(false);
+      setOverrideReason("");
+      setActionMsg(t("bookings.detail.programmeConfirmed"));
+      fetchHistory(params.id);
+      try {
+        const refreshed = await vehicleHoldService.list(params.id);
+        setHolds(Array.isArray(refreshed) ? refreshed : []);
+      } catch {}
+    } catch (err: any) {
+      const details: { field?: string; message: string }[] = Array.isArray(err?.details) ? err.details : [];
+      if (err?.status === 409 && details.length > 0) {
+        setShortageMessages(details.map((d) => d.message).filter(Boolean));
+        setShowOverride(true);
+      } else {
+        setActionError(err?.message || t("bookings.detail.programmeConfirmErrors"));
+      }
+    }
+    setConfirmingProgramme(false);
+  }
+
+  function confirmProgrammeWithOverride() {
+    const reason = overrideReason.trim();
+    if (!reason) {
+      setActionError(t("bookings.detail.programmeOverrideRequired"));
+      return;
+    }
+    confirmProgramme(reason);
+  }
+
   if (loading) return <div className={styles.page}><div className={styles.loading}>{t("bookings.detail.loading")}</div></div>;
   if (error || !booking) {
     return (
@@ -278,6 +443,14 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
   const canApproveReject = ["pending_approval", "pending"].includes(booking.status) && isSupervisor;
   const showSupervisorPanel = (booking.status === "pending_approval" || booking.status === "pending") && isSupervisor;
   const showPlanningHint = booking.status === "approved" && isPlanning;
+  const isProgramme = booking.bookingType === "programme";
+  const programmeJson = (booking.programmeJson || {}) as Record<string, any>;
+  const linkedTripId = booking.tripId || booking.trip?.id || null;
+  const canConfirmProgramme = isProgramme && ["draft", "pending", "pending_approval"].includes(booking.status);
+  const programmeFlights = Array.isArray(booking.flights) ? booking.flights : [];
+  const programmeHotels = Array.isArray(booking.hotels) ? booking.hotels : [];
+  const programmeVehicleType = programmeJson.vehicleType || programmeJson.vehicle_type || "—";
+  const programmeVehicleCount = programmeJson.vehicleCount ?? programmeJson.vehicle_count ?? "—";
 
   return (
     <div className={styles.page}>
@@ -287,6 +460,11 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
         <div>
           <div className={styles.titleRow}>
             <h1 className={styles.monoRef}>{booking.bookingReference}</h1>
+            {isProgramme && (
+              <span className={styles.statusBadge} style={{ background: "#eef2ff", color: "#3730a3" }}>
+                {t("bookings.detail.programme")}
+              </span>
+            )}
             <span className={styles.statusBadge} style={statusStyle(STATUS_COLORS, booking.status)}>{booking.status.replace('_', ' ')}</span>
             <span className={styles.statusBadge} style={statusStyle(PAYMENT_COLORS, booking.paymentStatus)}>{t("bookings.detail.paymentPrefix")} {booking.paymentStatus}</span>
             <span className={styles.statusBadge} style={statusStyle(CHANNEL_COLORS, (booking as any).channel || 'internal')}>{t("bookings.detail.channelPrefix")} {String((booking as any).channel || 'internal').replace('_',' ')}</span>
@@ -310,10 +488,20 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
               </button>
             </>
           )}
-          {canConfirm && !canApproveReject && (
+          {canConfirm && !canApproveReject && !isProgramme && (
             <button className={styles.actionBtn} onClick={confirmBooking} disabled={acting}>
               <CheckCircle2 size={14} /> {t("bookings.detail.confirm")}
             </button>
+          )}
+          {canConfirmProgramme && (
+            <button className={styles.actionBtn} onClick={() => confirmProgramme()} disabled={confirmingProgramme || acting} style={{ background: "#059669", color: "#fff", borderColor: "#059669" }}>
+              <CheckCircle2 size={14} /> {confirmingProgramme ? t("bookings.detail.confirmingProgramme") : t("bookings.detail.confirmProgramme")}
+            </button>
+          )}
+          {isProgramme && linkedTripId && (
+            <Link href={`/dashboard/trips/${linkedTripId}`} className={styles.actionBtn} style={{ textDecoration: "none" }}>
+              <RouteIcon size={14} /> {t("bookings.detail.openTripBtn")}
+            </Link>
           )}
           {canCancel && (
             <button className={`${styles.actionBtn} ${styles.dangerBtn}`} onClick={() => { setActionError(""); setCancelOpen(true); }} disabled={acting}>
@@ -340,6 +528,244 @@ export default function BookingDetailPage({ params }: { params: { id: string } }
 
       {actionError && <div className={styles.error}>{actionError}</div>}
       {actionMsg && <div className={styles.success}>{actionMsg}</div>}
+
+      {/* D11/D12/D13 — Programme details, availability check, holds, confirm */}
+      {isProgramme && (
+        <section className={styles.card}>
+          <h2 className={styles.cardTitle}><Plane size={14} /> {t("bookings.detail.programmeTitle")}</h2>
+          <div className={styles.detailList}>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.groupName")}</span>
+              <span className={styles.detailValue}>{booking.groupName || "—"}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.groupNo")}</span>
+              <span className={styles.detailValue}>{booking.groupNo || "—"}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.nusukGroupNo")}</span>
+              <span className={styles.detailValue}>{booking.nusukGroupNo || "—"}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.supervisorName")}</span>
+              <span className={styles.detailValue}>{booking.supervisorName || "—"}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.supervisorPhone")}</span>
+              <span className={styles.detailValue}>{booking.supervisorPhone || "—"}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.vehiclesLabel")}</span>
+              <span className={styles.detailValue}>{programmeVehicleType} × {programmeVehicleCount} · {formatNumber(booking.numberOfPassengers, lang)} {t("bookings.detail.passengers")}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.legsAssigned")}</span>
+              <span className={styles.detailValue}>{booking.legsAssigned ?? 0}/{booking.legsTotal ?? 0}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.arrivalDate")}</span>
+              <span className={styles.detailValue}>{formatDate(booking.arrivalDate, lang)}</span>
+            </div>
+            <div className={styles.detailRow}>
+              <span className={styles.detailLabel}>{t("bookings.detail.departureDate")}</span>
+              <span className={styles.detailValue}>{formatDate(booking.departureDate, lang)}</span>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 14 }}>
+            <h3 className={styles.cardTitle} style={{ marginBottom: 6 }}>{t("bookings.detail.flightsTitle")}</h3>
+            {programmeFlights.length === 0 ? (
+              <p className={styles.emptyText}>{t("bookings.detail.noFlights")}</p>
+            ) : (
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>{t("bookings.new.flightNo")}</th>
+                    <th>{t("bookings.new.airline")}</th>
+                    <th>{t("bookings.new.from")} → {t("bookings.new.to")}</th>
+                    <th>{t("bookings.new.date")}</th>
+                    <th>{t("bookings.new.time")}</th>
+                    <th>{t("bookings.new.flightType")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {programmeFlights.map((f, i) => (
+                    <tr key={i}>
+                      <td>{f.flightNo || "—"}</td>
+                      <td>{f.airline || "—"}</td>
+                      <td>{f.from || "—"} → {f.to || "—"}</td>
+                      <td>{f.date || "—"}</td>
+                      <td>{f.time || "—"}</td>
+                      <td>{f.flightType === "departure" ? t("bookings.new.flightDeparture") : f.flightType === "arrival" ? t("bookings.new.flightArrival") : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div style={{ marginTop: 14 }}>
+            <h3 className={styles.cardTitle} style={{ marginBottom: 6 }}><Hotel size={14} /> {t("bookings.detail.hotelsTitle")}</h3>
+            {programmeHotels.length === 0 ? (
+              <p className={styles.emptyText}>{t("bookings.detail.noHotels")}</p>
+            ) : (
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>{t("bookings.new.city")}</th>
+                    <th>{t("bookings.new.hotel")}</th>
+                    <th>{t("bookings.new.fromDate")}</th>
+                    <th>{t("bookings.new.toDate")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {programmeHotels.map((h, i) => (
+                    <tr key={i}>
+                      <td>{h.city || "—"}</td>
+                      <td>{h.hotel || "—"}</td>
+                      <td>{h.from || "—"}</td>
+                      <td>{h.to || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 16 }}>
+            <button className={styles.actionBtn} onClick={checkProgrammeAvailability} disabled={availLoading}>
+              <Bus size={14} /> {availLoading ? t("bookings.detail.checkingAvailability") : t("bookings.detail.checkAvailability")}
+            </button>
+            <button className={styles.actionBtn} onClick={holdVehicles} disabled={holding}>
+              <Clock size={14} /> {holding ? t("bookings.detail.holding") : t("bookings.detail.holdVehicles")}
+            </button>
+          </div>
+
+          {availability && (
+            <div style={{ marginTop: 16 }}>
+              <h3 className={styles.cardTitle} style={{ marginBottom: 8 }}>{t("bookings.detail.availTitle")}</h3>
+              {availability.ok && <div className={styles.success}>{t("bookings.detail.availAllOk")}</div>}
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {availability.legs.map((leg: ProgrammeLegAvailability, idx: number) => (
+                  <div
+                    key={idx}
+                    data-testid={`availability-leg-${idx}`}
+                    style={{ border: "1px solid var(--color-border)", borderRadius: 10, padding: "10px 12px" }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+                      <strong>
+                        {t("bookings.detail.legLabel")} {idx + 1} · {leg.legDate}
+                        {leg.departureTime ? ` ${leg.departureTime}` : ""}
+                        {leg.routeType ? ` · ${leg.routeType}` : ""}
+                        {leg.vehicleType ? ` · ${leg.vehicleType}` : ""}
+                      </strong>
+                      <span className={styles.statusBadge} style={statusStyle(AVAILABILITY_COLORS, leg.status)}>
+                        {t(AVAILABILITY_LABEL_KEYS[leg.status] || leg.status)}
+                      </span>
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: 12.5, color: "#374151", display: "flex", flexWrap: "wrap", gap: 12 }}>
+                      <span>
+                        {t("bookings.detail.availVehicles")}: {leg.vehiclesAvailable}/{leg.requiredVehicles}
+                        {leg.vehiclesShort > 0 ? ` (${t("bookings.detail.availShort")}: ${leg.vehiclesShort})` : ""}
+                      </span>
+                      <span>
+                        {t("bookings.detail.availDrivers")}: {leg.driversAvailable}/{leg.requiredVehicles}
+                        {leg.driversShort > 0 ? ` (${t("bookings.detail.availShort")}: ${leg.driversShort})` : ""}
+                      </span>
+                    </div>
+                    {leg.reason && <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "#b45309" }}>{leg.reason}</p>}
+                    {leg.alternatives.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "#4b5563" }}>{t("bookings.detail.availAlternatives")}:</span>
+                        <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12.5, color: "#374151" }}>
+                          {leg.alternatives.map((alt, ai) => <li key={ai}>{alt.label}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showOverride && (
+            <div
+              role="alert"
+              style={{ marginTop: 14, padding: 12, borderRadius: 10, border: "1px solid #fca5a5", background: "#fef2f2" }}
+            >
+              <h3 style={{ margin: "0 0 6px", fontSize: 14, color: "#991b1b", display: "flex", alignItems: "center", gap: 6 }}>
+                <AlertTriangle size={14} /> {t("bookings.detail.programmeShortageTitle")}
+              </h3>
+              <ul style={{ margin: "0 0 8px", paddingLeft: 18, fontSize: 12.5, color: "#7f1d1d" }}>
+                {shortageMessages.map((msg, i) => <li key={i}>{msg}</li>)}
+              </ul>
+              <p style={{ margin: "0 0 8px", fontSize: 12.5, color: "#7f1d1d" }}>{t("bookings.detail.programmeOverrideHint")}</p>
+              <div className={styles.field} style={{ marginBottom: 8 }}>
+                <label htmlFor="programmeOverrideReason">{t("bookings.detail.programmeOverrideLabel")}</label>
+                <textarea
+                  id="programmeOverrideReason"
+                  rows={3}
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder={t("bookings.detail.programmeOverridePh")}
+                />
+              </div>
+              <button className={styles.primaryBtn} onClick={confirmProgrammeWithOverride} disabled={confirmingProgramme}>
+                {confirmingProgramme ? t("bookings.detail.confirmingProgramme") : t("bookings.detail.programmeOverrideBtn")}
+              </button>
+            </div>
+          )}
+
+          {holds.length > 0 && (
+            <div style={{ marginTop: 16 }}>
+              <h3 className={styles.cardTitle} style={{ marginBottom: 8 }}><Clock size={14} /> {t("bookings.detail.holdsTitle")}</h3>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {holds.map((h) => {
+                  const msLeft = h.expiresAt ? new Date(h.expiresAt).getTime() - nowTick : 0;
+                  const secsLeft = Math.max(0, Math.floor(msLeft / 1000));
+                  const isActive = h.status === "active" && secsLeft > 0;
+                  return (
+                    <div
+                      key={h.id}
+                      data-testid={`hold-${h.id}`}
+                      style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, border: "1px solid var(--color-border)", borderRadius: 8, padding: "8px 10px", fontSize: 12.5 }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{h.legLabel || t("bookings.detail.legLabel")}</span>
+                      <span>
+                        {h.legDate}
+                        {h.departureTime ? ` ${h.departureTime}` : ""}
+                        {h.arrivalTime ? `–${h.arrivalTime}` : ""}
+                      </span>
+                      <span>{h.vehicleType || "—"} × {h.vehicleCount}</span>
+                      {h.status === "active" ? (
+                        isActive ? (
+                          <span style={{ color: "#b45309", fontWeight: 600 }}>
+                            {t("bookings.detail.holdExpiresIn")} {formatCountdown(secsLeft)}
+                          </span>
+                        ) : (
+                          <span style={{ color: "#dc2626", fontWeight: 600 }}>{t("bookings.detail.holdExpired")}</span>
+                        )
+                      ) : (
+                        <span style={{ color: h.status === "confirmed" ? "#059669" : "#6b7280", fontWeight: 600 }}>
+                          {h.status === "confirmed" ? t("bookings.detail.holdConfirmed") : h.status}
+                        </span>
+                      )}
+                      {isActive && (
+                        <>
+                          <button className={styles.actionBtn} onClick={() => extendHold(h.id)}>{t("bookings.detail.holdExtend")}</button>
+                          <button className={styles.actionBtn} onClick={() => releaseHold(h.id)}>{t("bookings.detail.holdRelease")}</button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {holdError && <div className={styles.error} style={{ marginTop: 10 }}>{holdError}</div>}
+        </section>
+      )}
 
       {/* Supervisor review panel — Phase 7.6 */}
       {showSupervisorPanel && (

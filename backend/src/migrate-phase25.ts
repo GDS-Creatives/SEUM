@@ -18,6 +18,8 @@ import { pool } from './db';
  *  - D28 driver daily vehicle check: vehicle_checks.
  *  - D23 work orders / programme confirmations + message log: leg_documents,
  *    leg_message_log.
+ *  - D9 agent portal: agent_requests (new booking / change requests for the
+ *    office to approve).
  */
 export const PHASE25_TABLES = [
   'trip_templates',
@@ -28,6 +30,7 @@ export const PHASE25_TABLES = [
   'vehicle_checks',
   'leg_documents',
   'leg_message_log',
+  'agent_requests',
 ] as const;
 
 async function run() {
@@ -162,6 +165,8 @@ async function run() {
 
       -- D24 / D26: vehicle screen account + GPS accuracy/source
       ALTER TABLE users ADD COLUMN IF NOT EXISTS bus_id UUID;
+      -- D25: driver / staff phone for the live operations call button.
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(50);
       ALTER TABLE gps_positions ADD COLUMN IF NOT EXISTS accuracy DOUBLE PRECISION;
       ALTER TABLE gps_positions ADD COLUMN IF NOT EXISTS source VARCHAR(30);
       CREATE INDEX IF NOT EXISTS idx_gps_positions_bus_recorded
@@ -179,9 +184,15 @@ async function run() {
         overall_status VARCHAR(20) NOT NULL DEFAULT 'passed',
         notes TEXT,
         maintenance_task_id UUID,
+        cleared_at TIMESTAMPTZ,
+        cleared_by UUID,
+        clear_note TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS cleared_at TIMESTAMPTZ;
+      ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS cleared_by UUID;
+      ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS clear_note TEXT;
       CREATE INDEX IF NOT EXISTS idx_vehicle_checks_bus_date
         ON vehicle_checks (tenant_id, bus_id, check_date DESC);
 
@@ -221,6 +232,29 @@ async function run() {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS uq_leg_message_log_event
         ON leg_message_log (tenant_id, event_key, recipient_type, recipient_key);
+
+      -- D9: agent portal booking / change requests for office approval
+      CREATE TABLE IF NOT EXISTS agent_requests (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        tenant_id UUID NOT NULL,
+        agent_id UUID NOT NULL,
+        requested_by UUID,
+        request_type VARCHAR(30) NOT NULL DEFAULT 'new_booking',
+        booking_id UUID,
+        trip_id UUID,
+        status VARCHAR(20) NOT NULL DEFAULT 'pending',
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        reason TEXT,
+        decision_note TEXT,
+        decided_by UUID,
+        decided_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_requests_agent
+        ON agent_requests (tenant_id, agent_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_requests_tenant_status
+        ON agent_requests (tenant_id, status, created_at DESC);
     `);
 
     // D24: the vehicle-screen account role (idempotent: insert only when absent).

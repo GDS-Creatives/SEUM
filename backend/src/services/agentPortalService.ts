@@ -2,7 +2,7 @@ import bcrypt from 'bcrypt';
 import PDFDocument from 'pdfkit';
 import { query, queryOne } from '../db';
 import { createAuditLog } from '../middleware/audit';
-import { ConflictError, ForbiddenError, NotFoundError } from '../utils/errors';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
 import { registerUser } from './authService';
 import { getVehicleManifest } from './legVehicleManifestService';
 import { generateInvoicePdf, getInvoiceDetail } from './invoiceService';
@@ -10,6 +10,7 @@ import type {
   AgentInvoicesQuery,
   AgentPaymentsQuery,
   AgentPortalLoginInput,
+  AgentRequestCreateInput,
   AgentTripsQuery,
 } from '../validators/agentPortal';
 
@@ -129,6 +130,7 @@ function summarizeLegs(legs: ReturnType<typeof mapAgentLeg>[]) {
 function mapAgentTrip(row: any, legs: ReturnType<typeof mapAgentLeg>[]) {
   return {
     id: row.id,
+    bookingId: row.booking_id || null,
     tripNumber: row.trip_number || null,
     tripTitle: row.trip_title || null,
     scheduledDate: row.scheduled_date,
@@ -582,4 +584,372 @@ export async function provisionAgentLogin(
     name: displayName,
     created: true,
   };
+}
+
+// ─── D9: agent's own bookings, programme confirmation and office requests ───
+
+function dateOnly(value: any): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+function parseObject(value: any): Record<string, any> | null {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const AGENT_BOOKING_SELECT = `
+  SELECT bk.*,
+         t.trip_number, t.trip_title, t.status AS trip_status,
+         t.program_status AS trip_program_status,
+         COALESCE(legs.legs_total, 0)::int AS legs_total,
+         COALESCE(legs.legs_assigned, 0)::int AS legs_assigned,
+         legs.arrival_date, legs.departure_date
+    FROM bookings bk
+    LEFT JOIN trips t ON t.id = bk.trip_id AND t.tenant_id = bk.tenant_id AND t.deleted_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*) FILTER (WHERE tl.status <> 'cancelled')::int AS legs_total,
+             COUNT(*) FILTER (
+               WHERE tl.status <> 'cancelled' AND EXISTS (
+                 SELECT 1 FROM trip_leg_assignments a
+                  WHERE a.trip_leg_id = tl.id AND a.tenant_id = tl.tenant_id
+                    AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
+                    AND (a.bus_id IS NOT NULL OR a.driver_id IS NOT NULL
+                         OR a.partner_vehicle_id IS NOT NULL OR a.partner_driver_id IS NOT NULL)
+               )
+             )::int AS legs_assigned,
+             MIN(tl.leg_date) FILTER (WHERE tl.status <> 'cancelled') AS arrival_date,
+             MAX(tl.leg_date) FILTER (WHERE tl.status <> 'cancelled') AS departure_date
+        FROM trip_legs tl
+       WHERE tl.trip_id = t.id AND tl.tenant_id = t.tenant_id
+    ) legs ON true
+`;
+
+function mapAgentBooking(r: any) {
+  const total = round2(Number(r.total_amount || 0));
+  const paid = round2(Number(r.paid_amount || 0));
+  const programme = parseObject(r.programme_json);
+  return {
+    id: r.id,
+    bookingReference: r.booking_reference || null,
+    bookingType: r.booking_type || 'seat',
+    status: r.status,
+    paymentStatus: r.payment_status || null,
+    customerId: r.customer_id,
+    tripId: r.trip_id || null,
+    tripNumber: r.trip_number || null,
+    tripTitle: r.trip_title || null,
+    tripStatus: r.trip_status || null,
+    tripProgramStatus: r.trip_program_status || null,
+    groupName: r.group_name || programme?.groupName || null,
+    groupNo: r.group_no || null,
+    nusukGroupNo: r.nusuk_group_no || null,
+    supervisorName: r.supervisor_name || null,
+    supervisorPhone: r.supervisor_phone || null,
+    numberOfPassengers: Number(r.number_of_passengers || programme?.noOfPax || 0),
+    totalAmount: total,
+    paidAmount: paid,
+    balance: round2(Math.max(total - paid, 0)),
+    legsTotal: Number(r.legs_total || 0),
+    legsAssigned: Number(r.legs_assigned || 0),
+    arrivalDate: dateOnly(r.arrival_date),
+    departureDate: dateOnly(r.departure_date),
+    flights: jsonArray(r.flights),
+    hotels: jsonArray(r.hotels),
+    bookingDate: r.booking_date || null,
+    notes: r.notes || null,
+    language: r.language || 'en',
+    createdAt: r.created_at,
+  };
+}
+
+function mapAgentRequest(r: any) {
+  return {
+    id: r.id,
+    requestType: r.request_type,
+    status: r.status,
+    bookingId: r.booking_id || null,
+    tripId: r.trip_id || null,
+    bookingReference: r.booking_reference || null,
+    tripNumber: r.trip_number || null,
+    payload: parseObject(r.payload) || {},
+    reason: r.reason || null,
+    decisionNote: r.decision_note || null,
+    decidedAt: r.decided_at || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at || r.created_at || null,
+  };
+}
+
+export async function listAgentBookings(tenantId: string, userId: string) {
+  const agent = await getAgentContext(tenantId, userId);
+  const rows = await query<any>(
+    `${AGENT_BOOKING_SELECT}
+      WHERE bk.tenant_id = $1 AND bk.customer_id = $2 AND bk.deleted_at IS NULL
+      ORDER BY bk.created_at DESC`,
+    [tenantId, agent.id],
+  );
+  return rows.map(mapAgentBooking);
+}
+
+export async function getAgentBooking(tenantId: string, userId: string, bookingId: string) {
+  const agent = await getAgentContext(tenantId, userId);
+  const row = await queryOne<any>(
+    `${AGENT_BOOKING_SELECT}
+      WHERE bk.id = $1 AND bk.tenant_id = $2 AND bk.customer_id = $3 AND bk.deleted_at IS NULL`,
+    [bookingId, tenantId, agent.id],
+  );
+  if (!row) throw new NotFoundError('Booking not found');
+  const booking = mapAgentBooking(row);
+  let trip: ReturnType<typeof mapAgentTrip> | null = null;
+  if (row.trip_id) {
+    const tripRow = await queryOne<any>(
+      `SELECT t.* FROM trips t
+        WHERE t.id = $1 AND t.tenant_id = $2 AND t.deleted_at IS NULL`,
+      [row.trip_id, tenantId],
+    );
+    if (tripRow) {
+      const legRows = await query<any>(
+        `${AGENT_LEGS_SQL}
+          WHERE tl.tenant_id = $1 AND tl.trip_id = $2
+          ORDER BY tl.leg_date, tl.departure_time NULLS LAST, tl.leg_no`,
+        [tenantId, row.trip_id],
+      );
+      trip = mapAgentTrip(tripRow, legRows.map(mapAgentLeg));
+    }
+  }
+  return { ...booking, trip };
+}
+
+export async function listAgentRequests(tenantId: string, userId: string) {
+  const agent = await getAgentContext(tenantId, userId);
+  const rows = await query<any>(
+    `SELECT ar.*, b.booking_reference, t.trip_number
+       FROM agent_requests ar
+       LEFT JOIN bookings b ON b.id = ar.booking_id AND b.tenant_id = ar.tenant_id
+       LEFT JOIN trips t ON t.id = ar.trip_id AND t.tenant_id = ar.tenant_id
+      WHERE ar.tenant_id = $1 AND ar.agent_id = $2
+      ORDER BY ar.created_at DESC`,
+    [tenantId, agent.id],
+  );
+  return rows.map(mapAgentRequest);
+}
+
+async function assertAgentTrip(tenantId: string, agentId: string, tripId: string) {
+  const trip = await queryOne<any>(
+    `SELECT t.id FROM trips t
+      WHERE t.id = $1 AND t.tenant_id = $2 AND t.agent_id = $3 AND t.deleted_at IS NULL`,
+    [tripId, tenantId, agentId],
+  );
+  if (!trip) throw new NotFoundError('Trip not found');
+  return trip;
+}
+
+export async function createAgentRequest(
+  tenantId: string,
+  userId: string,
+  input: AgentRequestCreateInput,
+  meta?: { ipAddress?: string | null; userAgent?: string | null },
+) {
+  const agent = await getAgentContext(tenantId, userId);
+  const payload = (input.payload || {}) as Record<string, any>;
+  const requestType = input.requestType || 'new_booking';
+  let bookingId: string | null = input.bookingId || null;
+  let tripId: string | null = input.tripId || null;
+
+  if (requestType === 'new_booking') {
+    const bookingType = payload.bookingType === 'seat' ? 'seat' : 'programme';
+    const groupName = typeof payload.groupName === 'string' ? payload.groupName.trim() : '';
+    if (bookingType === 'seat') {
+      if (!tripId) {
+        throw new ValidationError([{ field: 'tripId', message: 'Choose a trip for a seat booking request' }]);
+      }
+    } else if (!groupName) {
+      throw new ValidationError([{ field: 'groupName', message: 'Group name is required for a booking request' }]);
+    }
+    if (payload.noOfPax !== undefined && payload.noOfPax !== null && payload.noOfPax !== '') {
+      const pax = Number(payload.noOfPax);
+      if (!Number.isInteger(pax) || pax < 1 || pax > 1000) {
+        throw new ValidationError([{ field: 'noOfPax', message: 'Number of passengers must be between 1 and 1000' }]);
+      }
+    }
+    if (tripId) await assertAgentTrip(tenantId, agent.id, tripId);
+    bookingId = null;
+  } else if (requestType === 'change_request') {
+    const reason = (input.reason || '').trim();
+    const changes = payload.changes ?? payload.notes ?? payload.description;
+    const hasChanges = typeof changes === 'string'
+      ? changes.trim().length > 0
+      : changes !== undefined && changes !== null;
+    if (!bookingId && !tripId) {
+      throw new ValidationError([{ field: 'bookingId', message: 'Choose a booking or trip for the change request' }]);
+    }
+    if (!reason && !hasChanges) {
+      throw new ValidationError([{ field: 'reason', message: 'Describe the change you are requesting' }]);
+    }
+    if (bookingId) {
+      const booking = await queryOne<any>(
+        `SELECT b.id FROM bookings b
+          WHERE b.id = $1 AND b.tenant_id = $2 AND b.customer_id = $3 AND b.deleted_at IS NULL`,
+        [bookingId, tenantId, agent.id],
+      );
+      if (!booking) throw new NotFoundError('Booking not found');
+    }
+    if (tripId) await assertAgentTrip(tenantId, agent.id, tripId);
+  } else {
+    throw new ValidationError([{ field: 'requestType', message: 'Unsupported request type' }]);
+  }
+
+  const row = await queryOne<any>(
+    `INSERT INTO agent_requests (tenant_id, agent_id, requested_by, request_type, booking_id, trip_id, payload, reason)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING *`,
+    [
+      tenantId,
+      agent.id,
+      userId,
+      requestType,
+      bookingId,
+      tripId,
+      JSON.stringify(payload),
+      input.reason?.trim() || null,
+    ],
+  );
+  await createAuditLog({
+    tenantId,
+    actorId: userId,
+    action: 'agent.request.create',
+    resource: 'agent_requests',
+    resourceId: row.id,
+    oldValue: null,
+    newValue: { requestType, bookingId, tripId },
+    ipAddress: meta?.ipAddress || null,
+    userAgent: meta?.userAgent || null,
+  });
+  return mapAgentRequest(row);
+}
+
+export async function cancelAgentRequest(tenantId: string, userId: string, requestId: string) {
+  const agent = await getAgentContext(tenantId, userId);
+  const row = await queryOne<any>(
+    `UPDATE agent_requests
+        SET status = 'cancelled', updated_at = NOW()
+      WHERE id = $1 AND tenant_id = $2 AND agent_id = $3 AND status = 'pending'
+      RETURNING *`,
+    [requestId, tenantId, agent.id],
+  );
+  if (!row) {
+    const existing = await queryOne<any>(
+      `SELECT id, status FROM agent_requests
+        WHERE id = $1 AND tenant_id = $2 AND agent_id = $3`,
+      [requestId, tenantId, agent.id],
+    );
+    if (!existing) throw new NotFoundError('Request not found');
+    throw new ConflictError('Only pending requests can be cancelled');
+  }
+  return mapAgentRequest(row);
+}
+
+function buildTripConfirmationPdf(trip: any, version: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ margin: 40, size: 'A4' });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+
+      const left = 40;
+      doc.fontSize(18).font('Helvetica-Bold').fillColor('#000')
+        .text('PROGRAMME CONFIRMATION', left, 40);
+      doc.fontSize(9).font('Helvetica').fillColor('#666')
+        .text(`Version ${version}`, left, 64);
+      doc.fontSize(10).font('Helvetica').fillColor('#444');
+      doc.text(`Trip: ${trip.tripNumber || '—'}${trip.tripTitle ? ` — ${trip.tripTitle}` : ''}`, left, 82);
+      doc.text(`Date: ${trip.scheduledDate || '—'}${trip.scheduledStartTime ? ` · ${trip.scheduledStartTime}` : ''} · Passengers: ${trip.noOfPax ?? '—'}`, left, 96);
+      doc.text(`Vehicles: ${trip.vehicleType || '—'}${trip.vehicleCount ? ` x ${trip.vehicleCount}` : ''}`, left, 110);
+      if (trip.groupLeader) {
+        doc.text(`Group leader: ${trip.groupLeader}`, left, 124);
+      }
+      const legs: any[] = Array.isArray(trip.legs) ? trip.legs : [];
+      doc.text(`Legs: ${legs.length}`, left, trip.groupLeader ? 138 : 124);
+      const headerY = trip.groupLeader ? 160 : 146;
+      doc.moveTo(left, headerY - 6).lineTo(555, headerY - 6).strokeColor('#cccccc').stroke();
+
+      let y = headerY;
+      if (legs.length === 0) {
+        doc.fontSize(10).font('Helvetica').fillColor('#666')
+          .text('No legs have been scheduled yet.', left, y);
+      }
+      for (const leg of legs) {
+        if (y > 740) {
+          doc.addPage();
+          y = 50;
+        }
+        doc.fontSize(11).font('Helvetica-Bold').fillColor('#000')
+          .text(`${leg.legCode || `Leg ${leg.legNo}`} · ${leg.origin} → ${leg.destination}`, left, y);
+        y += 15;
+        const timeText = [leg.departureTime, leg.arrivalTime].filter(Boolean).join(' – ');
+        const flightText = [leg.flightNumber, leg.flightAirline].filter(Boolean).join(' · ');
+        const vehicleText = leg.vehicles.length === 0
+          ? 'No vehicle assigned yet'
+          : leg.vehicles
+              .map((v: any) => [v.plateNumber || '—', v.driverName].filter(Boolean).join(' / '))
+              .join(' · ');
+        doc.fontSize(9).font('Helvetica').fillColor('#444')
+          .text(`Date: ${leg.legDate || '—'}${timeText ? ` · ${timeText}` : ''}${flightText ? ` · Flight: ${flightText}` : ''}`, left, y);
+        y += 13;
+        doc.text(`Status: ${leg.status || 'scheduled'} · Vehicles: ${vehicleText}`, left, y);
+        y += 20;
+      }
+
+      doc.fontSize(8).font('Helvetica').fillColor('#888')
+        .text(`Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`, left, 790);
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/**
+ * Agent-facing programme confirmation PDF. Uses the latest versioned
+ * programme_confirmation version when present (D23) so the version number the
+ * office generated matches the download.
+ */
+export async function generateAgentTripConfirmationPdf(tenantId: string, userId: string, tripId: string) {
+  const agent = await getAgentContext(tenantId, userId);
+  await assertAgentTrip(tenantId, agent.id, tripId);
+  const row = await queryOne<any>(
+    `SELECT t.* FROM trips t
+      WHERE t.id = $1 AND t.tenant_id = $2 AND t.agent_id = $3 AND t.deleted_at IS NULL`,
+    [tripId, tenantId, agent.id],
+  );
+  if (!row) throw new NotFoundError('Trip not found');
+  const legRows = await query<any>(
+    `${AGENT_LEGS_SQL}
+      WHERE tl.tenant_id = $1 AND tl.trip_id = $2
+      ORDER BY tl.leg_date, tl.departure_time NULLS LAST, tl.leg_no`,
+    [tenantId, tripId],
+  );
+  const trip = mapAgentTrip(row, legRows.map(mapAgentLeg));
+  let version = 1;
+  const docRow = await queryOne<{ version: number }>(
+    `SELECT version FROM leg_documents
+      WHERE tenant_id = $1 AND scope_key = $2
+        AND doc_type IN ('programme_confirmation', 'trip_confirmation')
+      ORDER BY version DESC LIMIT 1`,
+    [tenantId, `trip:${tripId}`],
+  );
+  if (docRow?.version) version = Number(docRow.version);
+  return buildTripConfirmationPdf(trip, version);
 }

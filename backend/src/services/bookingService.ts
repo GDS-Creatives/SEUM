@@ -1,7 +1,11 @@
 import { query, queryOne } from '../db';
-import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
+import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
 import { offerWaitlistedCustomers } from './waitlistService';
 import { sendBookingConfirmationEmail, sendPaymentReceipt, sendCancellationNotification } from './customerCommunicationService';
+import { hasCapability } from '../auth/roles';
+import { parseJsonArray, recalcTripAutoLegs } from './tripAutoLegService';
+import { checkProgrammeAvailability } from './programmeAvailabilityService';
+import { convertHoldsForBooking } from './vehicleHoldService';
 import type {
   CreateBookingInput, UpdateBookingInput, ListBookingsQuery,
 } from '../validators/bookings';
@@ -28,6 +32,20 @@ interface BookingRow {
   requested_date: string | null;
   requested_time: string | null;
   trip_type_requested: string | null;
+  // D11 — programme booking columns (phase 25)
+  booking_type?: string | null;
+  group_name?: string | null;
+  group_no?: string | null;
+  nusuk_group_no?: string | null;
+  supervisor_name?: string | null;
+  supervisor_phone?: string | null;
+  flights?: unknown;
+  hotels?: unknown;
+  programme_json?: unknown;
+  shortage_override_reason?: string | null;
+  shortage_override_by?: string | null;
+  shortage_override_at?: string | null;
+  language?: string | null;
 }
 
 interface BookingDetailRow extends BookingRow {
@@ -39,6 +57,11 @@ interface BookingDetailRow extends BookingRow {
   trip_status: string | null; trip_type: string | null;
   bus_plate: string | null;
   bus_make: string | null; bus_model: string | null;
+  trip_number?: string | null;
+  legs_total?: number | string | null;
+  legs_assigned?: number | string | null;
+  arrival_date?: string | Date | null;
+  departure_date?: string | Date | null;
 }
 
 interface PassengerRow {
@@ -59,6 +82,25 @@ function isoDateOnly(value: unknown): string {
   if (!value) return '';
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   return String(value).slice(0, 10);
+}
+
+function isoDateOrNull(value: unknown): string | null {
+  if (!value) return null;
+  return isoDateOnly(value) || null;
+}
+
+function parseJsonValue<T>(value: unknown, fallback: T): T {
+  if (value == null) return fallback;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return fallback;
+    try {
+      return JSON.parse(trimmed) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return value as T;
 }
 
 function isTripInPast(scheduledDate: unknown, now: Date = new Date()): boolean {
@@ -155,6 +197,26 @@ function mapBooking(r: BookingDetailRow) {
     requestedDate: (r as any).requested_date || null,
     requestedTime: (r as any).requested_time || null,
     tripTypeRequested: (r as any).trip_type_requested || null,
+    // D11 — programme booking fields + list summary columns
+    bookingType: (r as any).booking_type || 'seat',
+    groupName: (r as any).group_name || null,
+    groupNo: (r as any).group_no || null,
+    nusukGroupNo: (r as any).nusuk_group_no || null,
+    supervisorName: (r as any).supervisor_name || null,
+    supervisorPhone: (r as any).supervisor_phone || null,
+    flights: parseJsonArray((r as any).flights),
+    hotels: parseJsonArray((r as any).hotels),
+    programmeJson: parseJsonValue<Record<string, any> | null>((r as any).programme_json, null),
+    shortageOverrideReason: (r as any).shortage_override_reason || null,
+    shortageOverrideBy: (r as any).shortage_override_by || null,
+    shortageOverrideAt: (r as any).shortage_override_at || null,
+    language: (r as any).language || 'en',
+    legsTotal: Number((r as any).legs_total || 0),
+    legsAssigned: Number((r as any).legs_assigned || 0),
+    arrivalDate: isoDateOrNull((r as any).arrival_date),
+    departureDate: isoDateOrNull((r as any).departure_date),
+    tripNumber: (r as any).trip_number || null,
+    tripStatus: (r as any).trip_status || null,
     customer: {
       id: r.customer_id, name: r.customer_name, phone: r.customer_phone,
       email: r.customer_email, isCompany: r.customer_is_company, companyName: r.customer_company_name,
@@ -173,6 +235,21 @@ const SELECT_BOOKING = `
   SELECT bk.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
          c.is_company AS customer_is_company, c.company_name AS customer_company_name,
          t.scheduled_date, t.scheduled_start_time, t.scheduled_end_time, t.status AS trip_status, t.trip_type,
+         t.trip_number,
+         (SELECT COUNT(*)::int FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled') AS legs_total,
+         (SELECT COUNT(*)::int FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled'
+             AND EXISTS (
+               SELECT 1 FROM trip_leg_assignments a
+                WHERE a.trip_leg_id = tl.id
+                  AND (a.driver_id IS NOT NULL OR a.partner_driver_id IS NOT NULL)
+                  AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
+             )) AS legs_assigned,
+         (SELECT MIN(tl.leg_date) FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled') AS arrival_date,
+         (SELECT MAX(tl.leg_date) FROM trip_legs tl
+           WHERE tl.trip_id = t.id AND tl.status <> 'cancelled') AS departure_date,
          r.name AS route_name, r.origin, r.destination,
          bus.plate_number AS bus_plate, bus.make AS bus_make, bus.model AS bus_model
   FROM bookings bk
@@ -337,6 +414,13 @@ export async function createBooking(tenantId: string, input: CreateBookingInput)
   if (!customer) throw new NotFoundError('Customer not found');
 
   const incomingChannel = normalizeChannel((input as any).channel);
+
+  // D11 — programme booking: one booking holds the whole programme as a draft;
+  // seat/trip validation is skipped and the trip is created on confirm.
+  if ((input as any).booking_type === 'programme') {
+    return createProgrammeBooking(tenantId, input as any, incomingChannel);
+  }
+
   const seatNumbers = (input as any).seat_numbers as number[] | undefined;
   const hasTrip = !!(input as any).trip_id;
 
@@ -425,6 +509,47 @@ export async function createBooking(tenantId: string, input: CreateBookingInput)
   return getBookingById(tenantId, booking!.id);
 }
 
+async function createProgrammeBooking(tenantId: string, input: any, channel: string) {
+  const programmeJson = input.programme_json && typeof input.programme_json === 'object' && !Array.isArray(input.programme_json)
+    ? input.programme_json
+    : {};
+  const total = input.total_amount;
+  const paid = input.paid_amount || 0;
+  if (paid > total) {
+    throw new ValidationError([{ field: 'paid_amount', message: 'Paid amount cannot exceed total amount' }]);
+  }
+  const paxRaw = Number(programmeJson.noOfPax ?? programmeJson.no_of_pax ?? programmeJson.pax ?? 0);
+  const numberOfPassengers = paxRaw > 0 ? Math.floor(paxRaw) : 1;
+  const flights = Array.isArray(input.flights) ? input.flights : [];
+  const hotels = Array.isArray(input.hotels) ? input.hotels : [];
+
+  const reference = await nextBookingReference(tenantId);
+  const booking = await queryOne<BookingRow>(
+    `INSERT INTO bookings
+       (tenant_id, customer_id, booking_reference, number_of_passengers, seat_numbers,
+        total_amount, paid_amount, balance, status, booking_date, payment_status, notes, channel,
+        pickup_location, destination_location, requested_date, requested_time, trip_type_requested,
+        booking_type, group_name, group_no, nusuk_group_no, supervisor_name, supervisor_phone,
+        flights, hotels, programme_json, language)
+     VALUES ($1,$2,$3,$4,$5::int[],$6,$7,$8,'draft',NOW(),$9,$10,$11,$12,$13,$14,$15,$16,
+             'programme',$17,$18,$19,$20,$21,$22::jsonb,$23::jsonb,$24::jsonb,$25)
+     RETURNING *`,
+    [
+      tenantId, input.customer_id, reference, numberOfPassengers, [],
+      total, paid, total - paid, computePaymentStatus(paid, total), input.notes || null, channel,
+      input.pickup_location || null, input.destination_location || null,
+      input.requested_date || null, input.requested_time || null, input.trip_type_requested || null,
+      input.group_name || null, input.group_no || null, input.nusuk_group_no || null,
+      input.supervisor_name || null, input.supervisor_phone || null,
+      JSON.stringify(flights), JSON.stringify(hotels), JSON.stringify(programmeJson),
+      input.language === 'ar' ? 'ar' : 'en',
+    ],
+  );
+
+  await recordStatusHistory(tenantId, booking!.id, null, 'draft', null, `Programme booking created via ${channel}`);
+  return getBookingById(tenantId, booking!.id);
+}
+
 export async function listBookings(tenantId: string, params: ListBookingsQuery) {
   const conditions: string[] = ['bk.tenant_id = $1', 'bk.deleted_at IS NULL'];
   const values: any[] = [tenantId];
@@ -507,6 +632,55 @@ export async function updateBooking(tenantId: string, bookingId: string, input: 
   if ((input as any).invoice_reference !== undefined) { sets.push(`invoice_reference = $${idx}`); values.push((input as any).invoice_reference || null); idx++; }
   if ((input as any).quotation_amount !== undefined) { sets.push(`quotation_amount = $${idx}`); values.push((input as any).quotation_amount); idx++; }
 
+  // D11 — programme fields are editable while the programme booking is a draft.
+  const isProgramme = ((booking as any).booking_type || 'seat') === 'programme';
+  const programmeFieldKeys = ['group_name', 'group_no', 'nusuk_group_no', 'supervisor_name', 'supervisor_phone', 'flights', 'hotels', 'programme_json', 'language'];
+  const hasProgrammeChanges = programmeFieldKeys.some((key) => (input as any)[key] !== undefined);
+  if (hasProgrammeChanges) {
+    if (!isProgramme) {
+      throw new ValidationError([{ field: 'booking_type', message: 'Programme fields are only available on programme bookings' }]);
+    }
+    if (booking.status !== 'draft') {
+      throw new ConflictError('Programme booking details can only be edited while the booking is in draft status');
+    }
+  }
+  if (isProgramme) {
+    for (const field of ['group_name', 'group_no', 'nusuk_group_no', 'supervisor_name', 'supervisor_phone'] as const) {
+      if ((input as any)[field] !== undefined) {
+        sets.push(`${field} = $${idx}`);
+        values.push((input as any)[field] || null);
+        idx++;
+      }
+    }
+    if ((input as any).language !== undefined) {
+      sets.push(`language = $${idx}`);
+      values.push((input as any).language === 'ar' ? 'ar' : 'en');
+      idx++;
+    }
+    if ((input as any).flights !== undefined) {
+      sets.push(`flights = $${idx}::jsonb`);
+      values.push(JSON.stringify(Array.isArray((input as any).flights) ? (input as any).flights : []));
+      idx++;
+    }
+    if ((input as any).hotels !== undefined) {
+      sets.push(`hotels = $${idx}::jsonb`);
+      values.push(JSON.stringify(Array.isArray((input as any).hotels) ? (input as any).hotels : []));
+      idx++;
+    }
+    if ((input as any).programme_json !== undefined) {
+      const pj = (input as any).programme_json && typeof (input as any).programme_json === 'object' ? (input as any).programme_json : {};
+      sets.push(`programme_json = $${idx}::jsonb`);
+      values.push(JSON.stringify(pj));
+      idx++;
+      const pax = Math.floor(Number(pj.noOfPax ?? pj.no_of_pax ?? 0));
+      if (pax > 0) {
+        sets.push(`number_of_passengers = $${idx}`);
+        values.push(pax);
+        idx++;
+      }
+    }
+  }
+
   values.push(bookingId, tenantId);
   await query(
     `UPDATE bookings SET ${sets.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`,
@@ -542,6 +716,281 @@ export async function confirmBooking(tenantId: string, bookingId: string) {
   );
   await recordStatusHistory(tenantId, bookingId, from, 'confirmed', null, null);
   return getBookingById(tenantId, bookingId);
+}
+
+// ─── D11 / D12 — programme bookings ───
+
+export interface ProgrammeActor {
+  userId: string;
+  roles: string[];
+}
+
+function normaliseClock(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  const raw = String(value).trim();
+  if (!raw) return undefined;
+  const match = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return undefined;
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+function mapProgrammeLeg(
+  raw: any,
+  defaults: { vehicleType?: string; pax: number; vehicleCount?: number },
+) {
+  const origin = String(raw?.origin ?? '').trim();
+  const destination = String(raw?.destination ?? '').trim();
+  const legDate = isoDateOnly(raw?.legDate ?? raw?.leg_date ?? '');
+  if (!origin || !destination) {
+    throw new ValidationError([{ field: 'legs', message: 'Each programme leg requires origin and destination' }]);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(legDate)) {
+    throw new ValidationError([{ field: 'legs', message: 'Each programme leg requires legDate (YYYY-MM-DD)' }]);
+  }
+  const rawRequired = raw?.requiredVehicleCount ?? raw?.required_vehicle_count;
+  const requiredVehicleCount = rawRequired != null && Number(rawRequired) > 0
+    ? Math.floor(Number(rawRequired))
+    : (defaults.vehicleCount || undefined);
+  const rawPax = Number(raw?.paxPlanned ?? raw?.pax_planned ?? 0);
+  return {
+    origin,
+    destination,
+    legDate,
+    departureTime: normaliseClock(raw?.departureTime ?? raw?.departure_time),
+    arrivalTime: normaliseClock(raw?.arrivalTime ?? raw?.arrival_time),
+    routeType: raw?.routeType ?? raw?.route_type ?? undefined,
+    overnightFlag: Boolean(raw?.overnightFlag ?? raw?.overnight ?? false),
+    vehicleType: raw?.vehicleType ?? raw?.vehicle_type ?? defaults.vehicleType ?? undefined,
+    requiredVehicleCount,
+    paxPlanned: rawPax > 0 ? rawPax : defaults.pax,
+    notes: raw?.notes ?? undefined,
+    pickupPoint: raw?.pickupPoint ?? raw?.pickup_point ?? undefined,
+    pickupMapLink: raw?.pickupMapLink ?? raw?.pickup_map_link ?? undefined,
+    flightTerminal: raw?.flightTerminal ?? raw?.flight_terminal ?? undefined,
+    luggage: raw?.luggage ?? undefined,
+    specialRequests: raw?.specialRequests ?? raw?.special_requests ?? undefined,
+    stops: Array.isArray(raw?.stops) ? raw.stops : undefined,
+    source: raw?.source === 'auto' ? 'auto' : 'manual',
+    srcId: raw?.srcId ?? raw?.src_id ?? undefined,
+    autoKey: raw?.autoKey ?? raw?.auto_key ?? undefined,
+    autoSig: raw?.autoSig ?? raw?.auto_sig ?? undefined,
+  };
+}
+
+async function deriveProgrammeLegs(tenantId: string, booking: BookingDetailRow) {
+  const programmeJson = parseJsonValue<Record<string, any>>((booking as any).programme_json, {}) || {};
+  const paxRaw = Number(programmeJson.noOfPax ?? programmeJson.no_of_pax ?? booking.number_of_passengers ?? 0);
+  const pax = paxRaw > 0 ? Math.floor(paxRaw) : 1;
+  const vehicleType = programmeJson.vehicleType || programmeJson.vehicle_type || undefined;
+  const vehicleCountRaw = Number(programmeJson.vehicleCount ?? programmeJson.vehicle_count ?? 0);
+  const vehicleCount = vehicleCountRaw > 0 ? Math.floor(vehicleCountRaw) : undefined;
+
+  if (Array.isArray(programmeJson.legs) && programmeJson.legs.length > 0) {
+    return programmeJson.legs.map((raw: any) => mapProgrammeLeg(raw, { vehicleType, pax, vehicleCount }));
+  }
+
+  const flights = parseJsonArray((booking as any).flights);
+  const hotels = parseJsonArray((booking as any).hotels);
+  const drafts = await recalcTripAutoLegs(tenantId, {
+    vehicleType: vehicleType || null,
+    flights,
+    hotels,
+    currentLegs: [],
+  });
+  if (!Array.isArray(drafts) || drafts.length === 0) {
+    throw new ValidationError([{
+      field: 'legs',
+      message: 'Add flights/hotels or programme legs before confirming this programme booking',
+    }]);
+  }
+  return drafts.map((draft: any) => mapProgrammeLeg({
+    ...draft,
+    legDate: draft.legDate ?? draft.leg_date,
+    departureTime: draft.departureTime ?? draft.departure_time,
+    arrivalTime: draft.arrivalTime ?? draft.arrival_time,
+    vehicleType: draft.vehicleType ?? vehicleType,
+    requiredVehicleCount: draft.requiredVehicleCount ?? vehicleCount,
+    paxPlanned: draft.paxPlanned ?? pax,
+  }, { vehicleType, pax, vehicleCount }));
+}
+
+async function programmeLegsForBooking(tenantId: string, booking: BookingDetailRow) {
+  if (booking.trip_id) {
+    const rows = await query<any>(
+      `SELECT * FROM trip_legs
+        WHERE trip_id = $1 AND tenant_id = $2 AND status <> 'cancelled'
+        ORDER BY leg_no`,
+      [booking.trip_id, tenantId],
+    );
+    if (rows && rows.length > 0) {
+      return rows.map((row: any) => ({
+        origin: row.origin,
+        destination: row.destination,
+        legDate: isoDateOnly(row.leg_date),
+        departureTime: normaliseClock(row.departure_time) ?? null,
+        arrivalTime: normaliseClock(row.arrival_time) ?? null,
+        routeType: row.route_type || null,
+        vehicleType: row.vehicle_type || null,
+        paxPlanned: Number(row.pax_planned ?? booking.number_of_passengers ?? 0),
+        requiredVehicleCount: row.required_vehicle_count ?? null,
+      }));
+    }
+  }
+  return deriveProgrammeLegs(tenantId, booking);
+}
+
+export async function getProgrammeAvailability(tenantId: string, bookingId: string) {
+  const booking = await requireBooking(tenantId, bookingId);
+  if (((booking as any).booking_type || 'seat') !== 'programme') {
+    throw new ConflictError('Availability checks are only available for programme bookings');
+  }
+  const legs = await programmeLegsForBooking(tenantId, booking);
+  return checkProgrammeAvailability(tenantId, {
+    legs: legs.map((leg: any) => ({
+      origin: leg.origin,
+      destination: leg.destination,
+      legDate: leg.legDate,
+      departureTime: leg.departureTime ?? null,
+      arrivalTime: leg.arrivalTime ?? null,
+      routeType: leg.routeType ?? null,
+      vehicleType: leg.vehicleType ?? null,
+      paxPlanned: leg.paxPlanned ?? null,
+      requiredVehicleCount: leg.requiredVehicleCount ?? null,
+    })),
+    excludeTripId: booking.trip_id || null,
+    excludeBookingId: booking.id,
+  });
+}
+
+export async function confirmProgrammeBooking(
+  tenantId: string,
+  bookingId: string,
+  actor: ProgrammeActor,
+  opts?: { shortageOverrideReason?: string },
+) {
+  const booking = await requireBooking(tenantId, bookingId);
+  if (((booking as any).booking_type || 'seat') !== 'programme') {
+    throw new ConflictError('Only programme bookings can be confirmed with this action');
+  }
+  if (!['draft', 'pending', 'pending_approval'].includes(booking.status)) {
+    throw new ConflictError(`Programme booking cannot be confirmed from status ${booking.status}`);
+  }
+  const customer = await queryOne<{ id: string }>(
+    'SELECT id FROM customers WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    [booking.customer_id, tenantId],
+  );
+  if (!customer) throw new NotFoundError('Customer not found');
+
+  const programmeJson = parseJsonValue<Record<string, any>>((booking as any).programme_json, {}) || {};
+  const legs = await deriveProgrammeLegs(tenantId, booking);
+  const paxRaw = Number(programmeJson.noOfPax ?? programmeJson.no_of_pax ?? booking.number_of_passengers ?? 0);
+  const pax = paxRaw > 0 ? Math.floor(paxRaw) : 1;
+  const vehicleType = programmeJson.vehicleType || programmeJson.vehicle_type || undefined;
+  const vehicleCountRaw = Number(programmeJson.vehicleCount ?? programmeJson.vehicle_count ?? 0);
+  const vehicleCount = vehicleCountRaw > 0 ? Math.floor(vehicleCountRaw) : undefined;
+
+  // D12 — check every leg again before confirming.
+  const availability = await checkProgrammeAvailability(tenantId, {
+    legs: legs.map((leg: any) => ({
+      origin: leg.origin,
+      destination: leg.destination,
+      legDate: leg.legDate,
+      departureTime: leg.departureTime ?? null,
+      arrivalTime: leg.arrivalTime ?? null,
+      routeType: leg.routeType ?? null,
+      vehicleType: leg.vehicleType ?? null,
+      paxPlanned: leg.paxPlanned ?? pax,
+      requiredVehicleCount: leg.requiredVehicleCount ?? null,
+    })),
+    excludeBookingId: booking.id,
+  });
+
+  let overrideReason: string | null = null;
+  if (!availability.ok) {
+    const reason = String(opts?.shortageOverrideReason || '').trim();
+    if (!reason) {
+      const details = availability.legs
+        .filter((leg) => leg.status !== 'available')
+        .map((leg) => ({
+          field: `legs[${leg.index}]`,
+          message: `Leg ${leg.index + 1} (${leg.legDate}): ${leg.reason || 'shortage'}`,
+        }));
+      throw new AppError(
+        409,
+        'Vehicle or driver shortage for this programme',
+        details.length > 0 ? details : [{ field: 'legs', message: 'Vehicle or driver shortage for this programme' }],
+      );
+    }
+    if (!hasCapability(actor?.roles, 'bookingsApprove')) {
+      throw new ForbiddenError('You do not have permission to confirm a programme with a vehicle or driver shortage');
+    }
+    overrideReason = reason;
+  }
+
+  const tripService = await import('./tripService');
+  const firstLeg = legs[0];
+  const isCompany = (booking as any).customer_is_company !== false;
+  const tripInput: any = {
+    tripTitle: (booking as any).group_name || `Group ${booking.booking_reference}`,
+    ...(isCompany
+      ? { agentId: booking.customer_id }
+      : { agent: (booking as any).customer_name || undefined }),
+    groupNo: (booking as any).group_no || undefined,
+    groupLeader: (booking as any).supervisor_name || undefined,
+    groupLeaderNo: (booking as any).supervisor_phone || undefined,
+    noOfPax: pax,
+    vehicleType,
+    vehicleCount,
+    sellingPrice: parseFloat(String(booking.total_amount)) || undefined,
+    flights: parseJsonArray((booking as any).flights),
+    hotels: parseJsonArray((booking as any).hotels),
+    legs: legs.map((leg: any) => ({
+      ...leg,
+      vehicleType: leg.vehicleType || vehicleType,
+      paxPlanned: leg.paxPlanned ?? pax,
+      requiredVehicleCount: leg.requiredVehicleCount ?? vehicleCount,
+    })),
+    scheduledDate: firstLeg.legDate,
+    scheduledStartTime: firstLeg.departureTime || '00:00',
+    notes: (booking as any).notes || undefined,
+    nusukInfo: (booking as any).nusuk_group_no ? { groupNo: (booking as any).nusuk_group_no } : undefined,
+    tripType: legs.length > 1 ? 'round' : 'single',
+  };
+  const trip = await tripService.createTrip(tenantId, actor.userId, tripInput);
+  const tripId = trip.id;
+
+  // Link both ways: trip.booking_id → booking, booking.trip_id → trip.
+  await query(
+    `UPDATE trips SET booking_id = $1, program_status = 'confirmed', updated_at = NOW()
+      WHERE id = $2 AND tenant_id = $3`,
+    [booking.id, tripId, tenantId],
+  );
+
+  const updateParams: any[] = [tripId, booking.id, tenantId, actor.userId];
+  let overrideSql = '';
+  if (overrideReason) {
+    overrideSql = `, shortage_override_reason = $5, shortage_override_by = $6, shortage_override_at = NOW()`;
+    updateParams.push(overrideReason, actor.userId);
+  }
+  await query(
+    `UPDATE bookings
+        SET trip_id = $1, status = 'confirmed', approved_at = NOW(), approved_by = $4, updated_at = NOW()${overrideSql}
+      WHERE id = $2 AND tenant_id = $3 AND deleted_at IS NULL`,
+    updateParams,
+  );
+
+  // D13 — active holds for this booking become confirmed holds on the new trip.
+  await convertHoldsForBooking(tenantId, booking.id, tripId);
+
+  await recordStatusHistory(
+    tenantId,
+    booking.id,
+    booking.status,
+    'confirmed',
+    actor.userId,
+    overrideReason ? `Confirmed with shortage override: ${overrideReason}` : null,
+  );
+  return getBookingById(tenantId, booking.id);
 }
 
 export async function cancelBooking(tenantId: string, bookingId: string, reason: string) {

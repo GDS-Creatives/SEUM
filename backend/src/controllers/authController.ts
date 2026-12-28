@@ -27,6 +27,7 @@ const registerSchema = z.object({
   name: z.string().min(1, 'Name is required'),
   roles: z.array(z.string()).min(1),
   agentId: z.string().uuid().optional(),
+  phone: z.string().trim().max(50).optional(),
 });
 
 const refreshSchema = z.object({
@@ -80,7 +81,8 @@ export async function register(req: Request, res: Response, next: NextFunction) 
         data.password,
         data.name,
         data.roles,
-        data.agentId
+        data.agentId,
+        data.phone
       );
       return sendSuccess(res, user, 'User registered successfully', undefined, 201);
     } catch (err) {

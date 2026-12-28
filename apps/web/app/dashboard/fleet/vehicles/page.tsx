@@ -15,6 +15,7 @@ import {
   X,
   AlertTriangle,
   CheckCircle2,
+  Monitor,
 } from "lucide-react";
 import styles from "./page.module.css";
 
@@ -89,6 +90,49 @@ export default function VehiclesPage() {
   });
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
+
+  // D24: vehicle screen account (one per tablet signed in on a bus).
+  const [screenBus, setScreenBus] = useState<Bus | null>(null);
+  const [screenEmail, setScreenEmail] = useState("");
+  const [screenPassword, setScreenPassword] = useState("");
+  const [screenSubmitting, setScreenSubmitting] = useState(false);
+  const [screenError, setScreenError] = useState("");
+  const [screenSuccess, setScreenSuccess] = useState("");
+
+  const openScreenAccount = (bus: Bus) => {
+    setScreenBus(bus);
+    setScreenEmail("");
+    setScreenPassword("");
+    setScreenError("");
+    setScreenSuccess("");
+  };
+
+  const closeScreenAccount = () => {
+    setScreenBus(null);
+    setScreenError("");
+    setScreenSuccess("");
+  };
+
+  const handleCreateScreenAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!screenBus) return;
+    setScreenError("");
+    setScreenSuccess("");
+    setScreenSubmitting(true);
+    try {
+      const email = screenEmail.trim();
+      const created = await api.post<{ id: string; email: string; name: string; busId: string; busPlate: string }>(
+        "/vehicle/accounts",
+        { busId: screenBus.id, email, password: screenPassword }
+      );
+      setScreenSuccess(`${t("fleet.vehicles.screenCreated")} ${created?.email || email}`);
+      setScreenPassword("");
+    } catch (err: any) {
+      setScreenError(err?.message || t("fleet.vehicles.screenFailed"));
+    } finally {
+      setScreenSubmitting(false);
+    }
+  };
 
   const fetchBuses = useCallback(async () => {
     setLoading(true);
@@ -222,6 +266,7 @@ export default function VehiclesPage() {
                 <th>{t("fleet.vehicles.colFuel")}</th>
                 <th>{t("fleet.vehicles.colDepot")}</th>
                 <th>{t("fleet.vehicles.colStatus")}</th>
+                <th>{t("fleet.vehicles.colActions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -264,6 +309,19 @@ export default function VehiclesPage() {
                         <span className={styles.statusDot} style={{ background: sc.dot }} />
                         {t(statusLabels[bus.status] || bus.status)}
                       </span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className={styles.screenBtn}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openScreenAccount(bus);
+                        }}
+                      >
+                        <Monitor size={14} />
+                        {t("fleet.vehicles.screenAccount")}
+                      </button>
                     </td>
                   </tr>
                 );
@@ -391,6 +449,87 @@ export default function VehiclesPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* D24: Vehicle screen account modal */}
+      {screenBus && (
+        <div className={styles.modalOverlay} onClick={closeScreenAccount}>
+          <div className={`${styles.modal} ${styles.screenModal}`} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <h2 className={styles.modalTitle}>{t("fleet.vehicles.screenTitle")}</h2>
+              <button className={styles.modalClose} onClick={closeScreenAccount} aria-label={t("common.close")}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className={styles.modalBody}>
+              <p className={styles.screenSubtitle}>
+                {t("fleet.vehicles.screenSubtitle")} <strong>{screenBus.plateNumber}</strong>
+              </p>
+
+              {screenSuccess ? (
+                <>
+                  <div className={styles.successBox}>
+                    <CheckCircle2 size={16} />
+                    <span>{screenSuccess}</span>
+                  </div>
+                  <div className={styles.modalActions}>
+                    <button type="button" className={styles.submitBtn} onClick={closeScreenAccount}>
+                      {t("common.close")}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <form onSubmit={handleCreateScreenAccount}>
+                  <div className={styles.screenFields}>
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor="vehicle-screen-email">{t("fleet.vehicles.screenEmail")}</label>
+                      <input
+                        id="vehicle-screen-email"
+                        className={styles.input}
+                        type="email"
+                        value={screenEmail}
+                        onChange={(e) => setScreenEmail(e.target.value)}
+                        required
+                        autoComplete="off"
+                        placeholder="screen@company.com"
+                      />
+                    </div>
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor="vehicle-screen-password">{t("fleet.vehicles.screenPassword")}</label>
+                      <input
+                        id="vehicle-screen-password"
+                        className={styles.input}
+                        type="password"
+                        value={screenPassword}
+                        onChange={(e) => setScreenPassword(e.target.value)}
+                        required
+                        minLength={8}
+                        autoComplete="new-password"
+                      />
+                      <span className={styles.hint}>{t("fleet.vehicles.screenPasswordHint")}</span>
+                    </div>
+                  </div>
+
+                  {screenError && (
+                    <div className={styles.submitError}>
+                      <AlertTriangle size={14} />
+                      {screenError}
+                    </div>
+                  )}
+
+                  <div className={styles.modalActions}>
+                    <button type="button" className={styles.cancelBtn} onClick={closeScreenAccount}>
+                      {t("common.cancel")}
+                    </button>
+                    <button type="submit" className={styles.submitBtn} disabled={screenSubmitting}>
+                      {screenSubmitting ? t("fleet.vehicles.screenCreating") : t("fleet.vehicles.screenCreate")}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
         </div>
       )}

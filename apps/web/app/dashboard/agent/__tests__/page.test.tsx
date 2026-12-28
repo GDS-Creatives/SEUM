@@ -100,6 +100,48 @@ const invoiceDetail = {
   payments: [payment],
 };
 
+const booking = {
+  id: "booking-1",
+  bookingReference: "BK-2026-0001",
+  bookingType: "programme",
+  status: "confirmed",
+  paymentStatus: "partial",
+  tripId: "trip-1",
+  tripNumber: "TR-2026-0001",
+  tripTitle: "Umrah Group",
+  groupName: "Umrah Group A",
+  groupNo: "GRP-1",
+  nusukGroupNo: "NSK-9",
+  numberOfPassengers: 45,
+  totalAmount: 5000,
+  paidAmount: 2000,
+  balance: 3000,
+  legsTotal: 4,
+  legsAssigned: 2,
+  arrivalDate: "2026-12-20",
+  departureDate: "2026-12-24",
+  flights: [],
+  hotels: [],
+  bookingDate: "2026-12-01T10:00:00Z",
+  notes: null,
+  createdAt: "2026-12-01T10:00:00Z",
+};
+
+const pendingRequest = {
+  id: "req-1",
+  requestType: "new_booking",
+  status: "pending",
+  bookingId: null,
+  tripId: null,
+  bookingReference: null,
+  tripNumber: null,
+  payload: { groupName: "Ramadan Group", noOfPax: 30 },
+  reason: null,
+  decisionNote: null,
+  decidedAt: null,
+  createdAt: "2026-12-27T09:00:00Z",
+};
+
 function jsonResponse(data: any) {
   return Promise.resolve({
     ok: true,
@@ -119,13 +161,35 @@ function pdfResponse(filename: string) {
 }
 
 function installFetch(overrides: Record<string, any> = {}) {
-  mockFetch.mockImplementation((input: any) => {
+  mockFetch.mockImplementation((input: any, init?: any) => {
     const url = String(input);
     for (const [needle, handler] of Object.entries(overrides)) {
-      if (url.includes(needle)) return handler(url);
+      if (url.includes(needle)) return handler(url, init);
     }
     if (url.endsWith("/agent/me")) return jsonResponse(profile);
+    if (url.includes("/agent/me/trips/trip-1/confirmation/pdf")) return pdfResponse("confirmation-TR-2026-0001.pdf");
     if (url.includes("/agent/me/trips")) return jsonResponse([trip]);
+    if (url.includes("/agent/me/bookings")) return jsonResponse([booking]);
+    if (url.endsWith("/agent/me/requests") && init?.method === "POST") {
+      return jsonResponse({
+        id: "req-2",
+        requestType: "new_booking",
+        status: "pending",
+        bookingId: null,
+        tripId: null,
+        bookingReference: null,
+        tripNumber: null,
+        payload: JSON.parse(init.body || "{}").payload || {},
+        reason: null,
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: "2026-12-28T10:00:00Z",
+      });
+    }
+    if (url.includes("/agent/me/requests/req-1/cancel")) {
+      return jsonResponse({ ...pendingRequest, status: "cancelled" });
+    }
+    if (url.includes("/agent/me/requests")) return jsonResponse([pendingRequest]);
     if (url.includes("/agent/me/invoices/inv-1/pdf")) return pdfResponse("invoice-INV-2026-0001.pdf");
     if (url.includes("/agent/me/invoices/inv-1")) return jsonResponse(invoiceDetail);
     if (url.includes("/agent/me/invoices")) return jsonResponse([invoice]);
@@ -223,5 +287,69 @@ describe("AgentPortalPage", () => {
     installFetch();
     fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
     await waitFor(() => expect(screen.getByText("TR-2026-0001")).toBeInTheDocument());
+  });
+
+  it("shows own bookings with legs assigned/total, dates, payment and downloads the programme confirmation PDF", async () => {
+    render(<AgentPortalPage />);
+    await waitFor(() => expect(screen.getByText("TR-2026-0001")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /Bookings/ }));
+    await waitFor(() => expect(screen.getByText("BK-2026-0001")).toBeInTheDocument());
+    expect(screen.getByText((c) => c.includes("Umrah Group A"))).toBeInTheDocument();
+    expect(screen.getByText((c) => c.includes("2/4"))).toBeInTheDocument();
+    expect(screen.getByText((c) => c.includes("Partially paid"))).toBeInTheDocument();
+    expect(screen.getByText("SAR 3,000.00")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Confirmation PDF/ }));
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) => String(url).includes("/agent/me/trips/trip-1/confirmation/pdf")),
+      ).toBe(true),
+    );
+  });
+
+  it("downloads the programme confirmation PDF from a trip card", async () => {
+    render(<AgentPortalPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /Confirmation PDF/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Confirmation PDF/ }));
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) => String(url).includes("/agent/me/trips/trip-1/confirmation/pdf")),
+      ).toBe(true),
+    );
+  });
+
+  it("lists own requests, submits a new booking request and cancels a pending request", async () => {
+    render(<AgentPortalPage />);
+    await waitFor(() => expect(screen.getByText("TR-2026-0001")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /Requests/ }));
+    await waitFor(() => expect(screen.getByText((c) => c.includes("Ramadan Group"))).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Eid Group" } });
+    fireEvent.change(screen.getByLabelText("Passengers"), { target: { value: "25" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit request/ }));
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url, init]) =>
+            String(url).endsWith("/agent/me/requests") &&
+            init?.method === "POST" &&
+            String(init.body).includes("Eid Group"),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Your request was sent to the office for approval.")).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Cancel request/ })[1]);
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) => String(url).includes("/agent/me/requests/req-1/cancel")),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(screen.getByText("Cancelled")).toBeInTheDocument());
   });
 });

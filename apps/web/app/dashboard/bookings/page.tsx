@@ -195,7 +195,9 @@ export default function BookingsPage() {
                     <Link href={`/dashboard/bookings/${b.id}`} className={styles.nameLink}>
                       <span className={styles.mono}>{b.bookingReference}</span>
                     </Link>
-                    <div className={styles.cellSub}>{formatDate(b.bookingDate, lang)}</div>
+                    <div className={styles.cellSub}>
+                      {formatDate(b.bookingDate, lang)} · {b.bookingType === "programme" ? t("bookings.list.typeProgramme") : t("bookings.list.typeSeat")}
+                    </div>
                   </td>
                   <td>
                     <span className={styles.customerName}>{b.customer.name}</span>
@@ -205,15 +207,37 @@ export default function BookingsPage() {
                   </td>
                   <td>
                     <span>{b.trip.route.origin || "—"} → {b.trip.route.destination || "—"}</span>
-                    {b.trip.route.name && <div className={styles.cellSub}>{b.trip.route.name}</div>}
+                    {b.bookingType === "programme" && b.groupName ? (
+                      <div className={styles.cellSub}>{b.groupName}</div>
+                    ) : b.trip.route.name ? (
+                      <div className={styles.cellSub}>{b.trip.route.name}</div>
+                    ) : null}
                   </td>
                   <td>
-                    <span>{formatDate(b.trip.scheduledDate, lang)}</span>
-                    <div className={styles.cellSub}>{fmtTime(b.trip.scheduledStartTime)}</div>
+                    {b.bookingType === "programme" ? (
+                      <>
+                        <span>{formatDate(b.arrivalDate || b.trip.scheduledDate, lang)}</span>
+                        <div className={styles.cellSub}>→ {formatDate(b.departureDate || b.arrivalDate || b.trip.scheduledDate, lang)}</div>
+                      </>
+                    ) : (
+                      <>
+                        <span>{formatDate(b.trip.scheduledDate, lang)}</span>
+                        <div className={styles.cellSub}>{fmtTime(b.trip.scheduledStartTime)}</div>
+                      </>
+                    )}
                   </td>
                   <td>
-                    <span>{formatNumber(b.numberOfPassengers, lang)}</span>
-                    <div className={styles.cellSub}>{(b.seatNumbers || []).join(", ") || "—"}</div>
+                    {b.bookingType === "programme" ? (
+                      <>
+                        <span>{formatNumber(b.numberOfPassengers, lang)}</span>
+                        <div className={styles.cellSub} title={t("bookings.list.legsAssigned")}>{b.legsAssigned ?? 0}/{b.legsTotal ?? 0}</div>
+                      </>
+                    ) : (
+                      <>
+                        <span>{formatNumber(b.numberOfPassengers, lang)}</span>
+                        <div className={styles.cellSub}>{(b.seatNumbers || []).join(", ") || "—"}</div>
+                      </>
+                    )}
                   </td>
                   <td>
                     <span className={styles.money}>{formatCurrency(b.totalAmount, lang)}</span>

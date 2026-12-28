@@ -84,6 +84,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Dashboard", href: "/dashboard/company", icon: LayoutDashboard, capability: "companyDashboard" },
       { label: "Operations Dashboard", href: "/dashboard/operations", icon: LayoutDashboard, capability: "operationsRead" },
       { label: "Agent Portal", href: "/dashboard/agent", icon: Building2, capability: "agentSelfService" },
+      // D24: full-screen in-bus passenger display (vehicle accounts only).
+      { label: "Vehicle Screen", href: "/dashboard/vehicle", icon: Bus, capability: "vehicleScreen" },
     ],
   },
   {
@@ -173,6 +175,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Import Bookings", href: "/dashboard/bookings/import", icon: FileText, capability: "bookingsWrite" },
       { label: "Waitlist", href: "/dashboard/bookings/waitlist", icon: CalendarDays, capability: "bookingsRead" },
       { label: "Customers", href: "/dashboard/customers", icon: Users, capability: "customersRead" },
+      { label: "Agent Requests", href: "/dashboard/agent-requests", icon: ClipboardList, capability: "bookingsRead" },
     ],
   },
   {
@@ -344,6 +347,7 @@ export const HOME_BY_CAPABILITY: { capability: Capability; href: string }[] = [
   { capability: "financeRead", href: "/dashboard/accounts" },
   { capability: "driverSelfService", href: "/dashboard/schedules" },
   { capability: "agentSelfService", href: "/dashboard/agent" },
+  { capability: "vehicleScreen", href: "/dashboard/vehicle" },
 ];
 
 export function homeFor(capabilities: string[] | null | undefined): string {

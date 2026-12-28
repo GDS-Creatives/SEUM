@@ -21,6 +21,27 @@ export const agentPaymentsQuerySchema = z.object({
   to: z.string().regex(DATE_RE).optional(),
 });
 
+export const agentRequestCreateSchema = z.object({
+  requestType: z.enum(['new_booking', 'change_request']).default('new_booking'),
+  bookingId: z.string().uuid().optional(),
+  tripId: z.string().uuid().optional(),
+  reason: z.string().max(2000).optional(),
+  payload: z.record(z.unknown()).default({}),
+});
+
+export const agentRequestListQuerySchema = z.object({
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
+});
+
+export const agentRequestDecisionSchema = z.object({
+  decisionNote: z.string().max(2000).optional(),
+  reason: z.string().max(2000).optional(),
+});
+
+export type AgentRequestCreateInput = z.infer<typeof agentRequestCreateSchema>;
+export type AgentRequestListQuery = z.infer<typeof agentRequestListQuerySchema>;
+export type AgentRequestDecisionInput = z.infer<typeof agentRequestDecisionSchema>;
+
 export const agentPortalLoginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8, 'Password must be at least 8 characters'),

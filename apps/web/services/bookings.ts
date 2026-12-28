@@ -25,6 +25,94 @@ export interface BookingPassenger {
 export const BOOKING_CHANNELS = ['internal', 'excel', 'b2b_portal', 'b2c_website', 'cs_employee', 'whatsapp'] as const;
 export type BookingChannel = typeof BOOKING_CHANNELS[number];
 
+export interface ProgrammeFlight {
+  _key?: string;
+  flightNo?: string;
+  airline?: string;
+  from?: string;
+  to?: string;
+  date?: string;
+  time?: string;
+  flightType?: 'arrival' | 'departure';
+  terminal?: string;
+  pax?: number;
+}
+
+export interface ProgrammeHotel {
+  _key?: string;
+  city?: string;
+  hotel?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface ProgrammeLegInput {
+  origin?: string;
+  destination?: string;
+  legDate: string;
+  departureTime?: string | null;
+  arrivalTime?: string | null;
+  routeType?: string | null;
+  vehicleType?: string | null;
+  paxPlanned?: number | null;
+  requiredVehicleCount?: number | null;
+  notes?: string | null;
+}
+
+export interface ProgrammeLegAlternative {
+  type: 'time' | 'date' | 'vehicle_type' | 'partner';
+  label: string;
+  legDate?: string;
+  departureTime?: string;
+  vehicleType?: string;
+  available?: number;
+}
+
+export type ProgrammeLegStatus = 'available' | 'partly_available' | 'needs_partner' | 'not_available';
+
+export interface ProgrammeLegAvailability {
+  index: number;
+  legDate: string;
+  departureTime: string | null;
+  arrivalTime: string | null;
+  routeType: string | null;
+  vehicleType: string | null;
+  paxPlanned: number;
+  requiredVehicles: number;
+  vehiclesAvailable: number;
+  driversAvailable: number;
+  vehiclesShort: number;
+  driversShort: number;
+  status: ProgrammeLegStatus;
+  reason: string | null;
+  alternatives: ProgrammeLegAlternative[];
+}
+
+export interface ProgrammeAvailability {
+  ok: boolean;
+  legs: ProgrammeLegAvailability[];
+}
+
+export interface VehicleHold {
+  id: string;
+  tenantId: string;
+  bookingId: string | null;
+  tripId: string | null;
+  legLabel: string | null;
+  legDate: string | null;
+  departureTime: string | null;
+  arrivalTime: string | null;
+  vehicleType: string | null;
+  vehicleCount: number;
+  busIds: string[];
+  expiresAt: string;
+  status: string;
+  createdBy: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  remainingSeconds: number;
+}
+
 export interface Booking {
   id: string;
   tenantId: string;
@@ -59,6 +147,26 @@ export interface Booking {
   requestedDate: string | null;
   requestedTime: string | null;
   tripTypeRequested: string | null;
+  // D11 — programme booking fields + list summary columns
+  bookingType?: 'seat' | 'programme' | string;
+  groupName?: string | null;
+  groupNo?: string | null;
+  nusukGroupNo?: string | null;
+  supervisorName?: string | null;
+  supervisorPhone?: string | null;
+  flights?: ProgrammeFlight[];
+  hotels?: ProgrammeHotel[];
+  programmeJson?: Record<string, any> | null;
+  shortageOverrideReason?: string | null;
+  shortageOverrideBy?: string | null;
+  shortageOverrideAt?: string | null;
+  language?: string;
+  legsTotal?: number;
+  legsAssigned?: number;
+  arrivalDate?: string | null;
+  departureDate?: string | null;
+  tripNumber?: string | null;
+  tripStatus?: string | null;
   customer: {
     id: string;
     name: string;
@@ -166,6 +274,17 @@ export interface WaitlistEntry {
   };
 }
 
+export class ApiError extends Error {
+  status: number;
+  details: { field?: string; message: string }[];
+  constructor(message: string, status: number, details: { field?: string; message: string }[] = []) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.details = details;
+  }
+}
+
 async function request<T>(endpoint: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = getToken();
   const res = await fetch(`${API}${endpoint}`, {
@@ -183,7 +302,7 @@ async function request<T>(endpoint: string, options: { method?: string; body?: u
       data?.error?.message ||
       data?.message ||
       `Request failed (${res.status})`;
-    throw new Error(msg);
+    throw new ApiError(msg, typeof res.status === "number" ? res.status : 0, data?.error?.details || []);
   }
   return data.data as T;
 }
@@ -307,6 +426,16 @@ export const bookingService = {
     requested_date?: string;
     requested_time?: string;
     trip_type_requested?: string;
+    booking_type?: 'seat' | 'programme';
+    group_name?: string | null;
+    group_no?: string | null;
+    nusuk_group_no?: string | null;
+    supervisor_name?: string | null;
+    supervisor_phone?: string | null;
+    flights?: ProgrammeFlight[];
+    hotels?: ProgrammeHotel[];
+    programme_json?: Record<string, unknown> | null;
+    language?: 'en' | 'ar';
   }) => request<Booking>("/bookings", { method: "POST", body }),
   update: (id: string, body: Record<string, unknown>) =>
     request<Booking>(`/bookings/${id}`, { method: "PATCH", body }),
@@ -316,6 +445,12 @@ export const bookingService = {
     request<Booking>(`/bookings/${id}/reject`, { method: "POST", body: { reason } }),
   history: (id: string) => request<BookingHistoryEntry[]>(`/bookings/${id}/history`),
   confirm: (id: string) => request<Booking>(`/bookings/${id}/confirm`, { method: "POST" }),
+  confirmProgramme: (id: string, shortageOverrideReason?: string) =>
+    request<Booking>(`/bookings/${id}/confirm-programme`, {
+      method: "POST",
+      body: shortageOverrideReason ? { shortageOverrideReason } : {},
+    }),
+  programmeAvailability: (id: string) => request<ProgrammeAvailability>(`/bookings/${id}/availability`),
   cancel: (id: string, reason: string) =>
     request<Booking>(`/bookings/${id}/cancel`, { method: "POST", body: { reason } }),
   refund: (id: string) => request<Booking>(`/bookings/${id}/refund`, { method: "POST" }),
@@ -371,6 +506,26 @@ export const bookingService = {
     }
     return (json.data || json) as ImportResult;
   },
+};
+
+export const vehicleHoldService = {
+  create: (body: {
+    booking_id?: string;
+    minutes?: number;
+    legs: {
+      leg_label?: string;
+      leg_date: string;
+      departure_time?: string | null;
+      arrival_time?: string | null;
+      vehicle_type?: string | null;
+      vehicle_count: number;
+    }[];
+  }) => request<VehicleHold[]>("/vehicle-holds", { method: "POST", body }),
+  list: (bookingId?: string) =>
+    request<VehicleHold[]>(`/vehicle-holds${bookingId ? `?booking_id=${encodeURIComponent(bookingId)}` : ""}`),
+  extend: (id: string, minutes?: number) =>
+    request<VehicleHold>(`/vehicle-holds/${id}/extend`, { method: "POST", body: minutes ? { minutes } : {} }),
+  release: (id: string) => request<VehicleHold>(`/vehicle-holds/${id}/release`, { method: "POST", body: {} }),
 };
 
 export const waitlistService = {
