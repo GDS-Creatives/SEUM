@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { query, queryOne } from '../db';
 import { sendSuccess } from '../utils/response';
+import { ForbiddenError, ValidationError } from '../utils/errors';
 import {
   createNotification,
   getNotificationPreferences,
@@ -89,6 +90,26 @@ export async function createNotificationHandler(req: Request, res: Response, nex
   try {
     const body = createSchema.parse(req.body);
     const tenantId = req.user!.tenantId;
+    // The recipient must be an active user of the caller's own tenant.
+    const target = await queryOne<{ id: string }>(
+      'SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND is_active = true',
+      [body.userId, tenantId]
+    );
+    if (!target) {
+      return next(new ForbiddenError('Recipient not found in your company'));
+    }
+    // Notifications may carry an internal deep link; reject anything that is
+    // not a plain same-origin path.
+    const rawLink = body.data && typeof (body.data as any).link === 'string' ? String((body.data as any).link) : '';
+    if (rawLink) {
+      const safeLink = rawLink.startsWith('/')
+        && !rawLink.startsWith('//')
+        && !rawLink.includes('\\')
+        && !/[\u0000-\u001f]/.test(rawLink);
+      if (!safeLink) {
+        return next(new ValidationError([{ field: 'data.link', message: 'Notification link must be an internal path' }]));
+      }
+    }
     const created = await createNotification({
       tenantId,
       userId: body.userId,

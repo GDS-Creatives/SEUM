@@ -377,13 +377,30 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   {notifications.length === 0 ? (
                     <div className={styles.notifEmpty}>{t("shell.noNewNotifications")}</div>
                   ) : (
-                    notifications.map((n: any) => (
-                      <div key={n.id} className={`${styles.notifItem} ${!n.is_read ? styles.notifUnread : ''}`}>
-                        <div className={styles.notifItemTitle}>{n.title}</div>
-                        <div className={styles.notifItemMsg}>{n.message}</div>
-                        <div className={styles.notifItemTime}>{formatDate(n.created_at, lang)}</div>
-                      </div>
-                    ))
+                    notifications.map((n: any) => {
+                      const link = typeof n?.data?.link === "string" && n.data.link.startsWith("/") && !n.data.link.startsWith("//") && !n.data.link.includes("\\") ? n.data.link : null;
+                      const body = (
+                        <>
+                          <div className={styles.notifItemTitle}>{n.title}</div>
+                          <div className={styles.notifItemMsg}>{n.message}</div>
+                          <div className={styles.notifItemTime}>{formatDate(n.created_at, lang)}</div>
+                        </>
+                      );
+                      const itemClass = `${styles.notifItem} ${!n.is_read ? styles.notifUnread : ''}`;
+                      return link ? (
+                        <Link
+                          key={n.id}
+                          href={link}
+                          className={itemClass}
+                          style={{ display: "block", color: "inherit", textDecoration: "none" }}
+                          onClick={() => setNotifOpen(false)}
+                        >
+                          {body}
+                        </Link>
+                      ) : (
+                        <div key={n.id} className={itemClass}>{body}</div>
+                      );
+                    })
                   )}
                   <Link href="/dashboard/notifications" className={styles.notifViewAll} onClick={() => setNotifOpen(false)}>
                     {t("shell.openNotificationCenter")}

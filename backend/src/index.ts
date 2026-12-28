@@ -50,6 +50,7 @@ import uploadRoutes from './routes/uploads';
 import { runReminderJob } from './services/customerCommunicationService';
 import { listTenants } from './services/authService';
 import { createDriverDocumentExpiryNotifications } from './services/notificationService';
+import { runUnassignedLegAlertJob } from './services/unassignedLegAlertService';
 import { scheduleRecurringTripsCron } from './jobs/recurringTripsCron';
 
 const app = express();
@@ -163,6 +164,14 @@ if (!process.env.VERCEL) {
     }
   }, EXPIRY_INTERVAL_MS);
   logger.info('Driver document expiry job scheduled (hourly)');
+
+  // Unassigned leg alerts (legs approaching or past pickup with no driver)
+  const UNASSIGNED_ALERT_INTERVAL_MS = 15 * 60 * 1000;
+  runUnassignedLegAlertJob().catch((err) => logger.error({ err }, 'Initial unassigned leg alert job failed'));
+  setInterval(() => {
+    runUnassignedLegAlertJob().catch((err) => logger.error({ err }, 'Unassigned leg alert job failed'));
+  }, UNASSIGNED_ALERT_INTERVAL_MS);
+  logger.info('Unassigned leg alert job scheduled (every 15 minutes)');
 
   // Daily recurring trips auto-generation (next 14 days). Respects RECURRING_TRIPS_AUTO_GENERATE env.
   scheduleRecurringTripsCron();

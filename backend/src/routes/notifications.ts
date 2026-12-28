@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import * as notificationController from '../controllers/notificationController';
-import { authenticate } from '../middleware/auth';
+import { authenticate, requireRole } from '../middleware/auth';
+import { CAPABILITIES as CAP } from '../auth/roles';
 
 const router = Router();
 
 router.get('/', authenticate, notificationController.listNotifications);
-router.post('/', authenticate, notificationController.createNotificationHandler);
+// Creating arbitrary notifications (now rendered as clickable internal links)
+// is an admin action, not something every logged-in user may do.
+router.post('/', authenticate, requireRole(...CAP.userAdmin), notificationController.createNotificationHandler);
 router.get('/count', authenticate, notificationController.getUnreadCount);
 router.get('/preferences', authenticate, notificationController.getUserPreferences);
 router.put('/preferences', authenticate, notificationController.saveUserPreferences);

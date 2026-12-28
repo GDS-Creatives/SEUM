@@ -17,7 +17,13 @@ const TYPE_META: Record<string, { key: string; icon: any; color: string }> = {
   booking_new: { key: "admin.notifications.typeBookingNew", icon: ClipboardList, color: "#0ea5e9" },
   booking_cancelled: { key: "admin.notifications.typeCancelled", icon: XCircle, color: "#dc2626" },
   maintenance_alert: { key: "admin.notifications.typeMaintenance", icon: Wrench, color: "#e11d48" },
+  leg_unassigned: { key: "admin.notifications.typeLegUnassigned", icon: AlertTriangle, color: "#dc2626" },
 };
+
+function safeNotificationLink(n: { data: Record<string, unknown> | null }): string | null {
+  const raw = n.data && typeof n.data.link === "string" ? n.data.link : "";
+  return raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") ? raw : null;
+}
 
 interface NotifRow {
   id: string;
@@ -151,6 +157,7 @@ export default function NotificationsPage() {
           {items.map((n) => {
             const meta = TYPE_META[n.type] || { key: "", icon: Bell, color: "#64748b" };
             const Icon = meta.icon;
+            const link = safeNotificationLink(n);
             return (
               <div
                 key={n.id}
@@ -162,11 +169,22 @@ export default function NotificationsPage() {
                 </div>
                 <div className={styles.itemBody}>
                   <div className={styles.itemTop}>
-                    <span className={styles.itemType} style={{ color: meta.color }}>{meta.key ? t(meta.key) : n.type}</span>
+                    <span className={styles.itemType} style={{ color: meta.color }}>
+                      {meta.key ? t(meta.key) : n.type}
+                    </span>
                     <span className={styles.itemTime}>{fmtTime(n.created_at)}</span>
                   </div>
                   <div className={styles.itemTitle}>{n.title}</div>
                   {n.message && <div className={styles.itemMsg}>{n.message}</div>}
+                  {link && (
+                    <Link
+                      href={link}
+                      className={styles.itemLink}
+                      onClick={(e) => { e.stopPropagation(); if (!n.is_read) markRead(n.id); }}
+                    >
+                      {t("admin.notifications.viewLeg")}
+                    </Link>
+                  )}
                 </div>
                 <div className={styles.itemActions}>
                   {!n.is_read && <span className={styles.readBadge}>{t("admin.notifications.newBadge")}</span>}

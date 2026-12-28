@@ -196,6 +196,20 @@
   overflow: hidden;
 }
 
+.itemLink {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary, #1d4ed8);
+  text-decoration: none;
+}
+
+.itemLink:hover {
+  text-decoration: underline;
+}
+
 .itemActions {
   display: flex;
   align-items: center;
