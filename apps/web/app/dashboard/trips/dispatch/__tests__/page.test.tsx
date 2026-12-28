@@ -587,3 +587,183 @@ describe("DailyDispatchPage trip link (B29)", () => {
     });
   });
 });
+
+describe("DailyDispatchPage driver receipt chips (D27)", () => {
+  it("shows Received / Not received and Proposed chips per assignment", async () => {
+    const legs = [
+      makeLeg({
+        id: "leg-recv", legCode: "LEG-RECV", status: "assigned",
+        assignments: [{
+          id: "a-1", busId: "bus-1", plateNumber: "STU 9012",
+          driverId: "d-1", driverName: "Mohammed Ali",
+          driverReceivedAt: "2026-12-29T09:00:00.000Z",
+        }],
+        assignedBusCount: 1, assignedDriverCount: 1,
+      }),
+      makeLeg({
+        id: "leg-not", legCode: "LEG-NOT", legNo: 2, status: "scheduled",
+        assignments: [{
+          id: "a-2", busId: "bus-2", plateNumber: "STU 4455",
+          driverId: "d-2", driverName: "Ali",
+          driverReceivedAt: null, approvalStatus: "proposed",
+        }],
+        assignedBusCount: 1, assignedDriverCount: 1,
+      }),
+    ];
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      if (String(url).includes("/operations/dispatch")) return Promise.resolve(dispatchResponse(legs));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-RECV")).toBeTruthy());
+
+    const receivedRow = within(screen.getByText("LEG-RECV").closest("tr")!);
+    expect(receivedRow.getByText("Received")).toBeTruthy();
+    expect(receivedRow.queryByText("Not received")).toBeNull();
+
+    const notReceivedRow = within(screen.getByText("LEG-NOT").closest("tr")!);
+    expect(notReceivedRow.getByText("Not received")).toBeTruthy();
+    expect(notReceivedRow.getByText("Proposed")).toBeTruthy();
+  });
+});
+
+describe("DailyDispatchPage pending assignment approvals (D17)", () => {
+  const pendingApproval = {
+    assignmentId: "as-1",
+    legId: "leg-9",
+    legCode: "APPROVAL-LEG-1",
+    tripId: "trip-35",
+    tripNumber: "TR-2026-0035",
+    legDate: today,
+    departureTime: "09:00",
+    arrivalTime: "12:00",
+    origin: "Jeddah",
+    destination: "Makkah",
+    passengerCount: 50,
+    busId: "bus-1",
+    plateNumber: "STU 9012",
+    capacitySeated: 53,
+    driverId: "d-1",
+    driverName: "Mohammed Ali",
+    proposedBy: "u-disp",
+    proposedByName: "Dispatcher One",
+    proposedAt: "2026-12-27T09:00:00.000Z",
+    conflicts: ["Bus STU 9012 is already assigned to TR-2026-0002 TR-2026-0002-S1 (Jeddah → Taif)"],
+  };
+
+  it("lists pending proposals with conflicts and approves them", async () => {
+    const postCalls: Array<{ url: string; body: any }> = [];
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (init?.method === "POST" && target.includes("/operations/assignments/")) {
+        postCalls.push({ url: target, body: JSON.parse(String(init.body || "{}")) });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: { id: "leg-9" } }) });
+      }
+      if (target.includes("/operations/assignments/approvals")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: [pendingApproval] }) });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([makeLeg()]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Pending assignment approvals (1)")).toBeTruthy());
+    expect(screen.getByText(/already assigned to TR-2026-0002/)).toBeTruthy();
+    expect(screen.getByText(/Dispatcher One/)).toBeTruthy();
+
+    const dispatchBefore = dispatchParams().length;
+    const approvalRow = screen.getByText("APPROVAL-LEG-1").closest("[data-approval-id]")!;
+    fireEvent.click(within(approvalRow as HTMLElement).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => {
+      expect(postCalls.some((c) => c.url.endsWith("/operations/assignments/as-1/approve"))).toBe(true);
+    });
+    await waitFor(() => expect(dispatchParams().length).toBeGreaterThan(dispatchBefore));
+  });
+
+  it("requires a rejection reason before rejecting a proposal", async () => {
+    const postCalls: Array<{ url: string; body: any }> = [];
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (init?.method === "POST" && target.includes("/operations/assignments/")) {
+        postCalls.push({ url: target, body: JSON.parse(String(init.body || "{}")) });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: { id: "leg-9" } }) });
+      }
+      if (target.includes("/operations/assignments/approvals")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: [pendingApproval] }) });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([makeLeg()]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Pending assignment approvals (1)")).toBeTruthy());
+
+    const approvalRow = screen.getByText("APPROVAL-LEG-1").closest("[data-approval-id]") as HTMLElement;
+    fireEvent.click(within(approvalRow).getByRole("button", { name: "Reject" }));
+
+    const reasonInput = within(approvalRow).getByLabelText("Rejection reason") as HTMLInputElement;
+    const confirmBtn = within(approvalRow).getByRole("button", { name: "Confirm reject" }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    fireEvent.change(reasonInput, { target: { value: "Bus unavailable" } });
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      const rejectCall = postCalls.find((c) => c.url.endsWith("/operations/assignments/as-1/reject"));
+      expect(rejectCall).toBeTruthy();
+      expect(rejectCall!.body).toEqual({ reason: "Bus unavailable" });
+    });
+  });
+
+  it("shows the server message when the user cannot access approvals (403)", async () => {
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/operations/assignments/approvals")) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({ success: false, error: { message: "Forbidden for role" } }),
+        });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Forbidden for role")).toBeTruthy());
+  });
+
+  it("shows the conflict error returned when approval is refused (409)", async () => {
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (init?.method === "POST" && target.includes("/operations/assignments/as-1/approve")) {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () => Promise.resolve({ success: false, error: { message: "Assignment cannot be approved: Bus is busy" } }),
+        });
+      }
+      if (target.includes("/operations/assignments/approvals")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: [pendingApproval] }) });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([makeLeg()]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Pending assignment approvals (1)")).toBeTruthy());
+    const approvalRow = screen.getByText("APPROVAL-LEG-1").closest("[data-approval-id]") as HTMLElement;
+    fireEvent.click(within(approvalRow).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => {
+      expect(within(approvalRow).getByRole("alert").textContent).toContain("Assignment cannot be approved");
+    });
+  });
+});

@@ -1075,6 +1075,14 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
            leg.autoKey || null, leg.autoSig || null, legPax,
            leg.pickupAt || null, leg.landingTime || null, match.id]
         );
+        // D27: a time change asks the driver to confirm receipt again.
+        if (before.legDate !== after.legDate || before.departureTime !== after.departureTime) {
+          await client.query(
+            `UPDATE trip_leg_assignments SET driver_received_at = NULL
+              WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_received_at IS NOT NULL`,
+            [match.id, tenantId]
+          );
+        }
       } else {
         const newLegCode = `${parentNo}-S${nextCodeNo++}`;
         await client.query(

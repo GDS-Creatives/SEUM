@@ -88,6 +88,29 @@ interface Leg {
   assignedDriverCount: number; totalCapacity: number; warnings: any[];
 }
 
+interface PendingApproval {
+  assignmentId: string;
+  legId: string;
+  legCode: string | null;
+  tripId: string;
+  tripNumber: string | null;
+  legDate: string;
+  departureTime: string | null;
+  arrivalTime?: string | null;
+  origin: string;
+  destination: string;
+  passengerCount: number;
+  busId: string | null;
+  plateNumber: string | null;
+  capacitySeated: number;
+  driverId: string | null;
+  driverName: string | null;
+  proposedBy: string | null;
+  proposedByName: string | null;
+  proposedAt: string | null;
+  conflicts: string[];
+}
+
 function DailyDispatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -124,6 +147,12 @@ function DailyDispatchPageContent() {
   const [tripLookupDone, setTripLookupDone] = useState(!tripIdParam);
   const [viewMode, setViewMode] = useState<DispatchViewMode>("week");
   const [selectedDate, setSelectedDate] = useState(today);
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
+  const [approvalsError, setApprovalsError] = useState("");
+  const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [approvalActionErrors, setApprovalActionErrors] = useState<Record<string, string>>({});
   const legRequestSeq = useRef(0);
   const busRequestSeq = useRef(0);
   const tripLookupSeq = useRef(0);
@@ -144,6 +173,29 @@ function DailyDispatchPageContent() {
   }, []);
 
   const tripFilterTripId = tripFilter?.tripId ?? "";
+
+  const fetchApprovals = useCallback(async () => {
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/assignments/approvals`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success) {
+        setApprovals(Array.isArray(json.data) ? json.data : []);
+        setApprovalsError("");
+        return;
+      }
+      if (res.status === 403) {
+        setApprovals([]);
+        setApprovalsError(json?.error?.message || t("trips.dispatch.approvalsForbidden"));
+        return;
+      }
+      setApprovalsError(json?.error?.message || json?.message || t("trips.dispatch.approvalsLoadFailed"));
+    } catch {
+      // The approvals list is supplementary; a network failure must not block dispatch.
+    }
+  }, [t]);
 
   const fetchLegs = useCallback(async () => {
     // When opened from a trip/leg link, wait until the trip lookup resolves the
@@ -175,7 +227,9 @@ function DailyDispatchPageContent() {
     } catch {} finally {
       if (seq === legRequestSeq.current) setLoading(false);
     }
-  }, [page, pageSize, search, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId]);
+    // D17: refresh pending approvals alongside the legs table.
+    void fetchApprovals();
+  }, [page, pageSize, search, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals]);
 
   // Bus availability is per calendar date (the endpoint ignores endDate), so
   // fetch each distinct leg date in view, capped to keep the request count bounded.
@@ -417,6 +471,76 @@ function DailyDispatchPageContent() {
     }
   }
 
+  async function approveProposal(approval: PendingApproval) {
+    setApprovalBusyId(approval.assignmentId);
+    setApprovalActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[approval.assignmentId];
+      return next;
+    });
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/assignments/${encodeURIComponent(approval.assignmentId)}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success) {
+        await Promise.all([fetchLegs(), fetchApprovals()]);
+      } else {
+        setApprovalActionErrors((prev) => ({
+          ...prev,
+          [approval.assignmentId]: json?.error?.message || json?.message || t("trips.dispatch.approveFailed"),
+        }));
+      }
+    } catch {
+      setApprovalActionErrors((prev) => ({
+        ...prev,
+        [approval.assignmentId]: t("trips.dispatch.networkError"),
+      }));
+    } finally {
+      setApprovalBusyId(null);
+    }
+  }
+
+  async function rejectProposal(approval: PendingApproval) {
+    const reason = rejectReason.trim();
+    if (!reason) return;
+    setApprovalBusyId(approval.assignmentId);
+    setApprovalActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[approval.assignmentId];
+      return next;
+    });
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/assignments/${encodeURIComponent(approval.assignmentId)}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reason }),
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success) {
+        setRejectingId(null);
+        setRejectReason("");
+        await Promise.all([fetchLegs(), fetchApprovals()]);
+      } else {
+        setApprovalActionErrors((prev) => ({
+          ...prev,
+          [approval.assignmentId]: json?.error?.message || json?.message || t("trips.dispatch.rejectFailed"),
+        }));
+      }
+    } catch {
+      setApprovalActionErrors((prev) => ({
+        ...prev,
+        [approval.assignmentId]: t("trips.dispatch.networkError"),
+      }));
+    } finally {
+      setApprovalBusyId(null);
+    }
+  }
+
   function openAssign(leg: Leg) {
     setAssignLeg(leg);
     setAssignOpen(true);
@@ -470,6 +594,20 @@ function DailyDispatchPageContent() {
               {a.plateNumber || a.busId}
               {displayStatus && <span style={{ marginLeft: 6, fontSize: 10, color: statusColor }}>{statusLabel}</span>}
               {a.driverName ? ` · ${a.driverName}` : ""}
+              {a.approvalStatus === "proposed" && (
+                <span className={styles.proposedChip}>{t("trips.dispatch.proposed")}</span>
+              )}
+              {/* D27: driver receipt state shown for each assigned driver. */}
+              {a.driverReceivedAt ? (
+                <span
+                  className={styles.receivedChip}
+                  title={new Date(a.driverReceivedAt).toLocaleString()}
+                >
+                  {t("trips.dispatch.received")}
+                </span>
+              ) : (
+                <span className={styles.notReceivedChip}>{t("trips.dispatch.notReceived")}</span>
+              )}
               {conflict && <span style={{ marginLeft: 6, fontSize: 10, color: "#f59e0b" }} title={conflict}>⚠ {t("trips.dispatch.busyWith").replace("{{leg}}", conflict)}</span>}
             </div>
           );
@@ -696,6 +834,100 @@ function DailyDispatchPageContent() {
             {t("trips.dispatch.clearFilter")}
           </button>
         </div>
+      )}
+
+      {/* D17: pending assignment approvals (proposed assignments) */}
+      {approvalsError && (
+        <div className={styles.approvalsError} role="status">{approvalsError}</div>
+      )}
+      {approvals.length > 0 && (
+        <section className={styles.approvalsCard} aria-label={t("trips.dispatch.pendingApprovals").replace("{{n}}", String(approvals.length))}>
+          <h2 className={styles.approvalsHeader}>
+            {t("trips.dispatch.pendingApprovals").replace("{{n}}", String(approvals.length))}
+          </h2>
+          <div className={styles.approvalsList}>
+            {approvals.map((approval) => {
+              const busy = approvalBusyId === approval.assignmentId;
+              return (
+                <div key={approval.assignmentId} className={styles.approvalRow} data-approval-id={approval.assignmentId}>
+                  <div className={styles.approvalMain}>
+                    <span className={styles.approvalLeg}>{approval.legCode || approval.legId}</span>
+                    <span>{approval.tripNumber || "—"}</span>
+                    <span>{approval.legDate}{approval.departureTime ? ` ${approval.departureTime}` : ""}</span>
+                    <span>{approval.origin} → {approval.destination}</span>
+                    <span>{approval.plateNumber || approval.busId} · {approval.driverName || "—"}</span>
+                    <span className={styles.muted}>
+                      {t("trips.dispatch.proposedBy").replace("{{name}}", approval.proposedByName || approval.proposedBy || "—")}
+                      {approval.proposedAt ? ` · ${new Date(approval.proposedAt).toLocaleString()}` : ""}
+                    </span>
+                  </div>
+                  {approval.conflicts && approval.conflicts.length > 0 && (
+                    <ul className={styles.approvalConflicts}>
+                      {approval.conflicts.map((conflict, index) => (
+                        <li key={index}>{conflict}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className={styles.approvalActions}>
+                    <button
+                      type="button"
+                      className={styles.approveBtn}
+                      disabled={busy}
+                      onClick={() => approveProposal(approval)}
+                    >
+                      {t("trips.dispatch.approve")}
+                    </button>
+                    {rejectingId === approval.assignmentId ? (
+                      <div className={styles.inlineEditor}>
+                        <input
+                          type="text"
+                          className={styles.inlineInput}
+                          aria-label={t("trips.dispatch.rejectReasonPh")}
+                          placeholder={t("trips.dispatch.rejectReasonPh")}
+                          value={rejectReason}
+                          onChange={(e) => setRejectReason(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && rejectReason.trim().length >= 1) rejectProposal(approval);
+                            if (e.key === "Escape") { setRejectingId(null); setRejectReason(""); }
+                          }}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          className={styles.rejectConfirmBtn}
+                          disabled={busy || rejectReason.trim().length < 1}
+                          onClick={() => rejectProposal(approval)}
+                        >
+                          {t("trips.dispatch.confirmReject")}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.statusBtn}
+                          disabled={busy}
+                          onClick={() => { setRejectingId(null); setRejectReason(""); }}
+                        >
+                          {t("trips.dispatch.cancelAction")}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.rejectBtn}
+                        disabled={busy}
+                        onClick={() => { setRejectingId(approval.assignmentId); setRejectReason(""); }}
+                      >
+                        {t("trips.dispatch.reject")}
+                      </button>
+                    )}
+                  </div>
+                  {approvalActionErrors[approval.assignmentId] && (
+                    <div className={styles.statusError} role="alert">{approvalActionErrors[approval.assignmentId]}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {viewMode === "day" ? renderDayTimeline() : viewMode === "month" ? renderMonthView() : (

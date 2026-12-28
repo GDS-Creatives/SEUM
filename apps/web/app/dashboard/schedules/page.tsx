@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
 import { useLanguage } from "@/lib/i18n";
-import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone } from "lucide-react";
+import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone, Check } from "lucide-react";
 import DriverPwaStatus from "@/components/DriverPwaStatus";
 import styles from "./page.module.css";
 
@@ -27,6 +27,7 @@ type DriverLeg = {
   groupLeader: string | null;
   groupLeaderNo: string | null;
   agentPhone: string | null;
+  driverReceivedAt?: string | null;
 };
 
 type StatusAction =
@@ -160,6 +161,27 @@ export default function DriverSchedulesPage() {
     setExpenseLeg(leg);
   };
 
+  /** D27: driver confirms he received the leg (time, pickup point and bus). */
+  const handleReceived = async (leg: DriverLeg) => {
+    setActiveLeg(leg.legId);
+    setSaving(true);
+    try {
+      const result = await api.post<{ legId: string; driverReceivedAt: string }>(
+        `/operations/drivers/legs/${leg.legId}/received`,
+        {},
+      );
+      const receivedAt = result?.driverReceivedAt || new Date().toISOString();
+      setLegs((prev) => prev.map((item) =>
+        item.legId === leg.legId ? { ...item, driverReceivedAt: receivedAt } : item
+      ));
+    } catch (err: any) {
+      window.alert(err.message || t("drivers.common.networkError"));
+    } finally {
+      setActiveLeg(null);
+      setSaving(false);
+    }
+  };
+
   const handleExpenseSubmit = async (form: { category: string; amount: string; description: string; receipt: File | null }) => {
     if (!expenseLeg) return;
     const amount = parseFloat(form.amount);
@@ -251,7 +273,7 @@ export default function DriverSchedulesPage() {
         <section className={styles.section}>
           <span className={styles.sectionLabel}>{t("drivers.schedule.today")}</span>
           {todayLegs.map((leg) => (
-            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
+            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} onReceived={handleReceived} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
           ))}
         </section>
       )}
@@ -260,7 +282,7 @@ export default function DriverSchedulesPage() {
         <section className={styles.section}>
           <span className={styles.sectionLabel}>{t("drivers.schedule.tomorrow")}</span>
           {tomorrowLegs.map((leg) => (
-            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
+            <LegCard key={leg.legId} leg={leg} actions={actionsFor(leg)} onStatus={handleStatus} onExpense={openExpense} onReceived={handleReceived} active={activeLeg === leg.legId} saving={saving} t={t} lang={lang} statusColor={statusColor} />
           ))}
         </section>
       )}
@@ -292,6 +314,7 @@ function LegCard({
   actions,
   onStatus,
   onExpense,
+  onReceived,
   active,
   saving,
   t,
@@ -302,6 +325,7 @@ function LegCard({
   actions: StatusAction[];
   onStatus: (leg: DriverLeg, act: StatusAction) => void | Promise<void>;
   onExpense: (leg: DriverLeg) => void;
+  onReceived: (leg: DriverLeg) => void | Promise<void>;
   active: boolean;
   saving: boolean;
   t: (key: string) => string;
@@ -309,6 +333,15 @@ function LegCard({
   statusColor: (s: string) => string;
 }) {
   const dir = lang === "ar" ? "rtl" : "ltr";
+  const receiptLocked = leg.status === "completed" || leg.status === "cancelled";
+  const receivedTime = leg.driverReceivedAt
+    ? (() => {
+        const parsed = new Date(leg.driverReceivedAt);
+        return Number.isNaN(parsed.getTime())
+          ? ""
+          : parsed.toLocaleTimeString(lang === "ar" ? "ar-SA" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+      })()
+    : "";
   return (
     <article className={`${styles.card} ${active ? styles.cardActive : ""}`} dir={dir}>
       <div className={styles.cardHead}>
@@ -330,6 +363,24 @@ function LegCard({
         <div className={styles.row}>
           <span>{t("drivers.schedule.colBus")}: {leg.busPlate || "—"}</span>
         </div>
+        {!receiptLocked && (
+          <div className={styles.row}>
+            {leg.driverReceivedAt ? (
+              <span className={styles.receivedChip}>
+                {t("drivers.schedule.received")} ✓{receivedTime ? ` ${receivedTime}` : ""}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className={styles.receivedBtn}
+                onClick={() => onReceived(leg)}
+                disabled={saving}
+              >
+                <Check size={14} /> {t("drivers.schedule.received")}
+              </button>
+            )}
+          </div>
+        )}
         <div className={styles.row}>
           <span>{t("drivers.schedule.colPax")}: {leg.paxActual ?? leg.paxPlanned ?? 0}</span>
         </div>

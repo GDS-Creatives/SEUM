@@ -240,3 +240,63 @@ describe("DriverSchedulesPage", () => {
     expect(mockFetch.mock.calls.some(([url]) => String(url).endsWith("/drivers/expenses"))).toBe(false);
   });
 });
+
+describe("DriverSchedulesPage leg receipt (D27)", () => {
+  it("confirms receipt from the leg card and shows the received time", async () => {
+    const receivedAt = "2026-12-29T09:15:00.000Z";
+    const receiptCalls: Array<{ url: string; method: string }> = [];
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (target.includes("/operations/drivers/legs/leg-1/received")) {
+        receiptCalls.push({ url: target, method: String(init?.method || "") });
+        return Promise.resolve({
+          json: () => Promise.resolve({ success: true, data: { legId: "leg-1", driverReceivedAt: receivedAt } }),
+        });
+      }
+      if (target.includes("/drivers/me/legs")) {
+        return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [baseLeg] }) });
+      }
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: [] }) });
+    });
+
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Received" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Received" }));
+
+    await waitFor(() => expect(receiptCalls).toHaveLength(1));
+    expect(receiptCalls[0].method).toBe("POST");
+    expect(receiptCalls[0].url).toContain("/operations/drivers/legs/leg-1/received");
+    await waitFor(() => expect(screen.getByText(/Received ✓/)).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Received" })).toBeNull();
+  });
+
+  it("shows a green Received label and no button when already confirmed", async () => {
+    mockFetch.mockResolvedValueOnce({
+      json: () => Promise.resolve({
+        success: true,
+        data: [{ ...baseLeg, driverReceivedAt: "2026-12-29T09:15:00.000Z" }],
+      }),
+    });
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByText(/Received ✓/)).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Received" })).toBeNull();
+  });
+
+  it("hides the receipt action on completed and cancelled legs", async () => {
+    mockFetch.mockResolvedValueOnce({
+      json: () => Promise.resolve({
+        success: true,
+        data: [
+          { ...baseLeg, legId: "leg-done", legCode: "DONE-LEG", status: "completed", driverReceivedAt: null },
+          { ...baseLeg, legId: "leg-cancel", legCode: "CANCEL-LEG", status: "cancelled", driverReceivedAt: null },
+        ],
+      }),
+    });
+    render(<DriverSchedulesPage />);
+    await waitFor(() => expect(screen.getByText("DONE-LEG")).toBeInTheDocument());
+    expect(screen.getByText("CANCEL-LEG")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Received" })).toBeNull();
+    expect(screen.queryByText(/Received/)).toBeNull();
+  });
+});

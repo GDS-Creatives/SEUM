@@ -53,6 +53,7 @@ import { runReminderJob } from './services/customerCommunicationService';
 import { listTenants } from './services/authService';
 import { createDriverDocumentExpiryNotifications } from './services/notificationService';
 import { runUnassignedLegAlertJob } from './services/unassignedLegAlertService';
+import { runDriverReceiptAlertJob } from './services/driverReceiptAlertService';
 import { scheduleRecurringTripsCron } from './jobs/recurringTripsCron';
 
 const app = express();
@@ -176,6 +177,14 @@ if (!process.env.VERCEL) {
     runUnassignedLegAlertJob().catch((err) => logger.error({ err }, 'Unassigned leg alert job failed'));
   }, UNASSIGNED_ALERT_INTERVAL_MS);
   logger.info('Unassigned leg alert job scheduled (every 15 minutes)');
+
+  // D27: driver leg receipt reminders + office escalation
+  const DRIVER_RECEIPT_INTERVAL_MS = 15 * 60 * 1000;
+  runDriverReceiptAlertJob().catch((err) => logger.error({ err }, 'Initial driver receipt alert job failed'));
+  setInterval(() => {
+    runDriverReceiptAlertJob().catch((err) => logger.error({ err }, 'Driver receipt alert job failed'));
+  }, DRIVER_RECEIPT_INTERVAL_MS);
+  logger.info('Driver receipt alert job scheduled (every 15 minutes)');
 
   // Daily recurring trips auto-generation (next 14 days). Respects RECURRING_TRIPS_AUTO_GENERATE env.
   scheduleRecurringTripsCron();

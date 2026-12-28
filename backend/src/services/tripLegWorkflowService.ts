@@ -222,6 +222,7 @@ async function assertDriversAvailable(tenantId: string, leg: StatusLeg, driverUs
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
       WHERE a.tenant_id = $1
+        AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
         AND a.driver_id = ANY($2::uuid[])
         AND tl.leg_date = $3
         AND tl.id <> $4
@@ -253,6 +254,7 @@ async function assertBusesAvailable(tenantId: string, leg: StatusLeg) {
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
       WHERE a.tenant_id = $1
+        AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
         AND a.bus_id = ANY($2::uuid[])
         AND tl.leg_date = $3
         AND tl.id <> $4
@@ -409,7 +411,8 @@ export async function createAllowancesForLeg(tenantId: string, leg: StatusLeg): 
     `SELECT DISTINCT d.id AS driver_id
        FROM trip_leg_assignments a
        JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
-      WHERE a.trip_leg_id = $1 AND a.driver_id IS NOT NULL`,
+      WHERE a.trip_leg_id = $1 AND a.driver_id IS NOT NULL
+        AND COALESCE(a.approval_status, 'approved') = 'approved'`,
     [leg.id]
   );
   if (drivers.length === 0) return 0;

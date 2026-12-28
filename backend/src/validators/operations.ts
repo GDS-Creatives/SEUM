@@ -261,6 +261,11 @@ export const legAssignmentSchema = z.object({
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();
 
+/** D17: rejecting a proposed assignment requires a reason. */
+export const rejectAssignmentSchema = z.object({
+  reason: z.string().trim().min(1, 'Rejection reason is required').max(500),
+});
+
 /** Bulk slot assignment: one entry per required vehicle slot.
  *  B30: an empty array is allowed so the last own-fleet assignment can be
  *  removed from a leg that is covered by partner (rented) vehicles. */

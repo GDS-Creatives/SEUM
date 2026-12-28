@@ -22,6 +22,7 @@ import {
   partnerQuerySchema,
   partnerVehicleSchema,
   programStatusSchema,
+  rejectAssignmentSchema,
   suggestVehiclesQuerySchema,
   tripLegQuerySchema,
   updateLegAssignmentSchema,
@@ -334,8 +335,51 @@ export async function updateLegFlight(req: Request, res: Response, next: NextFun
 
 export async function getDriverLegs(req: Request, res: Response, next: NextFunction) {
   try {
-    const result = await tripService.getDriverLegs(req.user!.tenantId, req.user!.userId);
+    const result = await legService.getDriverLegs(req.user!.tenantId, req.user!.userId);
     sendSuccess(res, result, 'Driver legs retrieved');
+  } catch (err) { next(err); }
+}
+
+// ─── D17: assignment approvals ───
+
+export async function listPendingApprovals(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legService.listPendingApprovals(req.user!.tenantId);
+    sendSuccess(res, result, 'Pending assignment approvals retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function approveAssignment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legService.approveAssignment(req.user!.tenantId, req.params.id, actorOf(req));
+    sendSuccess(res, result, 'Assignment approved');
+  } catch (err) { next(err); }
+}
+
+export async function rejectAssignment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = rejectAssignmentSchema.parse(req.body);
+    const result = await legService.rejectAssignment(
+      req.user!.tenantId, req.params.id, actorOf(req), input.reason,
+    );
+    sendSuccess(res, result, 'Assignment rejected');
+  } catch (err) { next(err); }
+}
+
+export async function withdrawAssignment(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legService.withdrawAssignment(req.user!.tenantId, req.params.id, actorOf(req));
+    sendSuccess(res, result, 'Assignment withdrawn');
+  } catch (err) { next(err); }
+}
+
+// ─── D27: driver confirms he received the leg ───
+
+export async function markDriverLegReceived(req: Request, res: Response, next: NextFunction) {
+  try {
+    const legId = req.params.legId || req.params.id;
+    const result = await legService.markLegReceived(req.user!.tenantId, legId, req.user!.userId);
+    sendSuccess(res, result, 'Leg receipt confirmed');
   } catch (err) { next(err); }
 }
 

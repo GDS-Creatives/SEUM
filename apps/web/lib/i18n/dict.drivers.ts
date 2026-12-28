@@ -492,6 +492,8 @@ export const driversEn: Record<string, string> = {
   "drivers.schedule.expenseDescriptionRequired": "Description is required",
   "drivers.schedule.expenseReceiptRequired": "A receipt photo is required",
   "drivers.schedule.expenseReceiptFailed": "Expense saved, but the receipt upload failed. Try again to resend the photo.",
+  // D27: driver confirms receipt of the assigned leg
+  "drivers.schedule.received": "Received",
   // __APPEND_DRIVERS_EN__
 };
 
@@ -952,6 +954,8 @@ export const driversAr: Record<string, string> = {
   "drivers.schedule.expenseDescriptionRequired": "الوصف مطلوب",
   "drivers.schedule.expenseReceiptRequired": "صورة الإيصال مطلوبة",
   "drivers.schedule.expenseReceiptFailed": "تم حفظ المصروف لكن تعذر رفع الإيصال. أعد المحاولة لإرسال الصورة.",
+  // D27: driver confirms receipt of the assigned leg
+  "drivers.schedule.received": "تم الاستلام",
   // __APPEND_DRIVERS_AR__
 };
 

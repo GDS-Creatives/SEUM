@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CompanySettingsPage from "@/app/dashboard/company/settings/page";
 
 const mocks = vi.hoisted(() => ({
@@ -21,6 +21,9 @@ const settings = {
   drivingRestOverridePolicy: "block",
   licenseWarningDays: 30,
   unassignedAlertHours: 12,
+  assignmentApprovalRequired: false,
+  driverReceiptReminderHours: 12,
+  driverReceiptEscalationHours: 4,
   vatRate: 15,
   priceIncludesVat: false,
   sellerLegalName: null,
@@ -84,5 +87,29 @@ describe("CompanySettingsPage — B9 no duplicate buffer sections", () => {
     const secret = (await screen.findByLabelText("Client secret")) as HTMLInputElement;
     expect(secret.value).toBe("Set (hidden)");
     expect(secret).toBeDisabled();
+  });
+
+  it("saves the require-assignment-approval toggle and driver receipt hours (D17/D27)", async () => {
+    mocks.put.mockResolvedValue({
+      trip: { ...settings, assignmentApprovalRequired: true, driverReceiptReminderHours: 12, driverReceiptEscalationHours: 4 },
+    });
+    render(<CompanySettingsPage />);
+    await screen.findByText("Departure buffers");
+
+    const toggle = screen.getByLabelText(/Require assignment approval/) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+
+    expect(document.querySelector("#driver-receipt-reminder-hours")).not.toBeNull();
+    expect(document.querySelector("#driver-receipt-escalation-hours")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save changes/ }));
+    await waitFor(() => expect(mocks.put).toHaveBeenCalled());
+    const [url, payload] = mocks.put.mock.calls[0];
+    expect(url).toBe("/settings/company");
+    expect(payload.trip.assignmentApprovalRequired).toBe(true);
+    expect(payload.trip.driverReceiptReminderHours).toBe(12);
+    expect(payload.trip.driverReceiptEscalationHours).toBe(4);
   });
 });

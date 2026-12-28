@@ -66,10 +66,17 @@ router.get('/drivers/availability', authenticate, requireRole(...OPS_READ), trip
 router.get('/drivers/calendar', authenticate, requireRole(...OPS_READ), tripLegController.driverCalendar);
 router.get('/drivers/:id/driving-rest', authenticate, requireRole(...OPS_READ), tripLegController.driverDrivingRestCompliance);
 
+// ─── D17: assignment approvals (propose / approve / reject / withdraw) ───
+router.get('/assignments/approvals', authenticate, requireRole(...CAP.assignmentApprove), tripLegController.listPendingApprovals);
+router.post('/assignments/:id/approve', authenticate, requireRole(...CAP.assignmentApprove), tripLegController.approveAssignment);
+router.post('/assignments/:id/reject', authenticate, requireRole(...CAP.assignmentApprove), tripLegController.rejectAssignment);
+router.post('/assignments/:id/withdraw', authenticate, requireRole(...CAP.assignmentPropose), tripLegController.withdrawAssignment);
+
 // ─── Driver PWA endpoints ───
 const driverReceiptUpload = multer({ dest: 'uploads/', limits: { fileSize: 10 * 1024 * 1024 } });
 router.get('/drivers/me/legs', authenticate, requireRole(...CAP.driverSelfService), tripLegController.getDriverLegs);
 router.patch('/drivers/legs/:id/status', authenticate, requireRole(...CAP.driverSelfService), tripLegController.updateDriverLegStatus);
+router.post('/drivers/legs/:legId/received', authenticate, requireRole(...CAP.driverSelfService), tripLegController.markDriverLegReceived);
 router.post('/drivers/expenses', authenticate, requireRole(...CAP.driverSelfService), tripLegController.createDriverExpense);
 router.post('/drivers/expenses/:id/receipt', authenticate, requireRole(...CAP.driverSelfService), driverReceiptUpload.single('receipt'), tripLegController.uploadDriverExpenseReceipt);
 

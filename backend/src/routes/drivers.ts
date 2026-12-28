@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import * as driverController from '../controllers/driverController';
+import * as tripLegController from '../controllers/tripLegController';
 import { CAPABILITIES as CAP } from '../auth/roles';
 import { authenticate, requireRole } from '../middleware/auth';
 
@@ -8,6 +9,9 @@ const upload = multer({ dest: 'uploads/', limits: { fileSize: 10 * 1024 * 1024 }
 
 const router = Router();
 
+// D27: driver confirms receipt of an assigned leg (also exposed under /operations/drivers/legs/:legId/received).
+router.get('/me/legs', authenticate, requireRole(...CAP.driverSelfService), tripLegController.getDriverLegs);
+router.post('/legs/:legId/received', authenticate, requireRole(...CAP.driverSelfService), tripLegController.markDriverLegReceived);
 router.post('/', authenticate, requireRole(...CAP.driverProfileWrite), driverController.createDriver);
 router.get('/', authenticate, requireRole(...CAP.driverProfileRead), driverController.listDrivers);
 router.get('/:id', authenticate, requireRole(...CAP.driverProfileRead), driverController.getDriver);

@@ -22,6 +22,9 @@ interface TripSettings {
   drivingRestOverridePolicy: "block" | "allow_with_reason";
   licenseWarningDays: number;
   unassignedAlertHours: number;
+  assignmentApprovalRequired: boolean;
+  driverReceiptReminderHours: number;
+  driverReceiptEscalationHours: number;
   vatRate: number;
   priceIncludesVat: boolean;
   sellerLegalName: string | null;
@@ -391,6 +394,39 @@ export default function CompanySettingsPage() {
                 max={168}
                 disabled={saving}
                 onChange={(value) => update({ unassignedAlertHours: value })}
+              />
+              <label className={styles.checkboxField} htmlFor="assignment-approval-required">
+                <span className={styles.checkboxRow}>
+                  <input
+                    id="assignment-approval-required"
+                    type="checkbox"
+                    checked={Boolean(form.assignmentApprovalRequired)}
+                    disabled={saving}
+                    onChange={(e) => update({ assignmentApprovalRequired: e.target.checked })}
+                  />
+                  <span className={styles.checkboxLabel}>{t("settings.trip.assignmentApprovalRequired")}</span>
+                </span>
+                <span className={styles.fieldHint}>{t("settings.trip.assignmentApprovalRequired.hint")}</span>
+              </label>
+              <NumberField
+                id="driver-receipt-reminder-hours"
+                label={t("settings.trip.driverReceiptReminderHours")}
+                hint={t("settings.trip.driverReceiptReminderHours.hint")}
+                value={form.driverReceiptReminderHours ?? 12}
+                min={0}
+                max={168}
+                disabled={saving}
+                onChange={(value) => update({ driverReceiptReminderHours: value })}
+              />
+              <NumberField
+                id="driver-receipt-escalation-hours"
+                label={t("settings.trip.driverReceiptEscalationHours")}
+                hint={t("settings.trip.driverReceiptEscalationHours.hint")}
+                value={form.driverReceiptEscalationHours ?? 4}
+                min={0}
+                max={168}
+                disabled={saving}
+                onChange={(value) => update({ driverReceiptEscalationHours: value })}
               />
             </div>
           </section>
