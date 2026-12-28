@@ -170,4 +170,19 @@ describe('listDispatchLegs', () => {
     const sql = String(mockQ.mock.calls[0][0]);
     expect(sql).toContain('COUNT(*) OVER()::int AS _total');
   });
+
+  it('maps pre_delay_status to preDelayStatus so delayed legs resume from the real step (B25)', async () => {
+    mockQ.mockResolvedValueOnce([legRow({ status: 'delayed', pre_delay_status: 'scheduled' })]);
+
+    const result = await listDispatchLegs(TID, {});
+
+    expect(result.data[0].status).toBe('delayed');
+    expect(result.data[0].preDelayStatus).toBe('scheduled');
+  });
+
+  it('returns null preDelayStatus when the leg was not delayed', async () => {
+    const result = await listDispatchLegs(TID, {});
+
+    expect(result.data[0].preDelayStatus).toBeNull();
+  });
 });

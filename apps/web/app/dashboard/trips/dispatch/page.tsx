@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus, Sparkles } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
 import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
@@ -14,7 +14,55 @@ import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
 
-type LegStatus = "scheduled" | "en_route" | "completed" | "cancelled";
+type LegStatus = "scheduled" | "assigned" | "en_route" | "at_pickup" | "picked_up" | "delayed" | "completed" | "cancelled";
+type NextStep = "en_route" | "at_pickup" | "picked_up" | "completed";
+
+/** Statuses where a bus assigned to the leg is actively in use. */
+const ACTIVE_LEG_STATUSES = new Set(["en_route", "at_pickup", "picked_up", "delayed"]);
+const MAX_BUS_AVAILABILITY_DATES = 10;
+
+// lib/tripStatus.ts predates the pickup milestones; keep the extra mappings local.
+const EXTRA_STATUS_KEYS: Record<string, string> = {
+  at_pickup: "trips.dispatch.statusAtPickup",
+  picked_up: "trips.dispatch.statusPickedUp",
+};
+const EXTRA_STATUS_COLORS: Record<string, string> = {
+  at_pickup: "#0ea5e9",
+  picked_up: "#8b5cf6",
+};
+
+function legStatusKey(status: string): string {
+  return EXTRA_STATUS_KEYS[status] || statusKey(status);
+}
+
+function legStatusColor(status: string): string {
+  return EXTRA_STATUS_COLORS[status] || statusColor(status);
+}
+
+/**
+ * The server stores a delayed leg's previous status in pre_delay_status so the
+ * next transition can resume from where the leg was interrupted.
+ */
+function effectiveLegStatus(leg: { status: string; preDelayStatus?: string | null }): string {
+  if (leg.status !== "delayed") return leg.status;
+  return leg.preDelayStatus || "en_route";
+}
+
+function nextStepForStatus(status: string): NextStep | null {
+  switch (status) {
+    case "scheduled":
+    case "assigned":
+      return "en_route";
+    case "en_route":
+      return "at_pickup";
+    case "at_pickup":
+      return "picked_up";
+    case "picked_up":
+      return "completed";
+    default:
+      return null;
+  }
+}
 
 interface BusAvailability {
   id: string;
@@ -34,13 +82,17 @@ interface Leg {
   legNo: number | null; legCode: string | null; origin: string; destination: string;
   legDate: string; departureTime: string | null; arrivalTime: string | null;
   routeType: string | null; notes: string | null; status: string;
+  preDelayStatus?: string | null;
   requiredVehicleCount: number | null; vehicleType: string | null;
   passengerCount: number; assignments: any[]; assignedBusCount: number;
   assignedDriverCount: number; totalCapacity: number; warnings: any[];
 }
 
-export default function DailyDispatchPage() {
+function DailyDispatchPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const tripIdParam = searchParams?.get("tripId") || "";
+  const legIdParam = searchParams?.get("legId") || "";
   const { lang, t } = useLanguage();
   const today = new Date().toISOString().slice(0, 10);
   const twoDaysLater = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
@@ -58,14 +110,23 @@ export default function DailyDispatchPage() {
   const [showCalendar, setShowCalendar] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [showScrollHint, setShowScrollHint] = useState(true);
-  const [busAvailability, setBusAvailability] = useState<BusAvailability[]>([]);
-  const [busLoading, setBusLoading] = useState(false);
+  const [busAvailabilityByDate, setBusAvailabilityByDate] = useState<Record<string, BusAvailability[]>>({});
   const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [paxEditLegId, setPaxEditLegId] = useState<string | null>(null);
+  const [paxValue, setPaxValue] = useState("");
+  const [cancelLegId, setCancelLegId] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [tripFilter, setTripFilter] = useState<{ tripId: string; legId: string | null; tripNumber: string | null; legCode: string | null } | null>(
+    () => (tripIdParam ? { tripId: tripIdParam, legId: legIdParam || null, tripNumber: null, legCode: null } : null)
+  );
+  const [tripFilterError, setTripFilterError] = useState("");
+  const [tripLookupDone, setTripLookupDone] = useState(!tripIdParam);
   const [viewMode, setViewMode] = useState<DispatchViewMode>("week");
   const [selectedDate, setSelectedDate] = useState(today);
   const legRequestSeq = useRef(0);
   const busRequestSeq = useRef(0);
+  const tripLookupSeq = useRef(0);
   // Day and month views must load the whole visible range; only the week
   // table paginates. The API caps pageSize at 200.
   const pageSize = viewMode === "week" ? 50 : 200;
@@ -82,7 +143,12 @@ export default function DailyDispatchPage() {
     return () => clearTimeout(timer);
   }, []);
 
+  const tripFilterTripId = tripFilter?.tripId ?? "";
+
   const fetchLegs = useCallback(async () => {
+    // When opened from a trip/leg link, wait until the trip lookup resolves the
+    // leg's date so the first request already uses the right range.
+    if (!tripLookupDone) return;
     // Date range changes can produce overlapping requests. Only the newest
     // response may update the table, otherwise an older request can overwrite
     // the result the user just asked for (10 Dec report, item 8).
@@ -95,6 +161,8 @@ export default function DailyDispatchPage() {
       if (statusFilter) params.set("status", statusFilter);
       if (dateFrom) params.set("startDate", dateFrom);
       if (dateTo) params.set("endDate", dateTo);
+      // B29: filter by trip on the server so pagination and totals stay accurate.
+      if (tripFilterTripId) params.set("tripId", tripFilterTripId);
       const res = await fetch(`${API}/operations/dispatch?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -107,31 +175,116 @@ export default function DailyDispatchPage() {
     } catch {} finally {
       if (seq === legRequestSeq.current) setLoading(false);
     }
-  }, [page, pageSize, search, statusFilter, dateFrom, dateTo]);
+  }, [page, pageSize, search, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId]);
 
-  const fetchBusAvailability = useCallback(async () => {
+  // Bus availability is per calendar date (the endpoint ignores endDate), so
+  // fetch each distinct leg date in view, capped to keep the request count bounded.
+  const busDates = useMemo(() => {
+    const dates = new Set<string>();
+    for (const leg of legs) {
+      const date = (leg.legDate || "").slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) dates.add(date);
+    }
+    return Array.from(dates).sort().slice(0, MAX_BUS_AVAILABILITY_DATES);
+  }, [legs]);
+  const busDatesKey = busDates.join(",");
+
+  const fetchBusAvailability = useCallback(async (dates: string[]) => {
     const seq = ++busRequestSeq.current;
-    setBusLoading(true);
     try {
       const token = localStorage.getItem("seum_access_token");
-      // Fetch for the date range (start date to end date)
-      const params = new URLSearchParams({ date: dateFrom });
-      if (dateTo && dateTo !== dateFrom) params.set("endDate", dateTo);
-      const res = await fetch(`${API}/operations/buses/availability?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const json = await res.json();
+      const entries = await Promise.all(dates.map(async (date) => {
+        const res = await fetch(`${API}/operations/buses/availability?${new URLSearchParams({ date })}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => null);
+        return [date, json?.success && Array.isArray(json.data) ? (json.data as BusAvailability[]) : []] as const;
+      }));
       if (seq !== busRequestSeq.current) return;
-      if (json.success) {
-        setBusAvailability(json.data);
-      }
-    } catch {} finally {
-      if (seq === busRequestSeq.current) setBusLoading(false);
+      setBusAvailabilityByDate(Object.fromEntries(entries));
+    } catch {
+      if (seq === busRequestSeq.current) setBusAvailabilityByDate({});
     }
-  }, [dateFrom, dateTo]);
+  }, []);
+
+  // B29: "Open in Dispatch" passes tripId and legId. Look the trip up so the
+  // view opens on the leg's own date and filters the table to that trip.
+  useEffect(() => {
+    const seq = ++tripLookupSeq.current;
+    if (!tripIdParam) {
+      setTripFilter(null);
+      setTripFilterError("");
+      setTripLookupDone(true);
+      return;
+    }
+    let cancelled = false;
+    setTripLookupDone(false);
+    setTripFilterError("");
+    setTripFilter({ tripId: tripIdParam, legId: legIdParam || null, tripNumber: null, legCode: null });
+    (async () => {
+      const isStale = () => cancelled || seq !== tripLookupSeq.current;
+      try {
+        const token = localStorage.getItem("seum_access_token");
+        const res = await fetch(`${API}/operations/trips/${encodeURIComponent(tripIdParam)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => null);
+        if (isStale()) return;
+        if (!json?.success || !json.data) {
+          setTripFilterError(t("trips.dispatch.tripNotFound"));
+          return;
+        }
+        const payload = json.data;
+        const trip = payload.trip || payload;
+        const tripLegs: any[] = Array.isArray(trip.legs)
+          ? trip.legs
+          : Array.isArray(payload.legs) ? payload.legs : [];
+        const targetLeg = legIdParam ? tripLegs.find((leg) => leg.id === legIdParam) : null;
+        const openLeg = tripLegs.find((leg) => leg.status !== "completed" && leg.status !== "cancelled");
+        const fallbackLeg = tripLegs[0];
+        const rawDate = targetLeg?.legDate || openLeg?.legDate || fallbackLeg?.legDate || trip.scheduledDate;
+        const targetDate = rawDate ? String(rawDate).slice(0, 10) : "";
+        setTripFilter({
+          tripId: tripIdParam,
+          legId: legIdParam || null,
+          tripNumber: trip.tripNumber || null,
+          legCode: targetLeg?.legCode || null,
+        });
+        if (/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+          setSelectedDate(targetDate);
+          const range = rangeForView(viewMode, targetDate);
+          setDateFrom(range.startDate);
+          setDateTo(range.endDate);
+          setPage(1);
+        }
+      } catch {
+        if (!isStale()) setTripFilterError(t("trips.dispatch.tripNotFound"));
+      } finally {
+        if (!isStale()) setTripLookupDone(true);
+      }
+    })();
+    return () => { cancelled = true; };
+    // Only the URL's trip/leg selection should trigger a lookup; changing the
+    // view mode afterwards must not reset the dates back to the leg's date.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tripIdParam, legIdParam]);
 
   useEffect(() => { fetchLegs(); }, [fetchLegs]);
-  useEffect(() => { fetchBusAvailability(); }, [fetchBusAvailability]);
+  useEffect(() => {
+    if (!busDatesKey) {
+      setBusAvailabilityByDate({});
+      return;
+    }
+    fetchBusAvailability(busDatesKey.split(","));
+  }, [busDatesKey, fetchBusAvailability]);
+
+  function clearTripFilter() {
+    tripLookupSeq.current += 1;
+    setTripFilter(null);
+    setTripFilterError("");
+    setTripLookupDone(true);
+    router.replace("/dashboard/trips/dispatch");
+  }
 
   // Realtime: listen for leg status changes and update the dispatch table live
   useSocketEvent<{ tenantId: string; tripId: string; legId?: string; legCode?: string; status: string; delayMinutes?: number; delayReason?: string }>("trip:status_changed", (payload) => {
@@ -165,7 +318,11 @@ export default function DailyDispatchPage() {
 
   const statusOptions: { value: LegStatus; label: string }[] = [
     { value: "scheduled", label: t("trips.dispatch.statusScheduled") },
+    { value: "assigned", label: t("trips.dispatch.statusAssigned") },
     { value: "en_route", label: t("trips.dispatch.statusEnRoute") },
+    { value: "at_pickup", label: t("trips.dispatch.statusAtPickup") },
+    { value: "picked_up", label: t("trips.dispatch.statusPickedUp") },
+    { value: "delayed", label: t("trips.dispatch.statusDelayed") },
     { value: "completed", label: t("trips.dispatch.statusCompleted") },
     { value: "cancelled", label: t("trips.dispatch.statusCancelled") },
   ];
@@ -180,33 +337,83 @@ export default function DailyDispatchPage() {
     return legDate < today;
   }
 
-  async function setLegStatus(leg: Leg, nextStatus: LegStatus) {
+  function clearStatusError(legId: string) {
     setStatusErrors((prev) => {
-      if (!(leg.id in prev)) return prev;
+      if (!(legId in prev)) return prev;
       const next = { ...prev };
-      delete next[leg.id];
+      delete next[legId];
       return next;
     });
+  }
+
+  async function setLegStatus(
+    leg: Leg,
+    nextStatus: LegStatus,
+    extra?: { paxActual?: number; cancelReason?: string }
+  ): Promise<boolean> {
+    clearStatusError(leg.id);
     setStatusBusyId(leg.id);
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/operations/trip-legs/${leg.id}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: nextStatus, ...(extra || {}) }),
       });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
-        setLegs((prev) => prev.map((l) => l.id === leg.id ? json.data : l));
-      } else {
-        const message =
-          json?.error?.message || json?.message || t("trips.dispatch.statusUpdateFailed");
-        setStatusErrors((prev) => ({ ...prev, [leg.id]: message }));
+        setLegs((prev) => prev.map((l) => l.id === leg.id ? (json.data || { ...l, status: nextStatus }) : l));
+        return true;
       }
+      const message =
+        json?.error?.message || json?.message || t("trips.dispatch.statusUpdateFailed");
+      setStatusErrors((prev) => ({ ...prev, [leg.id]: message }));
+      return false;
     } catch {
       setStatusErrors((prev) => ({ ...prev, [leg.id]: t("trips.dispatch.statusUpdateFailed") }));
+      return false;
     } finally {
       setStatusBusyId(null);
+    }
+  }
+
+  function startPaxEdit(leg: Leg) {
+    clearStatusError(leg.id);
+    setCancelLegId(null);
+    setCancelReason("");
+    setPaxEditLegId(leg.id);
+    setPaxValue(leg.passengerCount > 0 ? String(leg.passengerCount) : "");
+  }
+
+  async function submitPax(leg: Leg) {
+    const trimmed = paxValue.trim();
+    const pax = Number(trimmed);
+    if (!trimmed || !Number.isInteger(pax) || pax < 0 || pax > 10000) {
+      setStatusErrors((prev) => ({ ...prev, [leg.id]: t("trips.dispatch.paxActualInvalid") }));
+      return;
+    }
+    const ok = await setLegStatus(leg, "picked_up", { paxActual: pax });
+    if (ok) {
+      setPaxEditLegId(null);
+      setPaxValue("");
+    }
+  }
+
+  function startCancelEdit(leg: Leg) {
+    clearStatusError(leg.id);
+    setPaxEditLegId(null);
+    setPaxValue("");
+    setCancelLegId(leg.id);
+    setCancelReason("");
+  }
+
+  async function submitCancel(leg: Leg) {
+    const reason = cancelReason.trim();
+    if (reason.length < 3) return;
+    const ok = await setLegStatus(leg, "cancelled", { cancelReason: reason });
+    if (ok) {
+      setCancelLegId(null);
+      setCancelReason("");
     }
   }
 
@@ -219,33 +426,51 @@ export default function DailyDispatchPage() {
     const key = status === "in_maintenance" ? "inMaintenance"
       : status === "out_of_service" ? "outOfService"
         : status === "document_expired" ? "documentExpired"
-          : status;
+          : status === "in_use" ? "inUse"
+            : status;
     return `trips.dispatch.${key}`;
   }
 
   function busStatusColor(status: string): string {
     return status === "available" ? "#10b981"
       : status === "busy" ? "#f59e0b"
-        : status === "in_maintenance" ? "#ef4444"
-          : status === "out_of_service" ? "#6b7280"
-            : status === "document_expired" ? "#f97316"
-              : "#6b7280";
+        : status === "in_use" ? "#f59e0b"
+          : status === "in_maintenance" ? "#ef4444"
+            : status === "out_of_service" ? "#6b7280"
+              : status === "document_expired" ? "#f97316"
+                : "#6b7280";
+  }
+
+  function busAvailabilityFor(leg: Leg, assignment: any): BusAvailability | undefined {
+    const date = (leg.legDate || "").slice(0, 10);
+    const list = busAvailabilityByDate[date] || [];
+    return list.find((b) => b.id === assignment.busId || (assignment.plateNumber && b.plateNumber === assignment.plateNumber));
   }
 
   function legBusList(leg: Leg) {
     if (leg.assignedBusCount === 0) return <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>;
+    const legInUse = ACTIVE_LEG_STATUSES.has(leg.status);
     return (
       <div style={{ fontSize: 11, lineHeight: 1.4 }}>
         {leg.assignments.map((a: any) => {
-          const busAvail = busAvailability.find((b) => b.id === a.busId || b.plateNumber === a.plateNumber);
-          const statusLabel = busAvail ? t(busStatusKey(busAvail.status)) : "";
-          const statusColor = busAvail ? busStatusColor(busAvail.status) : "#6b7280";
+          const busAvail = busAvailabilityFor(leg, a);
+          // A scheduled leg's own bus is reported busy against this leg; do not
+          // show "Busy" for the leg's own reservation.
+          const ownReservation = busAvail?.status === "busy"
+            && !!leg.legCode
+            && busAvail.conflictingLeg === leg.legCode;
+          const displayStatus = legInUse ? "in_use" : ownReservation ? "available" : busAvail?.status;
+          const statusLabel = displayStatus ? t(busStatusKey(displayStatus)) : "";
+          const statusColor = displayStatus ? busStatusColor(displayStatus) : "#6b7280";
+          const conflict = busAvail?.conflictingLeg && busAvail.conflictingLeg !== leg.legCode
+            ? busAvail.conflictingLeg
+            : null;
           return (
             <div key={a.id} className={styles.busChip}>
               {a.plateNumber || a.busId}
-              {busAvail && <span style={{ marginLeft: 6, fontSize: 10, color: statusColor }}>{statusLabel}</span>}
+              {displayStatus && <span style={{ marginLeft: 6, fontSize: 10, color: statusColor }}>{statusLabel}</span>}
               {a.driverName ? ` · ${a.driverName}` : ""}
-              {busAvail?.conflictingLeg && <span style={{ marginLeft: 6, fontSize: 10, color: "#f59e0b" }} title={busAvail.conflictingLeg}>⚠ {t("trips.dispatch.busyWith").replace("{{leg}}", busAvail.conflictingLeg)}</span>}
+              {conflict && <span style={{ marginLeft: 6, fontSize: 10, color: "#f59e0b" }} title={conflict}>⚠ {t("trips.dispatch.busyWith").replace("{{leg}}", conflict)}</span>}
             </div>
           );
         })}
@@ -268,8 +493,13 @@ export default function DailyDispatchPage() {
     );
   }
 
-  const busGroups = groupLegsByBus(viewMode === "day" ? legs.filter((leg) => leg.legDate === dateFrom) : legs);
-  const dayGroups = groupLegsByDay(legs);
+  const visibleLegs = tripFilter ? legs.filter((leg) => leg.tripId === tripFilter.tripId) : legs;
+  const isLegHighlighted = (leg: { id: string; tripId: string }): boolean => {
+    if (!tripFilter) return false;
+    return tripFilter.legId ? leg.id === tripFilter.legId : leg.tripId === tripFilter.tripId;
+  };
+  const busGroups = groupLegsByBus(viewMode === "day" ? visibleLegs.filter((leg) => leg.legDate === dateFrom) : visibleLegs);
+  const dayGroups = groupLegsByDay(visibleLegs);
   const monthAnchor = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) ? dateFrom : today;
   const monthStart = new Date(`${monthAnchor.slice(0, 7)}-01T00:00:00Z`);
   const monthDayCount = new Date(
@@ -290,15 +520,22 @@ export default function DailyDispatchPage() {
     return (
       <div className={styles.timeline}>
         {Array.from(busGroups.entries()).map(([busId, busLegs]) => {
-          const assignment = busLegs[0]?.assignments?.find((a: any) => a.busId === busId);
-          const availability = busAvailability.find((bus) => bus.id === busId);
+          const firstLeg = busLegs[0];
+          const assignment = firstLeg?.assignments?.find((a: any) => a.busId === busId);
+          const availability = firstLeg ? busAvailabilityFor(firstLeg, { busId, plateNumber: assignment?.plateNumber }) : undefined;
+          const busInUse = busLegs.some((leg) => ACTIVE_LEG_STATUSES.has(leg.status));
+          const ownLegCodes = new Set(busLegs.map((leg) => leg.legCode).filter(Boolean));
+          const ownReservation = availability?.status === "busy"
+            && !!availability.conflictingLeg
+            && ownLegCodes.has(availability.conflictingLeg);
+          const displayStatus = busInUse ? "in_use" : ownReservation ? "available" : availability?.status;
           const plate = assignment?.plateNumber || availability?.plateNumber || (busId === "unassigned" ? t("trips.dispatch.unassigned") : busId);
           return (
             <div key={busId} className={styles.timelineBus}>
               <div className={styles.timelineBusHeader}>
                 <span>{plate}</span>
                 <span className={styles.timelineBusMeta}>
-                  {availability?.vehicleType || ""} {availability ? `· ${t(busStatusKey(availability.status))}` : ""} · {busLegs.length} {t("trips.dispatch.legsSummary")}
+                  {availability?.vehicleType || ""} {displayStatus ? `· ${t(busStatusKey(displayStatus))}` : ""} · {busLegs.length} {t("trips.dispatch.legsSummary")}
                 </span>
               </div>
               <div className={styles.timelineHours}>
@@ -310,10 +547,12 @@ export default function DailyDispatchPage() {
                 {Array.from({ length: 19 }, (_, index) => <div key={index} className={styles.timelineCell} style={{ gridRow: 1 }} />)}
                 {busLegs.map((leg) => {
                   const position = timelinePosition(leg);
+                  const highlighted = isLegHighlighted(leg);
                   return (
                     <div
                       key={leg.id}
-                      className={styles.timelineLeg}
+                      className={`${styles.timelineLeg} ${highlighted ? styles.timelineLegHighlight : ""}`}
+                      data-highlighted={highlighted ? "true" : undefined}
                       style={{ gridColumn: `${position.column} / span ${position.span}`, gridRow: 1 }}
                       onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}
                       title={`${leg.origin} → ${leg.destination}`}
@@ -340,11 +579,14 @@ export default function DailyDispatchPage() {
         {monthCells.map((date, index) => date ? (
           <div key={date} className={styles.monthDay}>
             <div className={styles.monthDayNumber}>{Number(date.slice(8, 10))}</div>
-            {(dayGroups.get(date) || []).map((leg) => (
+            {(dayGroups.get(date) || []).map((leg) => {
+              const highlighted = isLegHighlighted(leg);
+              return (
               <div
                 key={leg.id}
-                className={styles.monthLeg}
-                style={{ borderLeft: `3px solid ${statusColor(leg.status)}` }}
+                className={`${styles.monthLeg} ${highlighted ? styles.monthLegHighlight : ""}`}
+                data-highlighted={highlighted ? "true" : undefined}
+                style={{ borderLeft: `3px solid ${legStatusColor(leg.status)}` }}
                 onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}
                 title={`${leg.origin} → ${leg.destination}`}
               >
@@ -353,7 +595,8 @@ export default function DailyDispatchPage() {
                 </span>
                 <span className={styles.monthLegRoute}>{leg.tripNumber} · {leg.origin} → {leg.destination}</span>
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : <div key={`empty-${index}`} className={`${styles.monthDay} ${styles.monthDayMuted}`} />)}
       </div>
@@ -438,6 +681,23 @@ export default function DailyDispatchPage() {
         </div>
       </div>
 
+      {tripFilter && (
+        <div className={styles.filterBanner} role="status">
+          <span className={styles.filterText}>
+            {t("trips.dispatch.tripFilter").replace("{{trip}}", tripFilter.tripNumber || tripFilter.tripId)}
+          </span>
+          {tripFilter.legCode && (
+            <span className={styles.filterChip}>
+              {t("trips.dispatch.legFilter").replace("{{leg}}", tripFilter.legCode)}
+            </span>
+          )}
+          {tripFilterError && <span className={styles.filterError}>{tripFilterError}</span>}
+          <button type="button" className={styles.filterClearBtn} onClick={clearTripFilter}>
+            {t("trips.dispatch.clearFilter")}
+          </button>
+        </div>
+      )}
+
       {viewMode === "day" ? renderDayTimeline() : viewMode === "month" ? renderMonthView() : (
       <div className={styles.tableWrapContainer} onScroll={handleTableScroll}>
         <div className={styles.tableWrap}>
@@ -468,10 +728,20 @@ export default function DailyDispatchPage() {
           <tbody>
             {loading ? (
               <tr><td colSpan={14} className={styles.tableEmpty}>{t("trips.dispatch.loading")}</td></tr>
-            ) : legs.length === 0 ? (
+            ) : visibleLegs.length === 0 ? (
               <tr><td colSpan={14} className={styles.tableEmpty}>{t("trips.dispatch.noLegs")}</td></tr>
-            ) : legs.map((leg) => (
-              <tr key={leg.id} className={styles.clickableRow} onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}>
+            ) : visibleLegs.map((leg) => {
+              const step = nextStepForStatus(effectiveLegStatus(leg));
+              const isHighlighted = isLegHighlighted(leg);
+              const isBusy = loading || statusBusyId === leg.id;
+              const canCancel = leg.status !== "completed" && leg.status !== "cancelled";
+              return (
+              <tr
+                key={leg.id}
+                className={`${styles.clickableRow} ${isHighlighted ? styles.rowHighlight : ""}`}
+                data-highlighted={isHighlighted ? "true" : undefined}
+                onClick={() => router.push(`/dashboard/trips/${leg.tripId}`)}
+              >
                 <td className={styles.serialCell}>{leg.legCode || `S${leg.legNo ?? ""}`}</td>
                 <td className={styles.muted}>{leg.tripNumber || "—"}</td>
                 <td className={styles.muted}>{leg.agentName || "—"}</td>
@@ -499,9 +769,9 @@ export default function DailyDispatchPage() {
                   </span>
                 </td>
                 <td>
-                  <span className={styles.statusDot} style={{ background: statusColor(isLegOverdue(leg) ? "delayed" : leg.status) }} />
+                  <span className={styles.statusDot} style={{ background: legStatusColor(isLegOverdue(leg) ? "delayed" : leg.status) }} />
                   <span className={styles.statusLabel}>
-                    {isLegOverdue(leg) ? t("trips.dispatch.statusOverdue") : t(statusKey(leg.status)) || statusFallback(leg.status)}
+                    {isLegOverdue(leg) ? t("trips.dispatch.statusOverdue") : t(legStatusKey(leg.status)) || statusFallback(leg.status)}
                   </span>
                 </td>
                 <td>{warningsHtml(leg)}</td>
@@ -517,20 +787,97 @@ export default function DailyDispatchPage() {
                     >
                       <Plus size={11} /> {t("trips.dispatch.assign")}
                     </button>
-                    {statusOptions.map((o) => (
+                    {step && paxEditLegId !== leg.id && (
                       <button
-                        key={o.value}
+                        type="button"
                         className={styles.statusBtn}
-                        disabled={leg.status === o.value || loading || statusBusyId === leg.id}
+                        disabled={isBusy}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setLegStatus(leg, o.value);
+                          if (step === "picked_up") startPaxEdit(leg);
+                          else setLegStatus(leg, step);
                         }}
                       >
-                        {o.label}
+                        {t(legStatusKey(step))}
                       </button>
-                    ))}
+                    )}
+                    {canCancel && cancelLegId !== leg.id && (
+                      <button
+                        type="button"
+                        className={styles.cancelBtn}
+                        disabled={isBusy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startCancelEdit(leg);
+                        }}
+                      >
+                        {t("trips.dispatch.cancelAction")}
+                      </button>
+                    )}
                   </div>
+                  {paxEditLegId === leg.id && (
+                    <div className={styles.inlineEditor} onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        className={styles.inlineInput}
+                        aria-label={t("trips.dispatch.paxActual")}
+                        placeholder={t("trips.dispatch.paxActual")}
+                        value={paxValue}
+                        onChange={(e) => setPaxValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") submitPax(leg);
+                          if (e.key === "Escape") { setPaxEditLegId(null); setPaxValue(""); }
+                        }}
+                        disabled={statusBusyId === leg.id}
+                      />
+                      <button type="button" className={styles.statusBtn} disabled={isBusy} onClick={() => submitPax(leg)}>
+                        {t("trips.dispatch.confirm")}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.statusBtn}
+                        disabled={statusBusyId === leg.id}
+                        onClick={() => { setPaxEditLegId(null); setPaxValue(""); }}
+                      >
+                        {t("trips.dispatch.cancelAction")}
+                      </button>
+                    </div>
+                  )}
+                  {cancelLegId === leg.id && (
+                    <div className={styles.inlineEditor} onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="text"
+                        className={styles.inlineInput}
+                        aria-label={t("trips.dispatch.cancelReasonPh")}
+                        placeholder={t("trips.dispatch.cancelReasonPh")}
+                        value={cancelReason}
+                        onChange={(e) => setCancelReason(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && cancelReason.trim().length >= 3) submitCancel(leg);
+                          if (e.key === "Escape") { setCancelLegId(null); setCancelReason(""); }
+                        }}
+                        disabled={statusBusyId === leg.id}
+                      />
+                      <button
+                        type="button"
+                        className={styles.statusBtn}
+                        disabled={isBusy || cancelReason.trim().length < 3}
+                        onClick={() => submitCancel(leg)}
+                      >
+                        {t("trips.dispatch.confirm")}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.statusBtn}
+                        disabled={statusBusyId === leg.id}
+                        onClick={() => { setCancelLegId(null); setCancelReason(""); }}
+                      >
+                        {t("trips.dispatch.cancelAction")}
+                      </button>
+                    </div>
+                  )}
                   {statusErrors[leg.id] && (
                     <div className={styles.statusError} role="alert" onClick={(e) => e.stopPropagation()}>
                       {statusErrors[leg.id]}
@@ -538,7 +885,8 @@ export default function DailyDispatchPage() {
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
         </div>
@@ -575,5 +923,13 @@ export default function DailyDispatchPage() {
         onApproved={() => { setPlanOpen(false); fetchLegs(); }}
       />
     </div>
+  );
+}
+
+export default function DailyDispatchPage() {
+  return (
+    <Suspense fallback={<div className={styles.tableEmpty} />}>
+      <DailyDispatchPageContent />
+    </Suspense>
   );
 }

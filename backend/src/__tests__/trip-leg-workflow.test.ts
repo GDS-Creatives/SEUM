@@ -176,6 +176,25 @@ describe('leg status transitions — wrong order', () => {
       await refusal(workflow.assertLegTransition(TID, baseLeg(), { status: 'teleported' }, DISPATCHER))
     ).toBe('INVALID_LEG_STATUS');
   });
+
+  it('uses the right article in the refusal message for an en route leg', async () => {
+    await expect(
+      workflow.assertLegTransition(TID, baseLeg({ status: 'en_route' }), { status: 'completed' }, DISPATCHER)
+    ).rejects.toMatchObject({
+      code: 'INVALID_LEG_TRANSITION',
+      statusCode: 422,
+      message: 'Cannot move an en route leg to completed.',
+    });
+  });
+
+  it('uses the right article for scheduled and assigned legs', async () => {
+    await expect(
+      workflow.assertLegTransition(TID, baseLeg({ status: 'scheduled' }), { status: 'completed' }, DISPATCHER)
+    ).rejects.toMatchObject({ message: 'Cannot move a scheduled leg to completed.' });
+    await expect(
+      workflow.assertLegTransition(TID, baseLeg({ status: 'assigned' }), { status: 'completed' }, DISPATCHER)
+    ).rejects.toMatchObject({ message: 'Cannot move an assigned leg to completed.' });
+  });
 });
 
 describe('leg status transitions — assignment gates', () => {

@@ -92,8 +92,12 @@ function pickupDate(leg: StatusLeg): Date | null {
 }
 
 function transitionError(from: string, to: string) {
+  const fromLabel = from.replace(/_/g, ' ');
+  const toLabel = to.replace(/_/g, ' ');
+  // "en route" and "assigned" start with a vowel sound; "scheduled", "picked up" do not.
+  const article = /^[aeiou]/i.test(fromLabel) ? 'an' : 'a';
   return new CodedError('INVALID_LEG_TRANSITION', 422,
-    `Cannot move a ${from.replace('_', ' ')} leg to ${to.replace('_', ' ')}.`
+    `Cannot move ${article} ${fromLabel} leg to ${toLabel}.`
   );
 }
 
