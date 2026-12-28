@@ -26,6 +26,10 @@ export async function downloadUpload(req: Request, res: Response, next: NextFunc
       throw new NotFoundError('File not found');
     }
 
+    // B11: uploaded files are private to the owning company. Express's
+    // res.sendFile defaults to "Cache-Control: public, max-age=0", which lets a
+    // shared cache/proxy keep a copy; mark the response private and non-storable.
+    res.setHeader('Cache-Control', 'private, no-store');
     res.sendFile(filePath, (err) => {
       if (err) next(err);
     });

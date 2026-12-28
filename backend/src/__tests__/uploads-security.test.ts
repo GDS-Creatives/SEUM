@@ -17,7 +17,10 @@ function reqFor(filename = 'receipt.pdf', user: any = { userId: 'u1', tenantId: 
 }
 
 function resMock() {
-  return { sendFile: jest.fn((_path: string, cb: (err?: any) => void) => cb()) } as any;
+  return {
+    setHeader: jest.fn(),
+    sendFile: jest.fn((_path: string, cb: (err?: any) => void) => cb()),
+  } as any;
 }
 
 beforeEach(() => {
@@ -84,6 +87,8 @@ describe('authenticated upload download', () => {
 
     await downloadUpload(reqFor(), res, next);
 
+    // B11: files must never be shared-cacheable (no "public" caching header).
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
     expect(res.sendFile).toHaveBeenCalledWith(expect.stringContaining('receipt.pdf'), expect.any(Function));
     expect(next).not.toHaveBeenCalled();
   });
