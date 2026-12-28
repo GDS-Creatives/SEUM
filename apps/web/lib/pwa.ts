@@ -1,4 +1,5 @@
 /** Small browser helpers shared by the PWA registrar and driver UI. */
+import { clearDriverOfflineData } from "./driverOffline";
 
 export function isStandalone(): boolean {
   if (typeof window === "undefined") return false;
@@ -19,6 +20,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
 
 /** Drop cached driver legs on logout so the next user never sees them. */
 export function clearDriverLegsCache(): void {
+  clearDriverOfflineData();
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
   const controller = navigator.serviceWorker.controller;
   if (controller) controller.postMessage({ type: "CLEAR_DRIVER_CACHE" });

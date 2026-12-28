@@ -2,9 +2,24 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
-import { useLanguage } from "@/lib/i18n";
-import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone, Check } from "lucide-react";
+import { formatDateTime, useLanguage } from "@/lib/i18n";
+import { RefreshCw, Clock, User, Bus, Wallet, MapPin, Phone, Check, WifiOff } from "lucide-react";
 import DriverPwaStatus from "@/components/DriverPwaStatus";
+import {
+  dataUrlToFile,
+  enqueueItem,
+  flushQueue,
+  getQueue,
+  loadLegsSnapshot,
+  readReceiptFile,
+  removeQueueItem,
+  saveLegsSnapshot,
+  updateQueueItem,
+  type FlushMessages,
+  type QueueItem,
+  type QueuedExpenseItem,
+  type QueuedStatusItem,
+} from "@/lib/driverOffline";
 import styles from "./page.module.css";
 
 type DriverLeg = {
@@ -67,6 +82,19 @@ function actionsFor(leg: DriverLeg): StatusAction[] {
   return acts;
 }
 
+/** ApiError (with HTTP status) vs network/fetch failure (no status). */
+function hasHttpStatus(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status >= 400;
+}
+
+function formatClock(iso: string | null, lang: "en" | "ar"): string {
+  if (!iso) return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleTimeString(lang === "ar" ? "ar-SA" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
 export default function DriverSchedulesPage() {
   const { lang, t } = useLanguage();
   const [legs, setLegs] = useState<DriverLeg[]>([]);
@@ -75,6 +103,15 @@ export default function DriverSchedulesPage() {
   const [activeLeg, setActiveLeg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // D29: offline mode, snapshot fallback and the waiting-to-send queue.
+  const [isOffline, setIsOffline] = useState(false);
+  const [usingSnapshot, setUsingSnapshot] = useState(false);
+  const [snapshotAt, setSnapshotAt] = useState<string | null>(null);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [flushing, setFlushing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [noticeKind, setNoticeKind] = useState<"info" | "success" | "warn" | "">("");
+
   // Expense + receipt dialog. If the expense was created but the photo upload
   // failed, its id is kept so retrying uploads the photo instead of duplicating
   // the expense.
@@ -82,22 +119,138 @@ export default function DriverSchedulesPage() {
   const [expenseError, setExpenseError] = useState("");
   const [createdExpenseId, setCreatedExpenseId] = useState<string | null>(null);
 
+  const showNotice = useCallback((message: string, kind: "info" | "success" | "warn") => {
+    setNotice(message);
+    setNoticeKind(kind);
+  }, []);
+
+  const storeLegs = useCallback((list: DriverLeg[], fromSnapshot: boolean) => {
+    setLegs(list);
+    setUsingSnapshot(fromSnapshot);
+    if (!fromSnapshot) {
+      const snap = saveLegsSnapshot(list);
+      if (snap) setSnapshotAt(snap.savedAt);
+    }
+  }, []);
+
   const loadLegs = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const data = await api.get<DriverLeg[]>("/operations/drivers/me/legs");
-      setLegs(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      storeLegs(list, false);
     } catch (err: any) {
-      setError(err.message || t("drivers.common.networkError"));
+      const offlineNow = typeof navigator !== "undefined" && navigator.onLine === false;
+      const httpError = hasHttpStatus(err);
+      if (offlineNow || !httpError) {
+        const snapshot = loadLegsSnapshot<DriverLeg>();
+        if (snapshot) {
+          setLegs(snapshot.legs);
+          setSnapshotAt(snapshot.savedAt);
+          setUsingSnapshot(true);
+          setError("");
+          return;
+        }
+      }
+      setError(err?.message || t("drivers.common.networkError"));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [storeLegs, t]);
+
+  /** Refresh legs without flipping the page into the loading screen (used by flushes). */
+  const refreshLegsSilently = useCallback(async (): Promise<DriverLeg[]> => {
+    const data = await api.get<DriverLeg[]>("/operations/drivers/me/legs");
+    const list = Array.isArray(data) ? data : [];
+    storeLegs(list, false);
+    return list;
+  }, [storeLegs]);
+
+  const flushNow = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    if (getQueue().length === 0) return;
+    setFlushing(true);
+    try {
+      const messages: FlushMessages = {
+        legMissing: t("drivers.queue.conflictLegMissing"),
+        legChanged: (status: string) =>
+          `${t("drivers.queue.conflictLegChanged")} ${status} ${t("drivers.queue.conflictNotApplied")}`,
+        alreadyReceived: t("drivers.queue.conflictAlreadyReceived"),
+        legDetailsChanged: t("drivers.queue.conflictLegDetailsChanged"),
+        expenseUploadFailed: t("drivers.queue.conflictReceiptUpload"),
+        genericError: t("drivers.queue.genericError"),
+      };
+      const result = await flushQueue<DriverLeg>({
+        loadLegs: refreshLegsSilently,
+        sendStatus: (legId, body) => api.patch(`/operations/drivers/legs/${legId}/status`, body),
+        sendReceived: (legId, body) =>
+          api.post<{ driverReceivedAt?: string }>(`/operations/drivers/legs/${legId}/received`, body),
+        sendExpense: (payload) => api.post<{ id: string }>("/operations/drivers/expenses", payload),
+        sendReceipt: async (expenseId, receipt) => {
+          const file = dataUrlToFile(receipt);
+          if (!file) return;
+          const form = new FormData();
+          form.append("receipt", file, receipt.name);
+          await api.upload(`/operations/drivers/expenses/${expenseId}/receipt`, form);
+        },
+        messages,
+      });
+      setQueue(getQueue());
+      if (result.aborted) {
+        showNotice(t("drivers.offline.flushAborted"), "warn");
+      } else if (result.conflicts > 0) {
+        showNotice(t("drivers.queue.sentWithConflicts"), "warn");
+      } else if (result.failed > 0) {
+        showNotice(t("drivers.queue.failedNotice"), "warn");
+      } else if (result.sent > 0) {
+        showNotice(t("drivers.queue.sentNotice"), "success");
+      }
+      if (result.sent > 0) {
+        try {
+          await refreshLegsSilently();
+        } catch {
+          /* keep the legs we already have */
+        }
+      }
+    } finally {
+      setFlushing(false);
+      setQueue(getQueue());
+    }
+  }, [refreshLegsSilently, showNotice, t]);
 
   useEffect(() => {
     loadLegs();
   }, [loadLegs]);
+
+  useEffect(() => {
+    setQueue(getQueue());
+    setIsOffline(typeof navigator !== "undefined" && navigator.onLine === false);
+  }, []);
+
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => {
+      setIsOffline(false);
+      void (async () => {
+        if (getQueue().length > 0) {
+          await flushNow();
+        } else {
+          try {
+            await refreshLegsSilently();
+          } catch {
+            /* next refresh will retry */
+          }
+        }
+      })();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [flushNow, refreshLegsSilently]);
 
   const refresh = () => loadLegs();
 
@@ -110,6 +263,94 @@ export default function DriverSchedulesPage() {
       case "cancelled": return "#6b7280";
       default: return "#9ca3af";
     }
+  };
+
+  const queueStatusUpdate = (leg: DriverLeg, act: StatusAction, body: any) => {
+    const occurredAt = new Date().toISOString();
+    const code = leg.legCode || leg.legId;
+    let label: string;
+    switch (act.kind) {
+      case "start":
+        label = `${t("drivers.queue.actStart")} ${code}`;
+        break;
+      case "pickup":
+        label = `${t("drivers.queue.actAtPickup")} ${code}`;
+        break;
+      case "pickedUp":
+        label = `${t("drivers.queue.actPickedUp")} ${typeof body.paxActual === "number" ? body.paxActual : 0} ${t("drivers.queue.paxUnit")}`;
+        break;
+      case "complete":
+        label = `${t("drivers.queue.actComplete")} ${code}`;
+        break;
+      default:
+        label = `${t("drivers.queue.actDelay")} ${code}`;
+        break;
+    }
+    const payload: QueuedStatusItem["payload"] = { status: body.status };
+    if (typeof body.paxActual === "number") payload.paxActual = body.paxActual;
+    if (typeof body.delayReason === "string") payload.delayReason = body.delayReason;
+    if (typeof body.estimatedAt === "string") payload.estimatedAt = body.estimatedAt;
+    enqueueItem({
+      kind: "status",
+      legId: leg.legId,
+      legCode: leg.legCode,
+      label,
+      payload,
+      occurredAt,
+      baseStatus: effectiveStatus(leg),
+      baseLegDate: leg.legDate,
+      baseDepartureTime: leg.departureTime ?? null,
+      basePickupPoint: leg.pickupPoint ?? null,
+      baseBusPlate: leg.busPlate ?? null,
+      createdAt: occurredAt,
+    });
+    setQueue(getQueue());
+    showNotice(t("drivers.offline.savedOnPhone"), "info");
+    setLegs((prev) => {
+      const next = prev.map((item) => {
+        if (item.legId !== leg.legId) return item;
+        if (act.next === "delayed") {
+          return { ...item, status: "delayed", preDelayStatus: effectiveStatus(item) };
+        }
+        return {
+          ...item,
+          status: act.next,
+          preDelayStatus: null,
+          ...(typeof body.paxActual === "number" ? { paxActual: body.paxActual } : {}),
+        };
+      });
+      saveLegsSnapshot(next);
+      return next;
+    });
+  };
+
+  const queueReceived = (leg: DriverLeg): string => {
+    const occurredAt = new Date().toISOString();
+    enqueueItem({
+      kind: "received",
+      legId: leg.legId,
+      legCode: leg.legCode,
+      label: `${t("drivers.queue.actReceived")} ${leg.legCode || leg.legId}`,
+      occurredAt,
+      baseLegDate: leg.legDate,
+      baseDepartureTime: leg.departureTime ?? null,
+      basePickupPoint: leg.pickupPoint ?? null,
+      baseBusPlate: leg.busPlate ?? null,
+      createdAt: occurredAt,
+    });
+    setQueue(getQueue());
+    showNotice(t("drivers.offline.savedOnPhone"), "info");
+    return occurredAt;
+  };
+
+  const applyReceivedLocally = (legId: string, receivedAt: string) => {
+    setLegs((prev) => {
+      const next = prev.map((item) =>
+        item.legId === legId ? { ...item, driverReceivedAt: receivedAt } : item,
+      );
+      saveLegsSnapshot(next);
+      return next;
+    });
   };
 
   const handleStatus = async (leg: DriverLeg, act: StatusAction) => {
@@ -144,7 +385,21 @@ export default function DriverSchedulesPage() {
         // the delay in minutes and we convert it here.
         body.estimatedAt = new Date(Date.now() + minutes * 60_000).toISOString();
       }
-      await api.patch(`/operations/drivers/legs/${leg.legId}/status`, body);
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        queueStatusUpdate(leg, act, body);
+        return;
+      }
+      try {
+        await api.patch(`/operations/drivers/legs/${leg.legId}/status`, body);
+      } catch (err: any) {
+        if (!hasHttpStatus(err)) {
+          queueStatusUpdate(leg, act, body);
+          return;
+        }
+        throw err;
+      }
+      setNotice("");
+      setNoticeKind("");
       window.alert(t("drivers.schedule.statusUpdated"));
       await loadLegs();
     } catch (err: any) {
@@ -166,14 +421,28 @@ export default function DriverSchedulesPage() {
     setActiveLeg(leg.legId);
     setSaving(true);
     try {
-      const result = await api.post<{ legId: string; driverReceivedAt: string }>(
-        `/operations/drivers/legs/${leg.legId}/received`,
-        {},
-      );
-      const receivedAt = result?.driverReceivedAt || new Date().toISOString();
-      setLegs((prev) => prev.map((item) =>
-        item.legId === leg.legId ? { ...item, driverReceivedAt: receivedAt } : item
-      ));
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const occurredAt = queueReceived(leg);
+        applyReceivedLocally(leg.legId, occurredAt);
+        return;
+      }
+      try {
+        const result = await api.post<{ legId: string; driverReceivedAt: string }>(
+          `/operations/drivers/legs/${leg.legId}/received`,
+          {},
+        );
+        const receivedAt = result?.driverReceivedAt || new Date().toISOString();
+        setNotice("");
+        setNoticeKind("");
+        applyReceivedLocally(leg.legId, receivedAt);
+      } catch (err: any) {
+        if (!hasHttpStatus(err)) {
+          const occurredAt = queueReceived(leg);
+          applyReceivedLocally(leg.legId, occurredAt);
+          return;
+        }
+        throw err;
+      }
     } catch (err: any) {
       window.alert(err.message || t("drivers.common.networkError"));
     } finally {
@@ -198,32 +467,80 @@ export default function DriverSchedulesPage() {
       return;
     }
 
+    const leg = expenseLeg;
+    const occurredAt = new Date().toISOString();
+    const payload = {
+      expense_category: form.category,
+      amount,
+      description: form.description.trim(),
+      date: occurredAt.slice(0, 10),
+      trip_id: leg.tripId,
+      leg_id: leg.legId,
+    };
+
     setSaving(true);
     setExpenseError("");
     try {
+      const queueExpense = async (existingExpenseId?: string) => {
+        const receipt = form.receipt ? await readReceiptFile(form.receipt) : null;
+        const category = EXPENSE_CATEGORIES.find((c) => c.value === form.category);
+        const categoryLabel = category ? t(category.key) : form.category;
+        const item: QueuedExpenseItem = {
+          kind: "expense",
+          id: "",
+          legId: leg.legId,
+          legCode: leg.legCode,
+          label: `${t("drivers.queue.actExpense")} ${amount} ${t("drivers.queue.sarUnit")} — ${categoryLabel}`,
+          payload,
+          occurredAt,
+          state: "pending",
+          createdAt: occurredAt,
+          ...(existingExpenseId ? { createdExpenseId: existingExpenseId } : {}),
+          ...(receipt ? { receipt } : {}),
+          ...(!receipt ? { receiptOmitted: true } : {}),
+        };
+        enqueueItem(item);
+        setQueue(getQueue());
+        showNotice(t("drivers.offline.savedOnPhone"), "info");
+        setExpenseLeg(null);
+        setCreatedExpenseId(null);
+      };
+
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        await queueExpense();
+        return;
+      }
+
       let expenseId = createdExpenseId;
       if (!expenseId) {
-        const created = await api.post<{ id: string }>("/operations/drivers/expenses", {
-          expense_category: form.category,
-          amount,
-          description: form.description.trim(),
-          date: new Date().toISOString().slice(0, 10),
-          trip_id: expenseLeg.tripId,
-          leg_id: expenseLeg.legId,
-        });
-        expenseId = created.id;
-        setCreatedExpenseId(expenseId);
+        try {
+          const created = await api.post<{ id: string }>("/operations/drivers/expenses", payload);
+          expenseId = created.id;
+          setCreatedExpenseId(expenseId);
+        } catch (err: any) {
+          if (!hasHttpStatus(err)) {
+            await queueExpense();
+            return;
+          }
+          throw err;
+        }
       }
 
       const receipt = new FormData();
       receipt.append("receipt", form.receipt);
       try {
         await api.upload(`/operations/drivers/expenses/${expenseId}/receipt`, receipt);
-      } catch {
+      } catch (err: any) {
+        if (!hasHttpStatus(err)) {
+          await queueExpense(expenseId);
+          return;
+        }
         setExpenseError(t("drivers.schedule.expenseReceiptFailed"));
         return;
       }
 
+      setNotice("");
+      setNoticeKind("");
       window.alert(t("drivers.schedule.expenseAdded"));
       setExpenseLeg(null);
       setCreatedExpenseId(null);
@@ -233,6 +550,17 @@ export default function DriverSchedulesPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleRetryItem = async (id: string) => {
+    updateQueueItem(id, { state: "pending", error: undefined });
+    setQueue(getQueue());
+    await flushNow();
+  };
+
+  const handleDiscardItem = (id: string) => {
+    removeQueueItem(id);
+    setQueue(getQueue());
   };
 
   if (loading) {
@@ -256,18 +584,127 @@ export default function DriverSchedulesPage() {
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const todayLegs = legs.filter((l) => l.legDate === today);
   const tomorrowLegs = legs.filter((l) => l.legDate === tomorrow);
+  const showOfflineBanner = isOffline || usingSnapshot;
 
   return (
     <div className={styles.page}>
       <header className={styles.header}>
         <h1>{t("drivers.schedule.myLegs")}</h1>
         <div className={styles.headerActions}>
+          {isOffline && (
+            <span className={styles.offlineChip} role="status">
+              <WifiOff size={12} /> {t("drivers.offline.chip")}
+            </span>
+          )}
           <DriverPwaStatus />
           <button className={styles.btnRefresh} onClick={refresh}>
             <RefreshCw size={16} /> {t("drivers.schedule.refresh")}
           </button>
         </div>
       </header>
+
+      {showOfflineBanner && (
+        <div className={styles.offlineBanner} role="status">
+          <WifiOff size={14} />
+          <span>
+            {t("drivers.offline.banner")}
+            {snapshotAt ? ` ${formatClock(snapshotAt, lang)}` : ""}
+          </span>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          className={`${styles.notice} ${
+            noticeKind === "warn" ? styles.noticeWarn : noticeKind === "success" ? styles.noticeSuccess : styles.noticeInfo
+          }`}
+          role="status"
+        >
+          {notice}
+        </div>
+      )}
+
+      {queue.length > 0 && (
+        <section className={styles.queuePanel} aria-label={t("drivers.queue.title")}>
+          <div className={styles.queueHead}>
+            <h2 className={styles.queueTitle}>
+              {t("drivers.queue.title")} ({queue.length})
+            </h2>
+            <div className={styles.queueActions}>
+              {isOffline && <span className={styles.queueOfflineHint}>{t("drivers.offline.sendNowOfflineHint")}</span>}
+              <button
+                type="button"
+                className={styles.actionBtn}
+                onClick={() => void flushNow()}
+                disabled={flushing || isOffline}
+              >
+                {flushing ? t("drivers.queue.sending") : t("drivers.queue.sendNow")}
+              </button>
+            </div>
+          </div>
+          <ul className={styles.queueList}>
+            {queue.map((item) => (
+              <li key={item.id} className={styles.queueItem}>
+                <div className={styles.queueItemMain}>
+                  <span className={styles.queueLabel}>{item.label}</span>
+                  <span className={styles.queueTime}>{formatDateTime(item.occurredAt, lang)}</span>
+                </div>
+                <div className={styles.queueItemState}>
+                  {item.state === "pending" && (
+                    <>
+                      <span className={`${styles.stateChip} ${styles.statePending}`}>
+                        {t("drivers.queue.waiting")}
+                      </span>
+                      <span className={styles.queueNote}>{t("drivers.queue.willSendWhenOnline")}</span>
+                    </>
+                  )}
+                  {item.state === "conflict" && (
+                    <>
+                      <span className={`${styles.stateChip} ${styles.stateError}`}>
+                        {t("drivers.queue.conflict")}
+                      </span>
+                      <span className={styles.queueError}>{item.error || t("drivers.queue.genericError")}</span>
+                      <button
+                        type="button"
+                        className={styles.actionBtn}
+                        onClick={() => handleDiscardItem(item.id)}
+                      >
+                        {t("drivers.queue.discard")}
+                      </button>
+                    </>
+                  )}
+                  {item.state === "failed" && (
+                    <>
+                      <span className={`${styles.stateChip} ${styles.stateError}`}>
+                        {t("drivers.queue.failed")}
+                      </span>
+                      <span className={styles.queueError}>{item.error || t("drivers.queue.genericError")}</span>
+                      <button
+                        type="button"
+                        className={styles.actionBtn}
+                        onClick={() => void handleRetryItem(item.id)}
+                        disabled={flushing}
+                      >
+                        {t("drivers.queue.retry")}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.actionBtn}
+                        onClick={() => handleDiscardItem(item.id)}
+                      >
+                        {t("drivers.queue.discard")}
+                      </button>
+                    </>
+                  )}
+                </div>
+                {item.kind === "expense" && item.receiptOmitted && (
+                  <div className={styles.queueWarn}>{t("drivers.queue.receiptOmitted")}</div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {todayLegs.length > 0 && (
         <section className={styles.section}>

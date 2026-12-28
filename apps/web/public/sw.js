@@ -1,6 +1,6 @@
 /* global self, caches, fetch, Request, Response */
 /* SEUM driver PWA service worker: app shell + offline driver schedule. */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `seum-shell-${VERSION}`;
 const DRIVER_PREFIX = `seum-driver-legs-${VERSION}`;
 const APP_SHELL = [
