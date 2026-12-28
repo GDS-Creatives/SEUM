@@ -4,9 +4,11 @@ import TripDetailPage from "@/app/dashboard/trips/[id]/page";
 import { translate } from "@/lib/i18n";
 import { storeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
 
+const mockPush = vi.hoisted(() => vi.fn());
+
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "trip-1" }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: mockPush, replace: vi.fn() }),
 }));
 
 vi.mock("next/link", () => ({
@@ -806,5 +808,112 @@ describe("TripDetailPage D8 partner vehicles", () => {
     expect(translate("ar", "trips.detail.assignPartner")).toBe("مركبة شريك");
     expect(translate("ar", "trips.detail.partnerCost")).toBe("التكلفة لكل رحلة");
     expect(translate("ar", "trips.detail.partnerCostSummary")).toBe("تكاليف الشركاء");
+  });
+});
+
+describe("TripDetailPage trip action errors (B26)", () => {
+  const refusalResponse = {
+    success: false,
+    error: {
+      message: "Cannot complete this trip: 5 leg(s) are still open. Complete or cancel every leg first.",
+    },
+  };
+
+  const tripWithOpenLegs = {
+    success: true,
+    data: {
+      trip: {
+        id: "trip-1",
+        tripNumber: "TR-2026-0035",
+        tripTitle: "Open leg trip",
+        status: "en_route",
+        legs: [
+          { id: "leg-1", legNo: 1, legCode: "TR-2026-0035-S1", origin: "Jeddah Airport", destination: "Makkah Hotel", legDate: "2026-12-27", departureTime: "07:00", status: "completed", paxPlanned: 40, paxActual: 40, assignments: [] },
+          { id: "leg-2", legNo: 2, legCode: "TR-2026-0035-S2", origin: "Makkah Hotel", destination: "Mina", legDate: "2026-12-27", departureTime: "09:00", status: "scheduled", paxPlanned: 40, assignments: [] },
+          { id: "leg-3", legNo: 3, legCode: "TR-2026-0035-S3", origin: "Mina", destination: "Arafat", legDate: "2026-12-27", departureTime: "11:00", status: "assigned", paxPlanned: 40, assignments: [{ id: "a-1", plateNumber: "BUS-1", driverName: "Driver One" }] },
+          { id: "leg-4", legNo: 4, legCode: "TR-2026-0035-S4", origin: "Arafat", destination: "Muzdalifah", legDate: "2026-12-27", departureTime: "13:00", status: "en_route", paxPlanned: 40, assignments: [] },
+          { id: "leg-5", legNo: 5, legCode: "TR-2026-0035-S5", origin: "Muzdalifah", destination: "Makkah Hotel", legDate: "2026-12-28", departureTime: "06:00", status: "at_pickup", paxPlanned: 40, assignments: [] },
+          { id: "leg-6", legNo: 6, legCode: "TR-2026-0035-S6", origin: "Makkah Hotel", destination: "Jeddah Airport", legDate: "2026-12-28", departureTime: "10:00", status: "picked_up", paxPlanned: 40, assignments: [] },
+        ],
+      },
+      passengers: [],
+    },
+  };
+
+  it("shows the server refusal message beside the button and lists only the open legs, without alert()", async () => {
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
+    try {
+      mockFetch.mockImplementation((url: any, init?: any) => {
+        const u = String(url);
+        if (u.includes("/trip-profitability/")) {
+          return Promise.resolve({ json: () => Promise.resolve(financialsResponse) });
+        }
+        if (u.endsWith("/operations/trips/trip-1/complete") && init?.method === "POST") {
+          return Promise.resolve({ json: () => Promise.resolve(refusalResponse) });
+        }
+        return Promise.resolve({ json: () => Promise.resolve(tripWithOpenLegs) });
+      });
+
+      render(<TripDetailPage />);
+      fireEvent.click(await screen.findByRole("button", { name: "Complete Trip" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Cannot complete this trip: 5 leg(s) are still open. Complete or cancel every leg first.");
+      expect(alert).toHaveTextContent("Open legs");
+
+      const items = within(alert).getAllByRole("listitem");
+      expect(items).toHaveLength(5);
+      expect(items[0]).toHaveTextContent("TR-2026-0035-S2");
+      expect(items[0]).toHaveTextContent("Makkah Hotel → Mina");
+      expect(items[0]).toHaveTextContent("2026");
+      expect(items[0]).toHaveTextContent("Scheduled");
+      expect(items[1]).toHaveTextContent("TR-2026-0035-S3");
+      expect(items[1]).toHaveTextContent("Assigned");
+      expect(items[2]).toHaveTextContent("TR-2026-0035-S4");
+      expect(items[2]).toHaveTextContent("En Route");
+      expect(items[3]).toHaveTextContent("TR-2026-0035-S5");
+      expect(items[3]).toHaveTextContent("At pickup");
+      expect(items[4]).toHaveTextContent("TR-2026-0035-S6");
+      expect(items[4]).toHaveTextContent("Picked up");
+      expect(alert).not.toHaveTextContent("TR-2026-0035-S1");
+
+      expect(alertSpy).not.toHaveBeenCalled();
+      const completePosts = mockFetch.mock.calls.filter(
+        ([url, init]) => String(url).endsWith("/operations/trips/trip-1/complete") && init?.method === "POST",
+      );
+      expect(completePosts).toHaveLength(1);
+    } finally {
+      alertSpy.mockRestore();
+    }
+  });
+
+  it("links an unassigned leg to Dispatch with the leg id selected", async () => {
+    const unassignedLegTrip = {
+      success: true,
+      data: {
+        trip: {
+          id: "trip-1",
+          tripNumber: "TR-2026-0035",
+          tripTitle: "Dispatch link trip",
+          status: "scheduled",
+          legs: [
+            { id: "leg-2", legNo: 2, legCode: "TR-2026-0035-S2", origin: "Makkah Hotel", destination: "Mina", legDate: "2026-12-27", departureTime: "09:00", status: "scheduled", paxPlanned: 40, assignments: [] },
+          ],
+        },
+        passengers: [],
+      },
+    };
+    mockFetch.mockImplementation((url: any) => {
+      const payload = String(url).includes("/trip-profitability/") ? financialsResponse : unassignedLegTrip;
+      return Promise.resolve({ json: () => Promise.resolve(payload) });
+    });
+
+    render(<TripDetailPage />);
+    fireEvent.click(await screen.findByText("Open in Dispatch"));
+    expect(mockPush).toHaveBeenCalledWith("/dashboard/trips/dispatch?tripId=trip-1&legId=leg-2");
+  });
+
+  it("provides Arabic label for open legs", () => {
+    expect(translate("ar", "trips.detail.openLegsTitle")).toBe("المراحل المفتوحة");
   });
 });

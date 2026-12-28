@@ -54,6 +54,13 @@
 .actionWarn:hover { background: #fef3c7; }
 .actionDanger { border-color: #ef4444; color: #991b1b; }
 .actionDanger:hover { background: #fef2f2; }
+.actionError { margin-top: 10px; padding: 10px 12px; border: 1px solid #fecaca; border-radius: var(--radius-sm); background: #fef2f2; color: #991b1b; font-size: 12px; }
+.actionErrorTitle { display: flex; align-items: flex-start; gap: 6px; font-weight: 700; }
+.actionErrorTitle svg { flex-shrink: 0; margin-top: 2px; }
+.actionErrorSubtitle { margin-top: 8px; font-weight: 700; }
+.actionErrorList { margin: 6px 0 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; line-height: 1.5; }
+.actionErrorDismiss { margin-top: 8px; padding: 3px 8px; border: 1px solid #fca5a5; border-radius: var(--radius-sm); background: transparent; color: #991b1b; font-size: 11px; font-weight: 600; cursor: pointer; }
+.actionErrorDismiss:hover { background: #fee2e2; }
 .inlineForm { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .inlineForm input, .inlineForm select { padding: 6px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text); font-size: 11px; outline: none; flex: 1; min-width: 80px; }
 .inlineForm input:focus { border-color: var(--color-primary); }

@@ -116,6 +116,8 @@ export default function TripDetailPage() {
   const [passengers, setPassengers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [actionErrorAction, setActionErrorAction] = useState("");
   const [passengerName, setPassengerName] = useState("");
   const [passengerContact, setPassengerContact] = useState("");
   const [showDelay, setShowDelay] = useState(false);
@@ -215,6 +217,9 @@ export default function TripDetailPage() {
 
   async function performAction(action: string, body: any) {
     setActionLoading(action);
+    setActionError("");
+    setActionErrorAction("");
+    const fallback = `${t("trips.detail.failedTo")} ${action}`;
     try {
       const token = localStorage.getItem("seum_access_token");
       const res = await fetch(`${API}/operations/trips/${id}/${action}`, {
@@ -222,12 +227,19 @@ export default function TripDetailPage() {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(body),
       });
-      const json = await res.json();
-      if (!json.success) { alert(json.message || `${t("trips.detail.failedTo")} ${action}`); return; }
+      const json = await res.json().catch(() => null);
+      if (!json?.success) {
+        setActionError(json?.error?.message || json?.message || fallback);
+        setActionErrorAction(action);
+        return;
+      }
       setShowDelay(false); setShowCancel(false);
       await fetchTrip();
       await fetchFinancials();
-    } catch { alert(`${t("trips.detail.failedTo")} ${action}`); } finally { setActionLoading(""); }
+    } catch {
+      setActionError(fallback);
+      setActionErrorAction(action);
+    } finally { setActionLoading(""); }
   }
 
   async function addPassenger() {
@@ -413,6 +425,7 @@ export default function TripDetailPage() {
   const canModify = !isCompleted && !isCancelled && !isClosed;
   const tripLegs = trip.legs || [];
   const allLegsFinished = tripLegs.every((leg: any) => ["completed", "cancelled"].includes(leg.status));
+  const openLegs = tripLegs.filter((leg: any) => !["completed", "cancelled"].includes(leg.status));
   const actualPaxComplete = tripLegs
     .filter((leg: any) => leg.status === "completed")
     .every((leg: any) => leg.paxActual !== null && leg.paxActual !== undefined);
@@ -551,7 +564,7 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                       </div>
                       <div className={styles.legAssignLine}>
                         {(leg.assignments || []).length === 0 ? (
-                          <span className={styles.legDispatchLink} onClick={() => router.push(`/dashboard/trips/dispatch?tripId=${trip.id}`)} role="button" tabIndex={0}>
+                          <span className={styles.legDispatchLink} onClick={() => router.push(`/dashboard/trips/dispatch?tripId=${trip.id}&legId=${leg.id}`)} role="button" tabIndex={0}>
                             {t("trips.detail.dispatchLink")}
                           </span>
                         ) : (
@@ -777,6 +790,37 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                   </button>
                 )}
               </div>
+
+              {actionError && (
+                <div className={styles.actionError} role="alert">
+                  <div className={styles.actionErrorTitle}>
+                    <AlertTriangle size={14} />
+                    <span>{actionError}</span>
+                  </div>
+                  {actionErrorAction === "complete" && openLegs.length > 0 && (
+                    <>
+                      <div className={styles.actionErrorSubtitle}>{t("trips.detail.openLegsTitle")}</div>
+                      <ul className={styles.actionErrorList}>
+                        {openLegs.map((leg: any, idx: number) => (
+                          <li key={leg.id || idx}>
+                            <strong>{leg.legCode || `${trip.tripNumber || ""}-S${leg.legNo || idx + 1}`}</strong>
+                            {" · "}{leg.origin} → {leg.destination}
+                            {leg.legDate ? ` · ${formatDate(leg.legDate, lang)}` : ""}
+                            {leg.status ? ` · ${t(LEG_STATUS_KEY[leg.status] || leg.status)}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.actionErrorDismiss}
+                    onClick={() => { setActionError(""); setActionErrorAction(""); }}
+                  >
+                    {t("trips.detail.dismissWarning")}
+                  </button>
+                </div>
+              )}
 
               {showDelay && (
                 <div className={styles.inlineForm}>
