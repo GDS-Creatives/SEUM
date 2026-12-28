@@ -9,6 +9,8 @@ export interface LegStatusInput {
   delayReason?: string;
   estimatedAt?: string;
   cancelReason?: string;
+  /** D29: real event time for a queued offline transition. */
+  occurredAt?: string;
 }
 
 export interface StatusActor {

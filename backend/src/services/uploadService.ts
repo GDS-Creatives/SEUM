@@ -7,6 +7,8 @@ interface UploadSource {
   tenantColumn: string;
   /** Optional join needed to resolve the owning tenant. */
   join?: string;
+  /** Optional WHERE expression for jsonb-array references (e.g. vehicle check photos). */
+  match?: string;
 }
 
 const UPLOAD_SOURCES: readonly UploadSource[] = [
@@ -23,6 +25,13 @@ const UPLOAD_SOURCES: readonly UploadSource[] = [
   { table: 'employee_contracts', column: 'file_url', tenantColumn: 'tenant_id' },
   { table: 'bus_documents', column: 'file_url', tenantColumn: 'tenant_id' },
   { table: 'drivers', column: 'photo_url', tenantColumn: 'tenant_id' },
+  // D28: photos attached to failed items of a driver's daily vehicle check.
+  {
+    table: 'vehicle_checks',
+    column: 'items',
+    tenantColumn: 'tenant_id',
+    match: `EXISTS (SELECT 1 FROM jsonb_array_elements(vehicle_checks.items) it WHERE it->>'photoUrl' = $1)`,
+  },
 ];
 
 /** Return the tenant that owns an uploaded file, or null when it is unknown. */
@@ -30,7 +39,8 @@ export async function getUploadTenantId(filename: string): Promise<string | null
   const url = `/uploads/${filename}`;
   for (const source of UPLOAD_SOURCES) {
     const from = source.join ? `${source.table} ${source.join}` : source.table;
-    const sql = `SELECT ${source.tenantColumn} AS tenant_id FROM ${from} WHERE ${source.table}.${source.column} = $1 LIMIT 1`;
+    const predicate = source.match || `${source.table}.${source.column} = $1`;
+    const sql = `SELECT ${source.tenantColumn} AS tenant_id FROM ${from} WHERE ${predicate} LIMIT 1`;
     try {
       const row = await queryOne<{ tenant_id: string }>(sql, [url]);
       if (row?.tenant_id) return row.tenant_id;

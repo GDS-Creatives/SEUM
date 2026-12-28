@@ -786,21 +786,33 @@ export async function updateLegStatus(
   const values: any[] = [status];
   let idx = 2;
 
+  // D29: queued offline updates keep the real time the driver pressed the action
+  // (clamped to "now" so a wrong phone clock can never stamp the future).
+  let occurred: Date | null = input.occurredAt ? new Date(input.occurredAt) : null;
+  if (occurred && (Number.isNaN(occurred.getTime()) || occurred.getTime() > Date.now())) {
+    occurred = null;
+  }
+  const eventTime = () => {
+    if (!occurred) return 'NOW()';
+    values.push(occurred.toISOString());
+    return `$${idx++}`;
+  };
+
   if (status === 'en_route') {
-    fields.push('started_at = COALESCE(started_at, NOW())', 'pre_delay_status = NULL');
+    fields.push(`started_at = COALESCE(started_at, ${eventTime()})`, 'pre_delay_status = NULL');
   }
   if (status === 'at_pickup') {
-    fields.push('at_pickup_at = NOW()', 'pre_delay_status = NULL');
+    fields.push(`at_pickup_at = ${eventTime()}`, 'pre_delay_status = NULL');
   }
   if (status === 'picked_up') {
     fields.push('pax_actual = $' + idx++);
     values.push(input.paxActual);
-    fields.push('picked_up_at = NOW()', 'pre_delay_status = NULL');
+    fields.push(`picked_up_at = ${eventTime()}`, 'pre_delay_status = NULL');
   }
   if (status === 'completed') {
-    fields.push('started_at = COALESCE(started_at, NOW())');
-    fields.push('picked_up_at = COALESCE(picked_up_at, NOW())');
-    fields.push('completed_at = NOW()', 'pre_delay_status = NULL');
+    fields.push(`started_at = COALESCE(started_at, ${eventTime()})`);
+    fields.push(`picked_up_at = COALESCE(picked_up_at, ${eventTime()})`);
+    fields.push(`completed_at = ${eventTime()}`, 'pre_delay_status = NULL');
   }
   if (status === 'assigned') {
     fields.push('pre_delay_status = NULL');
@@ -3437,15 +3449,28 @@ export async function getDriverLegs(tenantId: string, driverId: string) {
 }
 
 /** D27: the assigned driver confirms receipt of a leg. Only the own approved row updates. */
-export async function markLegReceived(tenantId: string, legId: string, driverId: string) {
+export async function markLegReceived(
+  tenantId: string,
+  legId: string,
+  driverId: string,
+  occurredAt?: string | null,
+) {
+  // D29: offline receipt taps keep the real time (never in the future).
+  let receivedAt: string | null = null;
+  if (occurredAt) {
+    const parsed = new Date(occurredAt);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() <= Date.now()) {
+      receivedAt = parsed.toISOString();
+    }
+  }
   const row = await queryOne<{ id: string; driver_received_at: string }>(
     `UPDATE trip_leg_assignments
-        SET driver_received_at = COALESCE(driver_received_at, NOW()),
+        SET driver_received_at = COALESCE(driver_received_at, $4::timestamptz, NOW()),
             updated_at = NOW()
       WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_id = $3
         AND COALESCE(approval_status, 'approved') = 'approved'
       RETURNING id, driver_received_at`,
-    [legId, tenantId, driverId],
+    [legId, tenantId, driverId, receivedAt],
   );
   if (!row) throw new NotFoundError('No assignment found for this driver on this leg');
   return { legId, driverReceivedAt: row.driver_received_at };

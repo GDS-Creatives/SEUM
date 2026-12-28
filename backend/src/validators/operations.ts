@@ -248,6 +248,11 @@ export const updateLegStatusSchema = z.object({
     .optional(),
   /** Required when cancelling a leg. */
   cancelReason: z.string().min(3).max(500).optional(),
+  /** D29: real event time when a driver sends a queued offline update. */
+  occurredAt: z
+    .string()
+    .refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid occurred time')
+    .optional(),
 });
 
 export const legAssignmentSchema = z.object({

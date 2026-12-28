@@ -55,6 +55,8 @@ async function run() {
       ALTER TABLE bookings ADD COLUMN IF NOT EXISTS language VARCHAR(5) NOT NULL DEFAULT 'en';
 
       ALTER TABLE trips ADD COLUMN IF NOT EXISTS booking_id UUID;
+      -- D16: who last edited the trip (concurrent-edit conflict message).
+      ALTER TABLE trips ADD COLUMN IF NOT EXISTS updated_by UUID;
       CREATE INDEX IF NOT EXISTS idx_trips_booking_id ON trips (booking_id) WHERE booking_id IS NOT NULL;
 
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS luggage TEXT;
@@ -64,6 +66,8 @@ async function run() {
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS pickup_map_link TEXT;
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS flight_terminal VARCHAR(50);
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS vehicle_requirements JSONB;
+      -- D14: hand-edited legs survive rebuilding from a template.
+      ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS edited_manually BOOLEAN NOT NULL DEFAULT FALSE;
 
       CREATE TABLE IF NOT EXISTS trip_templates (
         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

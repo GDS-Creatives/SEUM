@@ -115,12 +115,14 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Import Trips", href: "/dashboard/trips/import", icon: Upload, capability: "operationsWrite" },
       { label: "Trip Calendar", href: "/dashboard/trips/calendar", icon: Calendar, capability: "operationsRead" },
       { label: "Daily Dispatch", href: "/dashboard/trips/dispatch", icon: CalendarDays, capability: "operationsRead" },
+      { label: "Live Operations", href: "/dashboard/live-operations", icon: Radio, capability: "operationsRead" },
       { label: "Trip Reports", href: "/dashboard/trips/reports", icon: BarChart3, capability: "operationsRead" },
       { label: "Recurring Trips", href: "/dashboard/recurring-trips", icon: Repeat, capability: "operationsRead" },
       { label: "Partners", href: "/dashboard/partners", icon: Building2, capability: "operationsRead" },
       // Driver self-service shares this page: ops/company plan the schedule, a
       // driver opens their own (hence driverSelfService rather than operationsRead).
       { label: "Schedules", href: "/dashboard/schedules", icon: CalendarDays, capability: "driverSelfService" },
+      { label: "Vehicle Check", href: "/dashboard/vehicle-check", icon: ClipboardList, capability: "driverSelfService" },
       { label: "Routes", href: "/dashboard/routes", icon: Map, capability: "operationsRead" },
       { label: "Monitoring", href: "/dashboard/monitoring", icon: Radio, capability: "operationsRead" },
       { label: "Delays", href: "/dashboard/delays", icon: AlertTriangle, capability: "operationsRead" },

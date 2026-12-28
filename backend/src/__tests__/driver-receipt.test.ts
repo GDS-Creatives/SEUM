@@ -123,7 +123,20 @@ describe('D27 driver leg receipt', () => {
     const call = mockQ1.mock.calls.find(([sql]) => String(sql).includes('RETURNING id, driver_received_at'));
     expect(String(call[0])).toContain('driver_id = $3');
     expect(String(call[0])).toContain("COALESCE(approval_status, 'approved') = 'approved'");
-    expect(call[1]).toEqual(['leg-1', TID, DRIVER_A]);
+    expect(call[1]).toEqual(['leg-1', TID, DRIVER_A, null]);
+  });
+
+  it('keeps the real event time for a queued offline receipt (never future)', async () => {
+    const ts = '2027-01-14T08:30:00.000Z';
+    mockQ1.mockResolvedValue({ id: 'as-1', driver_received_at: ts });
+    await markLegReceived(TID, 'leg-1', DRIVER_A, '2026-12-28T06:15:00.000Z');
+    let call = mockQ1.mock.calls.find(([sql]) => String(sql).includes('RETURNING id, driver_received_at'));
+    expect(call[1][3]).toBe('2026-12-28T06:15:00.000Z');
+
+    mockQ1.mockClear();
+    await markLegReceived(TID, 'leg-1', DRIVER_A, '2999-01-01T00:00:00.000Z');
+    call = mockQ1.mock.calls.find(([sql]) => String(sql).includes('RETURNING id, driver_received_at'));
+    expect(call[1][3]).toBeNull();
   });
 
   it('returns 404 when the driver has no approved assignment on the leg', async () => {

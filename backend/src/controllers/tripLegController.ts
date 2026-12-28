@@ -378,7 +378,8 @@ export async function withdrawAssignment(req: Request, res: Response, next: Next
 export async function markDriverLegReceived(req: Request, res: Response, next: NextFunction) {
   try {
     const legId = req.params.legId || req.params.id;
-    const result = await legService.markLegReceived(req.user!.tenantId, legId, req.user!.userId);
+    const occurredAt = typeof req.body?.occurredAt === 'string' ? req.body.occurredAt : null;
+    const result = await legService.markLegReceived(req.user!.tenantId, legId, req.user!.userId, occurredAt);
     sendSuccess(res, result, 'Leg receipt confirmed');
   } catch (err) { next(err); }
 }
