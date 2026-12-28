@@ -230,7 +230,7 @@ describe("homeFor", () => {
 
 describe("role picker", () => {
   it("offers exactly company admin and operations manager", () => {
-    expect([...ASSIGNABLE_ROLES]).toEqual(["company_admin", "operations_manager"]);
+    expect([...ASSIGNABLE_ROLES]).toEqual(["company_admin", "operations_manager", "agent"]);
   });
 
   it("still labels legacy roles so existing users render", () => {

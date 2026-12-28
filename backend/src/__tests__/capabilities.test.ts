@@ -27,6 +27,7 @@ import {
   OPERATIONS_MANAGER,
   SUPER_ADMIN,
   TOP_LEVEL_ROLES,
+  VEHICLE,
   capabilitiesFor,
   hasCapability,
 } from '../auth/roles';
@@ -62,6 +63,7 @@ describe('role catalogue', () => {
       DRIVER,
       EMPLOYEE,
       AGENT,
+      VEHICLE,
     ]);
     for (const [capability, roles] of Object.entries(CAPABILITIES)) {
       for (const role of roles) {

@@ -32,6 +32,24 @@ export const tripSettingsPatchSchema = z
     drivingRestOverridePolicy: z.enum(['block', 'allow_with_reason']).optional(),
     licenseWarningDays: z.number().int().min(0).max(365).optional(),
     unassignedAlertHours: z.number().int().min(0).max(168).optional(),
+    assignmentApprovalRequired: z.boolean().optional(),
+    holdDefaultMinutes: z.number().int().min(15).max(1440).optional(),
+    holdMaxHours: z.number().int().min(1).max(168).optional(),
+    driverReceiptReminderHours: z.number().int().min(0).max(168).optional(),
+    driverReceiptEscalationHours: z.number().int().min(0).max(168).optional(),
+    dualDriverAllowancePolicy: z.enum(['split', 'full_both', 'first_only']).optional(),
+    cancelledLegTurnPolicy: z.enum(['return_turn', 'keep']).optional(),
+    vehicleChecklist: z
+      .array(
+        z.object({
+          key: z.string().min(1).max(50),
+          label: z.string().min(1).max(100),
+          labelAr: z.string().min(1).max(100),
+          critical: z.boolean(),
+        })
+      )
+      .max(30)
+      .optional(),
     vatRate: z.number().min(0).max(100).optional(),
     priceIncludesVat: z.boolean().optional(),
     sellerLegalName: z.string().max(255).nullable().optional(),

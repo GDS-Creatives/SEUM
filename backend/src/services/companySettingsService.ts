@@ -19,6 +19,20 @@ export interface TripSettings {
   drivingRestOverridePolicy: 'block' | 'allow_with_reason';
   licenseWarningDays: number;
   unassignedAlertHours: number;
+  /** D17: assignments must be proposed and approved before drivers are notified. */
+  assignmentApprovalRequired: boolean;
+  /** D13: default temporary vehicle hold duration (minutes) and maximum (hours). */
+  holdDefaultMinutes: number;
+  holdMaxHours: number;
+  /** D27: remind the driver before pickup, then alert the office if still not received. */
+  driverReceiptReminderHours: number;
+  driverReceiptEscalationHours: number;
+  /** D20: allowance policy when a slot has two drivers. */
+  dualDriverAllowancePolicy: 'split' | 'full_both' | 'first_only';
+  /** D21: whether a cancelled leg hands the driver's turn back. */
+  cancelledLegTurnPolicy: 'return_turn' | 'keep';
+  /** D28: driver daily vehicle check items (editable by the company). */
+  vehicleChecklist: Array<{ key: string; label: string; labelAr: string; critical: boolean }>;
   /** Default VAT percentage for new invoice lines. */
   vatRate: number;
   /** Whether selling prices include VAT (per company). */
@@ -48,6 +62,23 @@ export const DEFAULT_TRIP_SETTINGS: TripSettings = {
   drivingRestOverridePolicy: 'allow_with_reason',
   licenseWarningDays: 30,
   unassignedAlertHours: 12,
+  assignmentApprovalRequired: false,
+  holdDefaultMinutes: 120,
+  holdMaxHours: 24,
+  driverReceiptReminderHours: 12,
+  driverReceiptEscalationHours: 4,
+  dualDriverAllowancePolicy: 'split',
+  cancelledLegTurnPolicy: 'return_turn',
+  vehicleChecklist: [
+    { key: 'tyres', label: 'Tyres', labelAr: 'الإطارات', critical: false },
+    { key: 'brakes', label: 'Brakes', labelAr: 'الفرامل', critical: true },
+    { key: 'lights', label: 'Lights', labelAr: 'الأنوار', critical: false },
+    { key: 'ac', label: 'Air conditioning', labelAr: 'التكييف', critical: false },
+    { key: 'doors', label: 'Doors', labelAr: 'الأبواب', critical: false },
+    { key: 'fire_extinguisher', label: 'Fire extinguisher', labelAr: 'طفاية الحريق', critical: false },
+    { key: 'first_aid_kit', label: 'First-aid kit', labelAr: 'حقيبة الإسعافات', critical: false },
+    { key: 'cleanliness', label: 'Cleanliness', labelAr: 'النظافة', critical: false },
+  ],
   vatRate: 15,
   priceIncludesVat: false,
   sellerLegalName: null,
@@ -110,6 +141,34 @@ export function mergeTripSettings(
       typeof patch.unassignedAlertHours === 'number'
         ? patch.unassignedAlertHours
         : base.unassignedAlertHours,
+    assignmentApprovalRequired:
+      typeof patch.assignmentApprovalRequired === 'boolean'
+        ? patch.assignmentApprovalRequired
+        : base.assignmentApprovalRequired,
+    holdDefaultMinutes:
+      typeof patch.holdDefaultMinutes === 'number' ? patch.holdDefaultMinutes : base.holdDefaultMinutes,
+    holdMaxHours: typeof patch.holdMaxHours === 'number' ? patch.holdMaxHours : base.holdMaxHours,
+    driverReceiptReminderHours:
+      typeof patch.driverReceiptReminderHours === 'number'
+        ? patch.driverReceiptReminderHours
+        : base.driverReceiptReminderHours,
+    driverReceiptEscalationHours:
+      typeof patch.driverReceiptEscalationHours === 'number'
+        ? patch.driverReceiptEscalationHours
+        : base.driverReceiptEscalationHours,
+    dualDriverAllowancePolicy:
+      patch.dualDriverAllowancePolicy === 'split'
+      || patch.dualDriverAllowancePolicy === 'full_both'
+      || patch.dualDriverAllowancePolicy === 'first_only'
+        ? patch.dualDriverAllowancePolicy
+        : base.dualDriverAllowancePolicy,
+    cancelledLegTurnPolicy:
+      patch.cancelledLegTurnPolicy === 'return_turn' || patch.cancelledLegTurnPolicy === 'keep'
+        ? patch.cancelledLegTurnPolicy
+        : base.cancelledLegTurnPolicy,
+    vehicleChecklist: Array.isArray(patch.vehicleChecklist)
+      ? (patch.vehicleChecklist as TripSettings['vehicleChecklist'])
+      : base.vehicleChecklist,
     vatRate: typeof patch.vatRate === 'number' ? patch.vatRate : base.vatRate,
     priceIncludesVat: typeof patch.priceIncludesVat === 'boolean' ? patch.priceIncludesVat : base.priceIncludesVat,
     sellerLegalName: typeof patch.sellerLegalName === 'string' ? patch.sellerLegalName : base.sellerLegalName,

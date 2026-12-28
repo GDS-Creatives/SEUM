@@ -46,6 +46,8 @@ export const EXECUTIVE = 'executive';
 export const DRIVER = 'driver';
 export const EMPLOYEE = 'employee';
 export const AGENT = 'agent';
+/** D24: account tied to one bus that only opens the in-bus passenger screen. */
+export const VEHICLE = 'vehicle';
 
 /** The three roles the client can assign right now, in display order. */
 export const TOP_LEVEL_ROLES = [SUPER_ADMIN, COMPANY_ADMIN, OPERATIONS_MANAGER] as const;
@@ -54,8 +56,10 @@ export const TOP_LEVEL_ROLES = [SUPER_ADMIN, COMPANY_ADMIN, OPERATIONS_MANAGER] 
  * Roles a company admin may hand out. `super_admin` is intentionally absent —
  * only a super admin can create another super admin (enforced by the users UI
  * and by `requireRole(SUPER_ADMIN)` on the platform routes).
+ * D9: `agent` is now offered so an agent login can be created from the role
+ * picker (the agent portal itself existed since 17 Dec).
  */
-export const ASSIGNABLE_ROLES = [COMPANY_ADMIN, OPERATIONS_MANAGER] as const;
+export const ASSIGNABLE_ROLES = [COMPANY_ADMIN, OPERATIONS_MANAGER, AGENT] as const;
 
 /** Roles that still authenticate but are no longer offered in the picker. */
 export const HIDDEN_ROLES = [
@@ -68,11 +72,11 @@ export const HIDDEN_ROLES = [
   EXECUTIVE,
   DRIVER,
   EMPLOYEE,
-  AGENT,
+  VEHICLE,
 ] as const;
 
 /** Every role name that exists in the `roles` table. */
-export const ALL_ROLES = [...TOP_LEVEL_ROLES, ...HIDDEN_ROLES] as const;
+export const ALL_ROLES = [...TOP_LEVEL_ROLES, ...HIDDEN_ROLES, AGENT] as const;
 
 // ─── Capabilities ───
 // Read the arrays as "who may do this today". They are the ONLY place role
@@ -105,6 +109,10 @@ export const CAPABILITIES = {
   // ── Operations: routes, trips, recurring trips, assignments, monitoring ──
   operationsRead: [...ALL_TENANT],
   operationsWrite: [...ALL_TENANT],
+  /** D17: dispatchers/staff may propose an assignment. */
+  assignmentPropose: [...ALL_TENANT],
+  /** D17: a manager approves or rejects proposed assignments. */
+  assignmentApprove: [SUPER_ADMIN, COMPANY_ADMIN],
 
   // ── Drivers & workforce ──
   /** Driver profiles + their documents/expiry alerts. */
@@ -122,6 +130,8 @@ export const CAPABILITIES = {
   driverSelfService: [...ALL_TENANT, DRIVER],
   /** An agent login may see only their own trips, invoices and payments. */
   agentSelfService: [AGENT],
+  /** D24: a vehicle account (tied to one bus) may only open the passenger screen. */
+  vehicleScreen: [VEHICLE],
 
   // ── Bookings & customers ──
   bookingsRead: [...ALL_TENANT, CUSTOMER_SERVICE, FINANCE_ACCOUNTANT, EXECUTIVE],

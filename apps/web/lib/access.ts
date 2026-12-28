@@ -235,8 +235,9 @@ export const NAV_SECTIONS: NavSection[] = [
   },
 ];
 
-/** Roles the client can assign today — mirrors `ASSIGNABLE_ROLES` on the API. */
-export const ASSIGNABLE_ROLES = ["company_admin", "operations_manager"] as const;
+/** Roles the client can assign today — mirrors `ASSIGNABLE_ROLES` on the API.
+ *  D9: `agent` is offered so an agent portal login can be created. */
+export const ASSIGNABLE_ROLES = ["company_admin", "operations_manager", "agent"] as const;
 export const SUPER_ADMIN_ROLE = "super_admin";
 
 /** Display labels for every role that can appear on a user record. */
@@ -254,6 +255,7 @@ export const ROLE_LABELS: Record<string, string> = {
   driver: "Driver",
   employee: "Employee",
   agent: "Agent",
+  vehicle: "Vehicle screen",
 };
 
 export const ROLE_COLORS: Record<string, string> = {
