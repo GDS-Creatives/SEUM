@@ -278,3 +278,134 @@ describe('assignLegSlots', () => {
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 });
+
+describe('assignLegSlots partner rows (B30)', () => {
+  const partnerAssignment = {
+    id: 'pa-1',
+    tripLegId: 'leg-1',
+    busId: null,
+    plateNumber: 'TEST 7777',
+    capacitySeated: 30,
+    driverId: null,
+    driverName: 'Partner Driver',
+    isPartner: true,
+    partnerCompanyId: 'pc-1',
+    partnerCompanyName: 'Al Safar Rentals',
+    partnerVehicleId: 'pv-1',
+    partnerDriverId: 'pd-1',
+    partnerDriverName: 'Partner Driver',
+  };
+
+  function withLegPartner(over: Record<string, any> = {}) {
+    const row = legRow({
+      required_vehicle_count: 2,
+      trip_vehicles_required: 2,
+      pax_planned: 60,
+      no_of_pax: 60,
+      assignment_json: [partnerAssignment],
+      ...over,
+    });
+    const baseQ1 = mockQ1.getMockImplementation();
+    mockQ1.mockImplementation((sql: string, params?: any[]) => {
+      if (String(sql).includes('SELECT tl.*')) return row;
+      return baseQ1?.(sql, params);
+    });
+    return row;
+  }
+
+  function captureTransaction() {
+    const txCalls: Array<{ sql: string; params: any[] }> = [];
+    mockTx.mockImplementation(async (fn: any) => {
+      const client = {
+        query: jest.fn(async (sql: string, params?: any[]) => {
+          txCalls.push({ sql: String(sql), params: params || [] });
+          return { rows: [] };
+        }),
+        queryOne: jest.fn(),
+      };
+      return fn(client);
+    });
+    return txCalls;
+  }
+
+  it('counts a partner row as a filled slot and includes its seats in capacity', async () => {
+    withLegPartner();
+    const txCalls = captureTransaction();
+
+    // 1 regular slot + 1 partner row = 2 of 2 required; 45 + 30 = 75 seats for 60 pax.
+    const result = await assignLegSlots(TID, 'leg-1', {
+      slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }],
+    }, { userId: 'dispatcher-1', roles: ['operations_manager'] });
+
+    expect(result.slots).toBe(1);
+    expect(txCalls).toHaveLength(1);
+  });
+
+  it('preserves partner rows in the assignment delete statement', async () => {
+    withLegPartner();
+    const txCalls = captureTransaction();
+
+    await assignLegSlots(TID, 'leg-1', {
+      slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }],
+    });
+
+    expect(txCalls).toHaveLength(1);
+    const { sql, params } = txCalls[0];
+    expect(sql).toContain('WITH upserted AS');
+    expect(sql).toContain('DELETE FROM trip_leg_assignments');
+    expect(sql).toMatch(/DELETE FROM trip_leg_assignments[\s\S]*partner_vehicle_id IS NULL/);
+    expect(sql).toContain('AND (bus_id IS NULL OR NOT (bus_id = ANY($3::uuid[])))');
+    expect(params[2]).toEqual(['bus-1']);
+  });
+
+  it('counts partner rows toward the too-many-vehicles check', async () => {
+    withLegPartner();
+
+    await expect(
+      assignLegSlots(TID, 'leg-1', {
+        slots: [
+          { slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A },
+          { slotIndex: 1, busId: 'bus-2', driverId: DRIVER_B },
+        ],
+      }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('still rejects a capacity shortfall when partner seats do not cover pax', async () => {
+    withLegPartner({
+      pax_planned: 90,
+      no_of_pax: 90,
+      assignment_json: [{ ...partnerAssignment, capacitySeated: 10 }],
+    });
+
+    // 45 + 10 = 55 seats for 90 pax.
+    await expect(
+      assignLegSlots(TID, 'leg-1', {
+        slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }],
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Seats below pax'),
+    });
+  });
+
+  it('clears own-fleet rows when no regular slots are submitted and partner rows cover the leg', async () => {
+    withLegPartner({
+      required_vehicle_count: 1,
+      trip_vehicles_required: 1,
+      pax_planned: 30,
+      no_of_pax: 30,
+    });
+    const txCalls = captureTransaction();
+
+    const result = await assignLegSlots(TID, 'leg-1', { slots: [] });
+
+    expect(result.slots).toBe(0);
+    expect(txCalls).toHaveLength(1);
+    const { sql, params } = txCalls[0];
+    expect(sql).toContain('DELETE FROM trip_leg_assignments');
+    expect(sql).toContain('partner_vehicle_id IS NULL');
+    expect(sql).not.toContain('INSERT INTO trip_leg_assignments');
+    expect(params).toEqual(['leg-1', TID]);
+  });
+});

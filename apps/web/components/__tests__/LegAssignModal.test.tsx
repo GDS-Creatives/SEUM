@@ -307,3 +307,124 @@ describe("LegAssignModal assignment UX (B13)", () => {
     expect(assignBtn).toBeEnabled();
   });
 });
+
+describe("LegAssignModal partner vehicles (B30)", () => {
+  const legWithPartner = {
+    ...leg,
+    requiredVehicleCount: 2,
+    passengerCount: 50,
+    assignments: [
+      {
+        id: "a1",
+        tripLegId: "leg-1",
+        busId: "bus-53",
+        plateNumber: "STU 9012",
+        capacitySeated: 53,
+        driverId: "d1",
+        driverName: "Ahmed Farouk",
+        isPartner: false,
+      },
+      {
+        id: "a2",
+        tripLegId: "leg-1",
+        busId: null,
+        plateNumber: "TEST 7777",
+        capacitySeated: 30,
+        driverId: null,
+        driverName: "Partner Driver",
+        isPartner: true,
+        partnerCompanyId: "pc-1",
+        partnerCompanyName: "Al Safar Rentals",
+        partnerVehicleId: "pv-1",
+        partnerDriverId: "pd-1",
+        partnerDriverName: "Partner Driver",
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes("/operations/buses/availability")) {
+        return ok([
+          { id: "bus-53", plateNumber: "STU 9012", vehicleType: "Bus", capacitySeated: 53, status: "available" },
+          { id: "bus-45", plateNumber: "XYZ 5678", vehicleType: "Bus", capacitySeated: 45, status: "available" },
+        ]);
+      }
+      if (url.includes("/operations/drivers/availability")) {
+        return ok({
+          drivers: [
+            { id: "d1", name: "Ahmed Farouk", availability: "available", licenseStatus: "valid", medicalStatus: "valid" },
+          ],
+        });
+      }
+      if (url.includes("/operations/trip-legs/")) return ok({});
+      return ok([]);
+    });
+  });
+
+  it("shows the partner vehicle and driver as a filled read-only Partner slot and submits only regular slots", async () => {
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={legWithPartner} />);
+    await screen.findAllByRole("option", { name: /STU 9012/ });
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+
+    // Partner row is rendered with badge, plate, company and driver.
+    expect(screen.getByText("Partner")).toBeInTheDocument();
+    expect(screen.getByText("TEST 7777")).toBeInTheDocument();
+    expect(screen.getByText("Al Safar Rentals")).toBeInTheDocument();
+    expect(screen.getByText("Partner Driver")).toBeInTheDocument();
+
+    // Only the regular slot has bus/driver dropdowns.
+    expect(screen.getAllByRole("combobox")).toHaveLength(2);
+
+    // Partner + regular slot cover 2 of 2 required: no override needed and no
+    // capacity shortfall (53 + 30 = 83 seats for 50 pax).
+    expect(screen.queryByPlaceholderText("Why are not all slots filled?")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Capacity \d+ below 50 passengers/)).not.toBeInTheDocument();
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(assignBtn).toBeEnabled();
+
+    fireEvent.click(assignBtn);
+
+    await waitFor(() => {
+      expect(
+        mockFetch.mock.calls.some((c) => String(c[0]).includes("/operations/trip-legs/leg-1/assign-slots")),
+      ).toBe(true);
+    });
+    const assignCall = mockFetch.mock.calls.find((c) =>
+      String(c[0]).includes("/operations/trip-legs/leg-1/assign-slots"),
+    );
+    const body = JSON.parse(String(assignCall?.[1]?.body));
+    expect(body.slots).toEqual([{ slotIndex: 0, busId: "bus-53", driverId: "d1" }]);
+    expect(body.overrideReason).toBeUndefined();
+  });
+
+  it("submits an empty slot list when the own-fleet slot is removed from a partner leg (B30)", async () => {
+    const onAssigned = vi.fn();
+    render(<LegAssignModal open onClose={() => {}} onAssigned={onAssigned} leg={legWithPartner} />);
+    await screen.findAllByRole("option", { name: /STU 9012/ });
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+
+    // Remove the regular (own-fleet) slot; only the read-only Partner slot remains.
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    // 1 of 2 required filled -> override reason box appears.
+    const override = await screen.findByPlaceholderText("Why are not all slots filled?");
+    fireEvent.change(override, { target: { value: "Partner vehicle covers the leg" } });
+
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(assignBtn).toBeEnabled();
+    fireEvent.click(assignBtn);
+
+    await waitFor(() => {
+      expect(
+        mockFetch.mock.calls.some((c) => String(c[0]).includes("/operations/trip-legs/leg-1/assign-slots")),
+      ).toBe(true);
+    });
+    const assignCall = mockFetch.mock.calls.find((c) =>
+      String(c[0]).includes("/operations/trip-legs/leg-1/assign-slots"),
+    );
+    const body = JSON.parse(String(assignCall?.[1]?.body));
+    expect(body.slots).toEqual([]);
+    expect(body.overrideReason).toBe("Partner vehicle covers the leg");
+  });
+});

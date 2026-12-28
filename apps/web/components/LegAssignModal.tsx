@@ -31,9 +31,38 @@ interface DriverOption {
   medicalLabel?: string | null;
 }
 
+interface PartnerSlotInfo {
+  plateNumber: string;
+  driverName: string | null;
+  companyName: string | null;
+  vehicleType: string | null;
+  capacitySeated: number;
+}
+
 interface SlotState {
   busId: string | null;
   driverId: string | null;
+  partner?: PartnerSlotInfo | null;
+}
+
+function isPartnerSlot(slot: SlotState | undefined): boolean {
+  return !!slot?.partner;
+}
+
+function partnerInfoFromAssignment(a: any): PartnerSlotInfo | null {
+  if (!a) return null;
+  const isPartner = Boolean(
+    a.isPartner ?? a.is_partner ?? a.partnerVehicleId ?? a.partner_vehicle_id
+  );
+  if (!isPartner) return null;
+  return {
+    plateNumber: a.plateNumber || a.plate_number || "",
+    driverName:
+      a.partnerDriverName || a.partner_driver_name || a.driverName || a.driver_name || null,
+    companyName: a.partnerCompanyName || a.partner_company_name || null,
+    vehicleType: a.vehicleType || a.vehicle_type || null,
+    capacitySeated: Number(a.capacitySeated ?? a.capacity_seated ?? 0),
+  };
 }
 
 interface LegAssignModalProps {
@@ -78,9 +107,12 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const [error, setError] = useState("");
 
   const requiredSlots = Math.max(1, Number(leg.requiredVehicleCount || 1));
-  // B13: partial assignments (fewer filled slots than required vehicles) need
-  // an override reason, whether the missing slot is empty or was removed.
-  const filledSlotsCount = slots.filter((s) => !!s.busId && !!s.driverId).length;
+  // B13/B30: partial assignments (fewer filled slots than required vehicles)
+  // need an override reason, whether the missing slot is empty or was removed.
+  // B30: partner (rented) vehicle rows count as filled slots.
+  const filledSlotsCount = slots.filter(
+    (s) => isPartnerSlot(s) || (!!s.busId && !!s.driverId)
+  ).length;
   const needsOverride = filledSlotsCount < requiredSlots;
 
   useEffect(() => {
@@ -104,10 +136,15 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     const newSlots: SlotState[] = [];
     for (let i = 0; i < count; i++) {
       const a = existing[i];
-      newSlots.push({
-        busId: a?.busId || a?.bus_id || null,
-        driverId: a?.driverId || a?.driver_id || null,
-      });
+      const partner = partnerInfoFromAssignment(a);
+      if (partner) {
+        newSlots.push({ busId: null, driverId: null, partner });
+      } else {
+        newSlots.push({
+          busId: a?.busId || a?.bus_id || null,
+          driverId: a?.driverId || a?.driver_id || null,
+        });
+      }
     }
     setSlots(newSlots);
   }
@@ -271,6 +308,19 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   function computeSlotWarnings(slotIndex: number): string[] {
     const w: string[] = [];
     const s = slots[slotIndex];
+    if (isPartnerSlot(s) && s.partner) {
+      const reqType = leg.vehicleType || s.partner.vehicleType;
+      if (reqType && s.partner.vehicleType && !typesMatch(reqType, s.partner.vehicleType)) {
+        w.push(
+          interpolate(t("trips.dispatch.warnVehicleTypeMismatch"), {
+            req: reqType,
+            actual: s.partner.vehicleType,
+          }) ||
+            `Vehicle type mismatch: requires ${reqType}, bus is ${s.partner.vehicleType}`
+        );
+      }
+      return w;
+    }
     if (!s?.busId && !s?.driverId) return w;
 
     const bus = buses.find((b) => b.id === s.busId);
@@ -302,20 +352,25 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     return w;
   }
 
-  /** B13: capacity is checked against the combined seats of all selected buses. */
+  /** B13/B30: capacity is checked against the combined seats of all selected vehicles. */
   function totalSelectedCapacity(): number {
-    const selectedIds = new Set(slots.map((s) => s.busId).filter(Boolean) as string[]);
+    const selectedIds = new Set(
+      slots.filter((s) => !isPartnerSlot(s)).map((s) => s.busId).filter(Boolean) as string[]
+    );
     let total = 0;
     for (const id of selectedIds) {
       const bus = buses.find((b) => b.id === id);
       total += Number(bus?.capacitySeated || 0);
+    }
+    for (const s of slots) {
+      if (s.partner) total += Number(s.partner.capacitySeated || 0);
     }
     return total;
   }
 
   function capacityWarning(): string | null {
     const pax = Number(leg.passengerCount || 0);
-    if (pax <= 0 || !slots.some((s) => !!s.busId)) return null;
+    if (pax <= 0 || !slots.some((s) => isPartnerSlot(s) || !!s.busId)) return null;
     const cap = totalSelectedCapacity();
     if (cap >= pax) return null;
     return interpolate(t("trips.dispatch.warnCapacityShortfall"), { cap, pax });
@@ -333,7 +388,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   }
 
   function removeSlot(index: number) {
-    if (slots.length <= 1) return;
+    if (slots.length <= 1 || isPartnerSlot(slots[index])) return;
     setSlots(slots.filter((_, i) => i !== index));
   }
 
@@ -346,6 +401,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   }
 
   const hardBlocked = slots.some((s) => {
+    if (isPartnerSlot(s)) return false;
     const bus = buses.find((b) => b.id === s.busId);
     const driver = drivers.find((d) => d.id === s.driverId);
     return busBlocked(bus) || driverBlocked(driver);
@@ -404,11 +460,12 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
 
       // B12: a leg may need several buses (e.g. 50 pax on 45-seat buses).
       // Fill empty slots (adding slots up to the suggested set size when needed).
+      // B30: partner slots are read-only and already count as filled.
       const next = slots.map((s) => ({ ...s }));
       let assigned = 0;
       for (const bus of fullPicks) {
-        if (next.some((s) => s.busId === bus.id)) continue;
-        let idx = next.findIndex((s) => !s.busId);
+        if (next.some((s) => !isPartnerSlot(s) && s.busId === bus.id)) continue;
+        let idx = next.findIndex((s) => !isPartnerSlot(s) && !s.busId);
         if (idx < 0) {
           if (next.length >= Math.max(requiredSlots, fullPicks.length)) break;
           next.push({ busId: null, driverId: null });
@@ -418,7 +475,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         assigned++;
       }
 
-      const busFilled = next.filter((s) => s.busId).length;
+      const busFilled = next.filter((s) => isPartnerSlot(s) || !!s.busId).length;
       if (assigned > 0 || busFilled > 0) {
         setSlots(next);
         if (busFilled < requiredSlots) {
@@ -456,13 +513,25 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     e.preventDefault();
     setError("");
 
-    const filledSlots = slots.filter((s) => s.busId && s.driverId);
-    if (filledSlots.length < requiredSlots && !overrideReason.trim()) {
+    // B30: partner rows are read-only and preserved by the backend; submit only
+    // regular bus + driver slots. Partner rows count as filled vehicles.
+    const filledSlots: Array<{ slotIndex: number; busId: string; driverId: string }> = [];
+    slots.forEach((s, index) => {
+      if (isPartnerSlot(s)) return;
+      if (s.busId && s.driverId) {
+        filledSlots.push({ slotIndex: index, busId: s.busId, driverId: s.driverId });
+      }
+    });
+    const totalFilledCount = filledSlots.length + slots.filter(isPartnerSlot).length;
+    if (totalFilledCount < requiredSlots && !overrideReason.trim()) {
       setError(t("trips.dispatch.fillAllSlots"));
       return;
     }
+    // B30: submit even when there are zero own-fleet slots (e.g. the own-fleet
+    // bus was removed from a leg covered by partner vehicles). The backend
+    // deletes the leg's own-fleet rows and preserves the partner rows.
 
-    // Check for duplicate buses or drivers across slots
+    // Check for duplicate buses or drivers across regular slots
     const busIds = filledSlots.map((s) => s.busId);
     const driverIds = filledSlots.map((s) => s.driverId);
     if (new Set(busIds).size !== busIds.length) {
@@ -481,10 +550,10 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
-          slots: filledSlots.map((s, i) => ({
-            slotIndex: i,
-            busId: s.busId!,
-            driverId: s.driverId!,
+          slots: filledSlots.map((s) => ({
+            slotIndex: s.slotIndex,
+            busId: s.busId,
+            driverId: s.driverId,
           })),
           overrideReason: overrideReason.trim() || undefined,
         }),
@@ -573,8 +642,25 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                   <div className={styles.slotHeader}>
                     <span className={styles.slotTitle}>
                       {interpolate(t("trips.dispatch.slot"), { n: i + 1 })}
+                      {slot.partner && (
+                        <span
+                          style={{
+                            marginInlineStart: 6,
+                            padding: "2px 6px",
+                            borderRadius: 999,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            letterSpacing: 0,
+                            textTransform: "none",
+                            background: "var(--color-primary-light, #eef2ff)",
+                            color: "var(--color-primary, #4f46e5)",
+                          }}
+                        >
+                          {t("trips.detail.partnerBadge")}
+                        </span>
+                      )}
                     </span>
-                    {slots.length > 1 && (
+                    {slots.length > 1 && !slot.partner && (
                       <button
                         type="button"
                         onClick={() => removeSlot(i)}
@@ -586,6 +672,33 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                     )}
                   </div>
 
+                  {slot.partner ? (
+                    <div className={styles.slotGrid}>
+                      <div className={styles.field}>
+                        <label className={styles.fieldLabel}>{t("trips.dispatch.colBus")}</label>
+                        <div
+                          className={styles.select}
+                          aria-readonly="true"
+                          style={{ opacity: 1, background: "var(--color-bg-subtle)", cursor: "default" }}
+                        >
+                          {slot.partner.plateNumber}
+                        </div>
+                        {slot.partner.companyName && (
+                          <span className={styles.fieldHint}>{slot.partner.companyName}</span>
+                        )}
+                      </div>
+                      <div className={styles.field}>
+                        <label className={styles.fieldLabel}>{t("trips.dispatch.colDriver")}</label>
+                        <div
+                          className={styles.select}
+                          aria-readonly="true"
+                          style={{ opacity: 1, background: "var(--color-bg-subtle)", cursor: "default" }}
+                        >
+                          {slot.partner.driverName || "—"}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
                   <div className={styles.slotGrid}>
                     <div className={styles.field}>
                       <label className={styles.fieldLabel}>{t("trips.dispatch.colBus")}</label>
@@ -635,6 +748,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                       </select>
                     </div>
                   </div>
+                  )}
 
                   {computeSlotWarnings(i).length > 0 && (
                     <div className={`${styles.alert} ${styles.warn}`}>

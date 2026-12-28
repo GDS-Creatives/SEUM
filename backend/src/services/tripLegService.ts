@@ -469,6 +469,7 @@ function mapLeg(row: LegRow) {
     paxPlanned: row.pax_planned,
     paxActual: row.pax_actual,
     delayReason: row.delay_reason,
+    preDelayStatus: row.pre_delay_status ?? null,
     estimatedAt: row.estimated_at,
     atPickupAt: row.at_pickup_at,
     pickedUpAt: row.picked_up_at,
@@ -2310,10 +2311,22 @@ export async function assignLegSlots(
     throw new ConflictError(`Cannot assign vehicles to a ${leg.trip_status} trip`);
   }
 
+  // B30: partner (rented) vehicle rows live on the same leg with bus_id and
+  // driver_id NULL. They are preserved on save, so count them as filled
+  // vehicles and include their seats in the combined capacity.
+  const partnerAssignments = (leg.assignment_json || [])
+    .map(mapAssignment)
+    .filter((a) => a.isPartner);
+  const partnerCapacity = partnerAssignments.reduce(
+    (sum, a) => sum + Number(a.capacitySeated || 0),
+    0,
+  );
+  const totalVehicles = input.slots.length + partnerAssignments.length;
+
   const required = Number(leg.required_vehicle_count ?? leg.trip_vehicles_required ?? 1);
-  if (input.slots.length < required && !input.overrideReason) {
+  if (totalVehicles < required && !input.overrideReason) {
     throw new ConflictError(
-      `${input.slots.length} of ${required} slots filled — assign every required vehicle or provide an override reason`,
+      `${totalVehicles} of ${required} slots filled — assign every required vehicle or provide an override reason`,
     );
   }
 
@@ -2390,9 +2403,9 @@ export async function assignLegSlots(
   }
 
   // More vehicles than the leg needs are refused unless an override reason is given.
-  if (input.slots.length > required && !input.overrideReason) {
+  if (totalVehicles > required && !input.overrideReason) {
     throw new ConflictError(
-      `This leg needs ${required} vehicle(s) but ${input.slots.length} were selected — remove the extra slot or provide an override reason`,
+      `This leg needs ${required} vehicle(s) but ${totalVehicles} were selected — remove the extra slot or provide an override reason`,
     );
   }
   if (leg.leg_date < todayIso() && !input.overrideReason) {
@@ -2401,10 +2414,13 @@ export async function assignLegSlots(
     );
   }
 
-  // Capacity rule: total seated capacity must cover pax_planned, unless an
-  // override reason is provided (stored per slot and audited).
+  // Capacity rule: total seated capacity (own buses + preserved partner
+  // vehicles) must cover pax_planned, unless an override reason is provided
+  // (stored per slot and audited).
   const paxPlanned = Number(leg.pax_planned ?? leg.no_of_pax ?? 0);
-  const totalCapacity = buses.reduce((s: number, b: any) => s + Number(b.capacity_seated || 0), 0);
+  const totalCapacity =
+    buses.reduce((s: number, b: any) => s + Number(b.capacity_seated || 0), 0) +
+    partnerCapacity;
   if (paxPlanned > 0 && totalCapacity < paxPlanned) {
     const hasOverride = input.slots.some((s) => s.capacityOverrideReason) || !!input.overrideReason;
     if (!hasOverride) {
@@ -2449,12 +2465,25 @@ export async function assignLegSlots(
     }
   }
 
-  // Replace the leg's assignments in one statement. A DELETE CTE followed by
-  // INSERT in the same statement hits the (trip_leg_id, bus_id) unique index:
-  // data-modifying CTEs share one snapshot, so the insert cannot see rows the
-  // delete removed. Upsert the requested buses and delete the rest (including
-  // partner rows whose bus_id is NULL) in a single round-trip instead.
+  // Replace the leg's own-fleet assignments in one statement. A DELETE CTE
+  // followed by INSERT in the same statement hits the (trip_leg_id, bus_id)
+  // unique index: data-modifying CTEs share one snapshot, so the insert cannot
+  // see rows the delete removed. Upsert the requested buses and delete the rest
+  // in a single round-trip instead. B30: partner rows (partner_vehicle_id set,
+  // bus_id NULL) are preserved — only non-partner rows not in the new set are
+  // removed.
   await transaction(async (client) => {
+    if (input.slots.length === 0) {
+      // B30: no own-fleet slots submitted (e.g. every own-fleet bus was removed
+      // and the leg is covered by partner rows, or the leg is cleared) — drop
+      // the leg's own-fleet rows and keep partner (rented) rows untouched.
+      await client.query(
+        `DELETE FROM trip_leg_assignments
+          WHERE trip_leg_id = $1 AND tenant_id = $2 AND partner_vehicle_id IS NULL`,
+        [legId, tenantId],
+      );
+      return;
+    }
     const values: any[] = [legId, tenantId, busIds];
     const rows: string[] = [];
     for (const slot of input.slots) {
@@ -2497,6 +2526,7 @@ export async function assignLegSlots(
        )
        DELETE FROM trip_leg_assignments
         WHERE trip_leg_id = $1 AND tenant_id = $2
+          AND partner_vehicle_id IS NULL
           AND (bus_id IS NULL OR NOT (bus_id = ANY($3::uuid[])))`,
       values,
     );
