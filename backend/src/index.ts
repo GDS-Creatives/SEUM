@@ -48,6 +48,7 @@ import agentRequestRoutes from './routes/agentRequests';
 import communicationRoutes from './routes/communications';
 import gpsRoutes from './routes/gps';
 import vehicleRoutes from './routes/vehicle';
+import dispatchBoardRoutes from './routes/dispatchBoard';
 import liveOperationsRoutes from './routes/liveOperations';
 import vehicleCheckRoutes from './routes/vehicleChecks';
 import uploadRoutes from './routes/uploads';
@@ -118,6 +119,7 @@ app.use('/api/gps', gpsRoutes);
 app.use('/api/v1/gps', gpsRoutes);
 app.use('/api/v1/vehicle', vehicleRoutes);
 app.use('/api/v1/live-operations', liveOperationsRoutes);
+app.use('/api/v1/dispatch-board', dispatchBoardRoutes);
 app.use('/api/v1/vehicle-checks', vehicleCheckRoutes);
 
 app.use(errorHandler);

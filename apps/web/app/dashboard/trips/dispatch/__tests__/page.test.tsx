@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import DailyDispatchPage from "@/app/dashboard/trips/dispatch/page";
+import { dictionaries } from "@/lib/i18n";
+import { dispatchBoardAr, dispatchBoardEn } from "@/lib/i18n/dict.dispatchBoard";
+
+// The orchestrator registers dict.dispatchBoard in dictionaries.ts; mirror that
+// merge here so the page's real `t()` resolves these keys in isolation.
+Object.assign(dictionaries.en, dispatchBoardEn);
+Object.assign(dictionaries.ar, dispatchBoardAr);
 
 const nav = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
@@ -765,5 +772,326 @@ describe("DailyDispatchPage pending assignment approvals (D17)", () => {
     await waitFor(() => {
       expect(within(approvalRow).getByRole("alert").textContent).toContain("Assignment cannot be approved");
     });
+  });
+});
+
+describe("DailyDispatchPage day counters, filters and stats (D22)", () => {
+  function makeBoard(over: Record<string, any> = {}) {
+    return {
+      date: today,
+      now: new Date().toISOString(),
+      timezone: "Asia/Riyadh",
+      counters: { all: 0, unassigned: 0, partly: 0, waitingApproval: 0, conflicts: 0, inProgress: 0, completed: 0 },
+      stats: {
+        totalVehicles: 5, freeVehicles: 2, totalDrivers: 4, freeDrivers: 3,
+        remainingVehicleSlots: 0, remainingDriverSlots: 0, shortVehicles: 0, shortDrivers: 0,
+      },
+      nearestDays: { previous: null, next: null },
+      buses: [],
+      drivers: [],
+      unassignedLegs: [],
+      legs: [],
+      ...over,
+    };
+  }
+
+  function boardResponse(data: any) {
+    return { ok: true, json: () => Promise.resolve({ success: true, data }) };
+  }
+
+  function boardParams(): URLSearchParams[] {
+    return mockFetch.mock.calls
+      .map(([url]) => new URL(String(url)))
+      .filter((url) => url.pathname.endsWith("/dispatch-board"))
+      .map((url) => url.searchParams);
+  }
+
+  function counterLegs() {
+    return [
+      makeLeg({
+        id: "leg-u1", legCode: "LEG-UNASSIGNED", legNo: 1, status: "scheduled", requiredVehicleCount: 1,
+        assignments: [], assignedBusCount: 0, assignedDriverCount: 0, legType: "ziyarah",
+        departureTime: "09:00", arrivalTime: "10:00",
+      }),
+      makeLeg({
+        id: "leg-p1", legCode: "LEG-PARTLY", legNo: 2, status: "scheduled", requiredVehicleCount: 2,
+        assignments: [{ id: "a-p1", busId: "bus-p1", plateNumber: "BUS-11", driverId: "drv-p1", driverName: "Driver P", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "ziyarah",
+        departureTime: "09:00", arrivalTime: "10:00",
+      }),
+      makeLeg({
+        id: "leg-w1", legCode: "LEG-WAITING", legNo: 3, status: "scheduled", requiredVehicleCount: 1,
+        assignments: [{ id: "a-w1", busId: "bus-w1", plateNumber: "BUS-77", driverId: "drv-w1", driverName: "Waiting Driver", approvalStatus: "proposed" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "arrival",
+        departureTime: "09:00", arrivalTime: "10:00",
+      }),
+      makeLeg({
+        id: "leg-c1", legCode: "LEG-CONFLICT-A", legNo: 4, status: "scheduled", requiredVehicleCount: 1,
+        assignments: [{ id: "a-c1", busId: "bus-c", plateNumber: "BUS-CC", driverId: "drv-c1", driverName: "Driver C1", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "ziyarah",
+        departureTime: "10:00", arrivalTime: "12:00",
+      }),
+      makeLeg({
+        id: "leg-c2", legCode: "LEG-CONFLICT-B", legNo: 5, status: "scheduled", requiredVehicleCount: 1,
+        assignments: [{ id: "a-c2", busId: "bus-c", plateNumber: "BUS-CC", driverId: "drv-c2", driverName: "Driver C2", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "departure",
+        departureTime: "11:00", arrivalTime: "13:00",
+      }),
+      makeLeg({
+        id: "leg-r1", legCode: "LEG-RUNNING", legNo: 6, status: "en_route", requiredVehicleCount: 1,
+        assignments: [{ id: "a-r1", busId: "bus-r", plateNumber: "BUS-RR", driverId: "drv-r", driverName: "Driver R", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "ziyarah",
+        departureTime: "08:00", arrivalTime: "09:00",
+      }),
+      makeLeg({
+        id: "leg-d1", legCode: "LEG-DONE", legNo: 7, status: "completed", requiredVehicleCount: 1,
+        assignments: [{ id: "a-d1", busId: "bus-d", plateNumber: "BUS-DD", driverId: "drv-d", driverName: "Driver D", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, legType: "ziyarah",
+        departureTime: "07:00", arrivalTime: "08:00",
+      }),
+    ];
+  }
+
+  it("filters the list when a counter is clicked and the counter numbers match the list", async () => {
+    const board = makeBoard({
+      counters: { all: 7, unassigned: 1, partly: 1, waitingApproval: 1, conflicts: 2, inProgress: 1, completed: 1 },
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse(counterLegs()));
+      return Promise.resolve(emptyResponse());
+    });
+
+    const { container } = render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-UNASSIGNED")).toBeTruthy());
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(7);
+
+    expect(screen.getByRole("button", { name: "All: 7" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Unassigned: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Partly assigned: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Waiting approval: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Conflicts: 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "In progress: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Completed: 1" })).toBeTruthy();
+
+    // One click on Unassigned shows only the unassigned legs of the day.
+    fireEvent.click(screen.getByRole("button", { name: "Unassigned: 1" }));
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-UNASSIGNED")).toBeTruthy();
+    for (const code of ["LEG-PARTLY", "LEG-WAITING", "LEG-CONFLICT-A", "LEG-CONFLICT-B", "LEG-RUNNING", "LEG-DONE"]) {
+      expect(screen.queryByText(code)).toBeNull();
+    }
+    expect(screen.getByRole("button", { name: "Unassigned: 1" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Conflicts: 2" }));
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(2));
+    expect(screen.getByText("LEG-CONFLICT-A")).toBeTruthy();
+    expect(screen.getByText("LEG-CONFLICT-B")).toBeTruthy();
+    expect(screen.queryByText("LEG-UNASSIGNED")).toBeNull();
+
+    const singleMatches: Array<[string, string]> = [
+      ["Partly assigned: 1", "LEG-PARTLY"],
+      ["Waiting approval: 1", "LEG-WAITING"],
+      ["In progress: 1", "LEG-RUNNING"],
+      ["Completed: 1", "LEG-DONE"],
+    ];
+    for (const [name, code] of singleMatches) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+      expect(screen.getByText(code)).toBeTruthy();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "All: 7" }));
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(7));
+  });
+
+  it("filters by leg type, city, agent and searches group, driver and plate", async () => {
+    const legs = [
+      makeLeg({
+        id: "leg-z", legCode: "LEG-ZIY", legNo: 1, status: "assigned", requiredVehicleCount: 1,
+        legType: "ziyarah", routeType: "ziyarah", origin: "Jeddah", destination: "Makkah",
+        agentName: "Agent Alpha", tripNumber: "TR-2026-0001", groupLeader: "Leader One",
+        assignments: [{ id: "a-z", busId: "bus-z", plateNumber: "STU 9012", driverId: "drv-z", driverName: "Mohammed Ali", approvalStatus: "approved" }],
+        assignedBusCount: 1, assignedDriverCount: 1, departureTime: "09:00", arrivalTime: "10:00",
+      }),
+      makeLeg({
+        id: "leg-a", legCode: "LEG-ARR", legNo: 2, status: "scheduled", requiredVehicleCount: 1,
+        legType: "arrival", routeType: "arrival", origin: "Madinah", destination: "Jeddah",
+        agentName: "Agent Beta", tripNumber: "TR-2026-0002",
+        assignments: [], assignedBusCount: 0, assignedDriverCount: 0,
+        departureTime: "10:00", arrivalTime: "11:00",
+      }),
+      makeLeg({
+        id: "leg-d", legCode: "LEG-DEP", legNo: 3, status: "scheduled", requiredVehicleCount: 1,
+        legType: "departure", routeType: "departure", origin: "Makkah", destination: "Taif",
+        agentName: "Agent Alpha", tripNumber: "TR-2026-0003",
+        assignments: [], assignedBusCount: 0, assignedDriverCount: 0,
+        departureTime: "11:00", arrivalTime: "12:00",
+      }),
+    ];
+    const board = makeBoard({
+      legs: [{ legId: "leg-z", legType: "ziyarah", groupNo: "GRP-77" }],
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse(legs));
+      return Promise.resolve(emptyResponse());
+    });
+
+    const { container } = render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-ZIY")).toBeTruthy());
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+
+    // Leg type filter + counters follow the filtered list.
+    fireEvent.change(screen.getByLabelText("Leg type"), { target: { value: "arrival" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ARR")).toBeTruthy();
+    expect(screen.queryByText("LEG-ZIY")).toBeNull();
+    expect(screen.queryByText("LEG-DEP")).toBeNull();
+    expect(screen.getByRole("button", { name: "All: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unassigned: 1" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Leg type"), { target: { value: "" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(3));
+
+    // City filter matches origin OR destination.
+    fireEvent.change(screen.getByLabelText("City"), { target: { value: "Makkah" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(2));
+    expect(screen.getByText("LEG-ZIY")).toBeTruthy();
+    expect(screen.getByText("LEG-DEP")).toBeTruthy();
+    expect(screen.queryByText("LEG-ARR")).toBeNull();
+    fireEvent.change(screen.getByLabelText("City"), { target: { value: "" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(3));
+
+    // Agent filter.
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "Agent Beta" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ARR")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(3));
+
+    // Search by group (merged from board legs), driver name and plate number.
+    const searchInput = screen.getByPlaceholderText("Search by group, driver, plate, trip or leg serial");
+    fireEvent.change(searchInput, { target: { value: "GRP-77" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ZIY")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "Mohammed Ali" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ZIY")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "STU 9012" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ZIY")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "TR-2026-0002" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(1));
+    expect(screen.getByText("LEG-ARR")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    await waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(3));
+    // Search and the new filters are client-side: no extra dispatch refetch.
+    expect(dispatchParams()).toHaveLength(1);
+  });
+
+  it("shows free fleet stats, the shortfall and a link to the timeline board", async () => {
+    const board = makeBoard({
+      stats: {
+        totalVehicles: 5, freeVehicles: 2, totalDrivers: 4, freeDrivers: 3,
+        remainingVehicleSlots: 4, remainingDriverSlots: 5, shortVehicles: 1, shortDrivers: 2,
+      },
+      nearestDays: { previous: "2026-12-20", next: "2026-12-30" },
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    const { container } = render(<DailyDispatchPage />);
+    expect(await screen.findByText("Free vehicles 2 / 5")).toBeTruthy();
+    expect(screen.getByText("Free drivers 3 / 4")).toBeTruthy();
+    const shortfall = screen.getByText("Short 1 vehicles, 2 drivers");
+    expect(shortfall.className).toMatch(/statShortfall/);
+
+    expect(boardParams()).toHaveLength(1);
+    expect(boardParams()[0].get("date")).toBe(today);
+
+    const link = screen.getByRole("link", { name: "Timeline board" });
+    expect(link.getAttribute("href")).toBe(`/dashboard/trips/dispatch/board?date=${today}`);
+
+    // Changing the date range start re-fetches the day board for that day.
+    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]:not([aria-label])');
+    fireEvent.change(dateInputs[0], { target: { value: "2026-12-01" } });
+    await waitFor(() => expect(boardParams().some((p) => p.get("date") === "2026-12-01")).toBe(true));
+  });
+
+  it("hides the shortfall message when free vehicles and drivers cover the day", async () => {
+    const board = makeBoard({
+      stats: {
+        totalVehicles: 3, freeVehicles: 2, totalDrivers: 2, freeDrivers: 2,
+        remainingVehicleSlots: 1, remainingDriverSlots: 1, shortVehicles: 0, shortDrivers: 0,
+      },
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([makeLeg()]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    expect(await screen.findByText("Free vehicles 2 / 3")).toBeTruthy();
+    expect(screen.getByText("Free drivers 2 / 2")).toBeTruthy();
+    expect(screen.queryByText(/Short \d+ vehicles/)).toBeNull();
+  });
+
+  it("shows nearest earlier and later day buttons on an empty day and loads that day", async () => {
+    const board = makeBoard({
+      nearestDays: { previous: "2026-12-20", next: "2026-12-30" },
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    const nearest = await screen.findByTestId("nearest-days");
+    const prevBtn = within(nearest).getByRole("button", { name: /Last day with legs/ });
+    const nextBtn = within(nearest).getByRole("button", { name: /Next day with legs/ });
+    expect(prevBtn.textContent).toContain("Dec 20, 2026");
+    expect(nextBtn.textContent).toContain("Dec 30, 2026");
+
+    fireEvent.click(prevBtn);
+    await waitFor(() => expect(
+      dispatchParams().some((p) => p.get("startDate") === "2026-12-20" && p.get("endDate") === "2026-12-20"),
+    ).toBe(true));
+    await waitFor(() => expect(boardParams().some((p) => p.get("date") === "2026-12-20")).toBe(true));
+  });
+
+  it("keeps the dispatch list working when the board fetch fails", async () => {
+    const leg = makeLeg({ id: "leg-res", legCode: "LEG-RESILIENT", legNo: 1, assignments: [] });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.reject(new Error("board unavailable"));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([leg]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-RESILIENT")).toBeTruthy());
+    expect(screen.queryByTestId("dispatch-stats")).toBeNull();
+    expect(screen.getByRole("button", { name: "All: 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unassigned: 1" })).toBeTruthy();
   });
 });

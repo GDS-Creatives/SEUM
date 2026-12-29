@@ -36,6 +36,7 @@ import { partnersEn, partnersAr } from "./dict.partners";
 import { agentEn, agentAr } from "./dict.agent";
 import { liveOpsEn, liveOpsAr } from "./dict.liveOps";
 import { vehicleCheckEn, vehicleCheckAr } from "./dict.vehicleCheck";
+import { dispatchBoardEn, dispatchBoardAr } from "./dict.dispatchBoard";
 
 const en: Record<string, string> = {
   // ─── Sidebar sections ───
@@ -418,6 +419,7 @@ for (const [english, arabic] of [
   [agentEn, agentAr],
   [liveOpsEn, liveOpsAr],
   [vehicleCheckEn, vehicleCheckAr],
+  [dispatchBoardEn, dispatchBoardAr],
 ] as Array<[Record<string, string>, Record<string, string>]>) {
   Object.assign(dictionaries.en, english);
   Object.assign(dictionaries.ar, arabic);

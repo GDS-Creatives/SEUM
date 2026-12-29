@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus, Sparkles } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
@@ -10,6 +11,16 @@ import DriverCalendarView from "@/components/DriverCalendarView";
 import DispatchPlanModal from "@/components/DispatchPlanModal";
 import { useSocketEvent } from "@/components/SocketProvider";
 import { rangeForView, groupLegsByBus, groupLegsByDay, timelinePosition, type DispatchViewMode } from "./viewUtils";
+import {
+  computeBoardConflictLegIds,
+  countDispatchCounters,
+  isValidIsoDate,
+  matchesCounter,
+  type CounterLeg,
+  type DispatchBoardCounters,
+  type DispatchBoardData,
+  type DispatchCounterKey,
+} from "@/services/dispatchBoard";
 import styles from "./page.module.css";
 
 const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1";
@@ -82,6 +93,8 @@ interface Leg {
   legNo: number | null; legCode: string | null; origin: string; destination: string;
   legDate: string; departureTime: string | null; arrivalTime: string | null;
   routeType: string | null; notes: string | null; status: string;
+  legType?: string | null; groupNo?: string | null; groupLeader?: string | null;
+  pickupAt?: string | null;
   preDelayStatus?: string | null;
   requiredVehicleCount: number | null; vehicleType: string | null;
   passengerCount: number; assignments: any[]; assignedBusCount: number;
@@ -153,9 +166,16 @@ function DailyDispatchPageContent() {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [approvalActionErrors, setApprovalActionErrors] = useState<Record<string, string>>({});
+  // D22: day counters, fleet stats and filters from the dispatch board.
+  const [board, setBoard] = useState<DispatchBoardData | null>(null);
+  const [counterFilter, setCounterFilter] = useState<DispatchCounterKey>("all");
+  const [legTypeFilter, setLegTypeFilter] = useState("");
+  const [cityFilter, setCityFilter] = useState("");
+  const [agentFilter, setAgentFilter] = useState("");
   const legRequestSeq = useRef(0);
   const busRequestSeq = useRef(0);
   const tripLookupSeq = useRef(0);
+  const boardRequestSeq = useRef(0);
   // Day and month views must load the whole visible range; only the week
   // table paginates. The API caps pageSize at 200.
   const pageSize = viewMode === "week" ? 50 : 200;
@@ -209,7 +229,9 @@ function DailyDispatchPageContent() {
     try {
       const token = localStorage.getItem("seum_access_token");
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-      if (search) params.set("search", search);
+      // D22: search is applied client-side over the loaded legs so group no,
+      // driver names and plate numbers match even though the dispatch endpoint
+      // only searches trip/leg serials and routes.
       if (statusFilter) params.set("status", statusFilter);
       if (dateFrom) params.set("startDate", dateFrom);
       if (dateTo) params.set("endDate", dateTo);
@@ -229,7 +251,35 @@ function DailyDispatchPageContent() {
     }
     // D17: refresh pending approvals alongside the legs table.
     void fetchApprovals();
-  }, [page, pageSize, search, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals]);
+  }, [page, pageSize, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals]);
+
+  // D22: day counters, fleet stats and nearest days for the active day (dateFrom).
+  const fetchBoard = useCallback(async () => {
+    const targetDate = isValidIsoDate(dateFrom) ? dateFrom : new Date().toISOString().slice(0, 10);
+    const seq = ++boardRequestSeq.current;
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/dispatch-board?${new URLSearchParams({ date: targetDate })}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (seq !== boardRequestSeq.current) return;
+      const data = json?.success ? json.data : null;
+      if (
+        data && typeof data === "object" && !Array.isArray(data)
+        && Array.isArray(data.legs) && data.counters && data.stats
+      ) {
+        setBoard(data as DispatchBoardData);
+      } else {
+        setBoard(null);
+      }
+    } catch {
+      // Board data is supplementary; a missing board must not break dispatch.
+      if (seq === boardRequestSeq.current) setBoard(null);
+    }
+  }, [dateFrom]);
+
+  useEffect(() => { void fetchBoard(); }, [fetchBoard]);
 
   // Bus availability is per calendar date (the endpoint ignores endDate), so
   // fetch each distinct leg date in view, capped to keep the request count bounded.
@@ -366,6 +416,20 @@ function DailyDispatchPageContent() {
     applyView(viewMode, value);
   }
 
+  // D22: jump to the nearest earlier/later day that has legs (empty-day state).
+  function jumpToDay(day: string) {
+    if (!isValidIsoDate(day)) return;
+    setSelectedDate(day);
+    setDateFrom(day);
+    setDateTo(day);
+    setCounterFilter("all");
+    setLegTypeFilter("");
+    setCityFilter("");
+    setAgentFilter("");
+    setSearch("");
+    setPage(1);
+  }
+
   const handleSearch = () => { setPage(1); fetchLegs(); };
 
   const totalPages = Math.ceil(total / pageSize);
@@ -487,7 +551,7 @@ function DailyDispatchPageContent() {
       });
       const json = await res.json().catch(() => null);
       if (json?.success) {
-        await Promise.all([fetchLegs(), fetchApprovals()]);
+        await Promise.all([fetchLegs(), fetchApprovals(), fetchBoard()]);
       } else {
         setApprovalActionErrors((prev) => ({
           ...prev,
@@ -524,7 +588,7 @@ function DailyDispatchPageContent() {
       if (json?.success) {
         setRejectingId(null);
         setRejectReason("");
-        await Promise.all([fetchLegs(), fetchApprovals()]);
+        await Promise.all([fetchLegs(), fetchApprovals(), fetchBoard()]);
       } else {
         setApprovalActionErrors((prev) => ({
           ...prev,
@@ -631,7 +695,116 @@ function DailyDispatchPageContent() {
     );
   }
 
-  const visibleLegs = tripFilter ? legs.filter((leg) => leg.tripId === tripFilter.tripId) : legs;
+  // D22: enrich the loaded dispatch legs with board metadata (group no, leg type,
+  // exact start/end timing) so day counters and filters use the same rules as the
+  // backend board and always match the visible list.
+  const boardLegById = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const boardLeg of board?.legs || []) map.set(boardLeg.legId, boardLeg);
+    return map;
+  }, [board]);
+
+  const enrichedLegs = useMemo(() => legs.map((leg) => {
+    const boardLeg = boardLegById.get(leg.id);
+    return {
+      ...leg,
+      legType: leg.legType ?? boardLeg?.legType ?? leg.routeType ?? null,
+      groupNo: leg.groupNo ?? boardLeg?.groupNo ?? null,
+      startAt: boardLeg?.startAt ?? null,
+      endAt: boardLeg?.endAt ?? null,
+    };
+  }), [legs, boardLegById]);
+
+  const conflictIds = useMemo(
+    () => computeBoardConflictLegIds(enrichedLegs as unknown as CounterLeg[]),
+    [enrichedLegs],
+  );
+
+  const tripScopedLegs = useMemo(
+    () => (tripFilter ? enrichedLegs.filter((leg) => leg.tripId === tripFilter.tripId) : enrichedLegs),
+    [enrichedLegs, tripFilter],
+  );
+
+  const legTypeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const leg of tripScopedLegs) {
+      const type = (leg.legType || "").trim();
+      if (type) set.add(type);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tripScopedLegs]);
+
+  const cityOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const leg of tripScopedLegs) {
+      if (leg.origin) set.add(leg.origin);
+      if (leg.destination) set.add(leg.destination);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tripScopedLegs]);
+
+  const agentOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const leg of tripScopedLegs) {
+      if (leg.agentName) set.add(leg.agentName);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [tripScopedLegs]);
+
+  const searchTerm = search.trim().toLowerCase();
+  // Counter universe = every active list filter except the counter itself, so
+  // each counter equals the number of rows shown when that counter is clicked.
+  const counterUniverse = useMemo(() => tripScopedLegs.filter((leg) => {
+    if (statusFilter && leg.status !== statusFilter) return false;
+    if (legTypeFilter && (leg.legType || "") !== legTypeFilter) return false;
+    if (cityFilter && leg.origin !== cityFilter && leg.destination !== cityFilter) return false;
+    if (agentFilter && (leg.agentName || "") !== agentFilter) return false;
+    if (searchTerm) {
+      const assignments = leg.assignments || [];
+      const haystack = [
+        leg.legCode,
+        leg.tripNumber,
+        leg.tripTitle,
+        leg.groupNo,
+        leg.groupLeader,
+        leg.agentName,
+        leg.origin,
+        leg.destination,
+        ...assignments.flatMap((a: any) => [
+          a.driverName, a.secondDriverName, a.partnerDriverName,
+          a.plateNumber, a.partnerPlate, a.partnerCompanyName,
+        ]),
+      ].filter(Boolean).join(" ").toLowerCase();
+      if (!haystack.includes(searchTerm)) return false;
+    }
+    return true;
+  }), [tripScopedLegs, statusFilter, legTypeFilter, cityFilter, agentFilter, searchTerm]);
+
+  const counters = useMemo(
+    () => countDispatchCounters(counterUniverse as unknown as CounterLeg[], conflictIds),
+    [counterUniverse, conflictIds],
+  );
+
+  const visibleLegs = useMemo(
+    () => (counterFilter === "all"
+      ? counterUniverse
+      : counterUniverse.filter((leg) => matchesCounter(leg as unknown as CounterLeg, counterFilter, conflictIds))),
+    [counterUniverse, counterFilter, conflictIds],
+  );
+
+  const boardStats = board?.stats || null;
+  const prevNearest = board?.nearestDays?.previous || null;
+  const nextNearest = board?.nearestDays?.next || null;
+  const counterDefs: Array<{ key: DispatchCounterKey; label: string; count: number }> = [
+    { key: "all", label: t("dispatchBoard.counterAll"), count: counters.all },
+    { key: "unassigned", label: t("dispatchBoard.counterUnassigned"), count: counters.unassigned },
+    { key: "partly", label: t("dispatchBoard.counterPartly"), count: counters.partly },
+    { key: "waitingApproval", label: t("dispatchBoard.counterWaitingApproval"), count: counters.waitingApproval },
+    { key: "conflicts", label: t("dispatchBoard.counterConflicts"), count: counters.conflicts },
+    { key: "inProgress", label: t("dispatchBoard.counterInProgress"), count: counters.inProgress },
+    { key: "completed", label: t("dispatchBoard.counterCompleted"), count: counters.completed },
+  ];
+
   const isLegHighlighted = (leg: { id: string; tripId: string }): boolean => {
     if (!tripFilter) return false;
     return tripFilter.legId ? leg.id === tripFilter.legId : leg.tripId === tripFilter.tripId;
@@ -755,9 +928,15 @@ function DailyDispatchPageContent() {
           <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(twoDaysLater); setPage(1); fetchLegs(); }}>
             <Calendar size={12} /> {t("trips.dispatch.today")} +2
           </button>
-          <button className={styles.refreshBtn} onClick={fetchLegs} disabled={loading}>
+          <button className={styles.refreshBtn} onClick={() => { void fetchLegs(); void fetchBoard(); }} disabled={loading}>
             <RefreshCw size={12} />
           </button>
+          <Link
+            href={`/dashboard/trips/dispatch/board?date=${encodeURIComponent(selectedDate)}`}
+            className={styles.secondaryBtn}
+          >
+            {t("dispatchBoard.openBoard")}
+          </Link>
           <button
             className={styles.secondaryBtn}
             onClick={() => setPlanOpen(true)}
@@ -793,6 +972,28 @@ function DailyDispatchPageContent() {
         />
       </div>
 
+      {boardStats && (
+        <div className={styles.statsBar} data-testid="dispatch-stats">
+          <span className={styles.statChip}>
+            {t("dispatchBoard.statsFreeVehicles")
+              .replace("{free}", String(boardStats.freeVehicles))
+              .replace("{total}", String(boardStats.totalVehicles))}
+          </span>
+          <span className={styles.statChip}>
+            {t("dispatchBoard.statsFreeDrivers")
+              .replace("{free}", String(boardStats.freeDrivers))
+              .replace("{total}", String(boardStats.totalDrivers))}
+          </span>
+          {(boardStats.shortVehicles > 0 || boardStats.shortDrivers > 0) && (
+            <span className={styles.statShortfall}>
+              {t("dispatchBoard.statsShortfall")
+                .replace("{vehicles}", String(boardStats.shortVehicles))
+                .replace("{drivers}", String(boardStats.shortDrivers))}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className={styles.controls}>
         <div className={styles.dateWrap}>
           <label className={styles.controlLabel}>{t("trips.dispatch.dateRange")}</label>
@@ -809,15 +1010,86 @@ function DailyDispatchPageContent() {
             ))}
           </select>
         </div>
+        <div className={styles.statusWrap}>
+          <label className={styles.controlLabel}>{t("dispatchBoard.filterLegType")}</label>
+          <select
+            aria-label={t("dispatchBoard.filterLegType")}
+            value={legTypeFilter}
+            onChange={(e) => { setLegTypeFilter(e.target.value); setPage(1); }}
+          >
+            <option value="">{t("dispatchBoard.allLegTypes")}</option>
+            {legTypeOptions.map((type) => (
+              <option key={type} value={type}>{type}</option>
+            ))}
+          </select>
+        </div>
+        <div className={styles.statusWrap}>
+          <label className={styles.controlLabel}>{t("dispatchBoard.filterCity")}</label>
+          <select
+            aria-label={t("dispatchBoard.filterCity")}
+            value={cityFilter}
+            onChange={(e) => { setCityFilter(e.target.value); setPage(1); }}
+          >
+            <option value="">{t("dispatchBoard.allCities")}</option>
+            {cityOptions.map((city) => (
+              <option key={city} value={city}>{city}</option>
+            ))}
+          </select>
+        </div>
+        <div className={styles.statusWrap}>
+          <label className={styles.controlLabel}>{t("dispatchBoard.filterAgent")}</label>
+          <select
+            aria-label={t("dispatchBoard.filterAgent")}
+            value={agentFilter}
+            onChange={(e) => { setAgentFilter(e.target.value); setPage(1); }}
+          >
+            <option value="">{t("dispatchBoard.allAgents")}</option>
+            {agentOptions.map((agent) => (
+              <option key={agent} value={agent}>{agent}</option>
+            ))}
+          </select>
+        </div>
         <div className={styles.searchWrap}>
           <Search size={13} className={styles.searchIcon} />
-          <input className={styles.searchInput} placeholder={t("trips.dispatch.searchPh")} value={search}
-            onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === "Enter" && handleSearch()} />
+          <input className={styles.searchInput} placeholder={t("dispatchBoard.searchPh")} value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }} onKeyDown={(e) => e.key === "Enter" && handleSearch()} />
           <button className={styles.searchBtn} onClick={handleSearch} disabled={loading}>
             {t("common.search") || "Search"}
           </button>
         </div>
       </div>
+
+      <div className={styles.countersRow} role="group" aria-label={t("dispatchBoard.countersLabel")}>
+        {counterDefs.map((counter) => (
+          <button
+            key={counter.key}
+            type="button"
+            className={`${styles.counterChip} ${counterFilter === counter.key ? styles.counterChipActive : ""}`}
+            aria-pressed={counterFilter === counter.key}
+            aria-label={`${counter.label}: ${counter.count}`}
+            onClick={() => { setCounterFilter(counter.key); setPage(1); }}
+          >
+            <span>{counter.label}</span>
+            <span className={styles.counterCount}>{counter.count}</span>
+          </button>
+        ))}
+      </div>
+
+      {!loading && legs.length === 0 && (prevNearest || nextNearest) && (
+        <div className={styles.nearestDays} data-testid="nearest-days">
+          <span className={styles.nearestLabel}>{t("dispatchBoard.emptyDayHint")}</span>
+          {prevNearest && (
+            <button type="button" className={styles.nearestBtn} onClick={() => jumpToDay(prevNearest)}>
+              {t("dispatchBoard.nearestPrevious").replace("{date}", formatDate(`${prevNearest}T12:00:00Z`, lang))}
+            </button>
+          )}
+          {nextNearest && (
+            <button type="button" className={styles.nearestBtn} onClick={() => jumpToDay(nextNearest)}>
+              {t("dispatchBoard.nearestNext").replace("{date}", formatDate(`${nextNearest}T12:00:00Z`, lang))}
+            </button>
+          )}
+        </div>
+      )}
 
       {tripFilter && (
         <div className={styles.filterBanner} role="status">
@@ -1144,7 +1416,7 @@ function DailyDispatchPageContent() {
           open={assignOpen}
           onClose={() => { setAssignOpen(false); setAssignLeg(null); }}
           leg={assignLeg}
-          onAssigned={() => { setAssignOpen(false); setAssignLeg(null); fetchLegs(); }}
+          onAssigned={() => { setAssignOpen(false); setAssignLeg(null); fetchLegs(); void fetchBoard(); }}
         />
       )}
 
