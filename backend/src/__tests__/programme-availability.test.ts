@@ -147,7 +147,7 @@ describe('programme availability — blocked buses', () => {
     expect(leg.vehiclesAvailable).toBe(1);
     expect(leg.vehiclesShort).toBe(1);
     expect(leg.status).toBe('not_available');
-    expect(leg.reason).toContain('Only 1 of 2 vehicles and 3 of 2 drivers are free on');
+    expect(leg.reason).toContain('1 vehicle free (2 needed), 3 drivers free (2 needed) on');
     expect(result.ok).toBe(false);
   });
 });
@@ -329,7 +329,7 @@ describe('programme availability — drivers', () => {
     expect(leg.vehiclesShort).toBe(0);
     expect(leg.driversShort).toBe(1);
     expect(leg.status).toBe('partly_available');
-    expect(leg.reason).toContain('Only 2 of 2 vehicles and 1 of 2 drivers are free on');
+    expect(leg.reason).toContain('2 vehicles free (2 needed), 1 driver free (2 needed) on');
   });
 });
 
@@ -478,7 +478,7 @@ describe('programme availability — same-programme leg accumulation (FIX 9)', (
     expect(second.vehiclesShort).toBe(1);
     expect(second.driversShort).toBe(1);
     expect(second.status).toBe('not_available');
-    expect(second.reason).toContain('Only 1 of 2 vehicles and 1 of 2 drivers are free on');
+    expect(second.reason).toContain('1 vehicle free (2 needed), 1 driver free (2 needed) on');
   });
 
   it('reports reduced but sufficient capacity for a second overlapping leg when the fleet is large enough', async () => {

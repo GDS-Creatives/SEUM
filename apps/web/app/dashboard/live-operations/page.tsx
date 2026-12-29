@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Bus,
@@ -393,6 +393,8 @@ function LegSection({
   lang,
   t,
   warn,
+  action,
+  panel,
 }: {
   title: string;
   rows: LiveOperationRow[];
@@ -401,6 +403,8 @@ function LegSection({
   lang: Lang;
   t: Translate;
   warn?: boolean;
+  action?: ReactNode;
+  panel?: ReactNode;
 }) {
   return (
     <section className={`${styles.section} ${warn ? styles.sectionWarning : ""}`}>
@@ -409,7 +413,9 @@ function LegSection({
         <span className={`${styles.countBadge} ${warn ? styles.countBadgeWarning : ""}`}>
           {formatNumber(rows.length, lang)}
         </span>
+        {action && <div className={styles.sectionAction}>{action}</div>}
       </div>
+      {panel}
       {rows.length === 0 ? (
         <p className={styles.empty}>{emptyText}</p>
       ) : (
@@ -437,6 +443,11 @@ export default function LiveOperationsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [closeReason, setCloseReason] = useState("");
+  const [closing, setClosing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [closeError, setCloseError] = useState("");
   const requestSeq = useRef(0);
 
   const load = useCallback(
@@ -475,6 +486,42 @@ export default function LiveOperationsPage() {
 
   const summary = data?.summary;
   const updatedLabel = lastUpdated ? formatClock(lastUpdated, lang) : null;
+  const notClosedCount = data?.notClosed?.length || 0;
+
+  function openCloseConfirm() {
+    setCloseReason(t("liveOps.closeReasonDefault"));
+    setCloseError("");
+    setNotice("");
+    setShowCloseConfirm(true);
+  }
+
+  async function handleCloseOldLegs() {
+    setClosing(true);
+    setCloseError("");
+    setNotice("");
+    try {
+      const result = await api.post<{ closed: number; legIds: string[] }>(
+        "/live-operations/close-legs",
+        {
+          olderThanDate: selectedDate,
+          reason: closeReason.trim() || t("liveOps.closeReasonDefault"),
+        },
+      );
+      setShowCloseConfirm(false);
+      setNotice(
+        t("liveOps.closedNotice").replace(
+          "{n}",
+          formatNumber(Number(result?.closed) || 0, lang),
+        ),
+      );
+      await load(selectedDate);
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? ` ${err.message}` : "";
+      setCloseError(`${t("liveOps.closeFailed")}${detail}`);
+    } finally {
+      setClosing(false);
+    }
+  }
 
   return (
     <div className={styles.page}>
@@ -518,6 +565,19 @@ export default function LiveOperationsPage() {
         <div className={styles.errorBanner} role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {closeError && (
+        <div className={styles.errorBanner} role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{closeError}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className={styles.noticeBanner} role="status">
+          <span>{notice}</span>
         </div>
       )}
 
@@ -590,6 +650,53 @@ export default function LiveOperationsPage() {
             lang={lang}
             t={t}
             warn
+            action={
+              notClosedCount > 0 ? (
+                <button
+                  type="button"
+                  className={styles.closeOldBtn}
+                  onClick={openCloseConfirm}
+                >
+                  {t("liveOps.closeOld").replace("{n}", formatNumber(notClosedCount, lang))}
+                </button>
+              ) : undefined
+            }
+            panel={
+              notClosedCount > 0 && showCloseConfirm ? (
+                <div className={styles.closeConfirmPanel}>
+                  <p className={styles.closeConfirmText}>
+                    {t("liveOps.closeOldConfirm").replace("{date}", selectedDate)}
+                  </p>
+                  <label className={styles.closeReasonField}>
+                    <span>{t("liveOps.closeReasonLabel")}</span>
+                    <input
+                      className={styles.closeReasonInput}
+                      value={closeReason}
+                      onChange={(event) => setCloseReason(event.target.value)}
+                      maxLength={500}
+                    />
+                  </label>
+                  <div className={styles.closeConfirmActions}>
+                    <button
+                      type="button"
+                      className={styles.closeConfirmBtn}
+                      onClick={handleCloseOldLegs}
+                      disabled={closing}
+                    >
+                      {closing ? t("liveOps.closing") : t("liveOps.closeConfirm")}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.closeCancelBtn}
+                      onClick={() => setShowCloseConfirm(false)}
+                      disabled={closing}
+                    >
+                      {t("liveOps.closeCancel")}
+                    </button>
+                  </div>
+                </div>
+              ) : undefined
+            }
           />
         </>
       )}

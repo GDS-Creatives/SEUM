@@ -453,9 +453,13 @@ function DailyDispatchPageContent() {
     void fetchChangeRequests();
   }, [page, pageSize, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals, fetchChangeRequests]);
 
-  // D22: day counters, fleet stats and nearest days for the active day (dateFrom).
+  // D22/B36: day counters, fleet stats and nearest days for the selected day.
   const fetchBoard = useCallback(async () => {
-    const targetDate = isValidIsoDate(dateFrom) ? dateFrom : new Date().toISOString().slice(0, 10);
+    const targetDate = isValidIsoDate(selectedDate)
+      ? selectedDate
+      : isValidIsoDate(dateFrom)
+        ? dateFrom
+        : new Date().toISOString().slice(0, 10);
     const seq = ++boardRequestSeq.current;
     try {
       const token = localStorage.getItem("seum_access_token");
@@ -477,7 +481,7 @@ function DailyDispatchPageContent() {
       // Board data is supplementary; a missing board must not break dispatch.
       if (seq === boardRequestSeq.current) setBoard(null);
     }
-  }, [dateFrom]);
+  }, [selectedDate, dateFrom]);
 
   useEffect(() => { void fetchBoard(); }, [fetchBoard]);
 
@@ -681,6 +685,7 @@ function DailyDispatchPageContent() {
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         setLegs((prev) => prev.map((l) => l.id === leg.id ? (json.data || { ...l, status: nextStatus }) : l));
+        void fetchBoard();
         return true;
       }
       const message =
@@ -1306,10 +1311,10 @@ function DailyDispatchPageContent() {
           <p className={styles.pageDesc}>{t("trips.dispatch.desc")}</p>
         </div>
         <div className={styles.headerActions}>
-          <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(today); setPage(1); fetchLegs(); }}>
+          <button className={styles.secondaryBtn} onClick={() => { setSelectedDate(today); setDateFrom(today); setDateTo(today); setPage(1); fetchLegs(); }}>
             <Calendar size={12} /> {t("trips.dispatch.today")}
           </button>
-          <button className={styles.secondaryBtn} onClick={() => { setDateFrom(today); setDateTo(twoDaysLater); setPage(1); fetchLegs(); }}>
+          <button className={styles.secondaryBtn} onClick={() => { setSelectedDate(today); setDateFrom(today); setDateTo(twoDaysLater); setPage(1); fetchLegs(); }}>
             <Calendar size={12} /> {t("trips.dispatch.today")} +2
           </button>
           <button className={styles.refreshBtn} onClick={() => { void fetchLegs(); void fetchBoard(); }} disabled={loading}>
@@ -1358,6 +1363,14 @@ function DailyDispatchPageContent() {
 
       {boardStats && (
         <div className={styles.statsBar} data-testid="dispatch-stats">
+          {viewMode !== "day" && (
+            <span className={styles.statsNote} data-testid="stats-day-label">
+              {t("dispatchBoard.statsForDay").replace(
+                "{date}",
+                formatDate(`${isValidIsoDate(selectedDate) ? selectedDate : dateFrom}T12:00:00Z`, lang),
+              )}
+            </span>
+          )}
           <span className={styles.statChip}>
             {t("dispatchBoard.statsFreeVehicles")
               .replace("{free}", String(boardStats.freeVehicles))
@@ -1925,7 +1938,7 @@ function DailyDispatchPageContent() {
         open={planOpen}
         date={selectedDate}
         onClose={() => setPlanOpen(false)}
-        onApproved={() => { setPlanOpen(false); fetchLegs(); }}
+        onApproved={() => { setPlanOpen(false); fetchLegs(); void fetchBoard(); }}
       />
 
       {/* D18: per-leg assignment history timeline */}

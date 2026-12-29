@@ -2,6 +2,7 @@
 const XLSX = require('xlsx');
 import { query, queryOne, pool } from '../db';
 import { ValidationError } from '../utils/errors';
+import { checkDuplicateBooking } from './bookingService';
 
 // ------------------------------------------------------------
 // Template definition
@@ -18,6 +19,10 @@ export const TEMPLATE_HEADERS = [
   'trip_type_requested',
   'total_amount',
   'notes',
+  'group_no',
+  'nusuk_group_no',
+  'arrival_flight',
+  'arrival_date',
 ] as const;
 
 // Human-readable header row for the Excel file (will be normalized on import anyway)
@@ -33,6 +38,10 @@ const DISPLAY_HEADERS = [
   'Trip Type',
   'Price (SAR) *',
   'Notes',
+  'Group No',
+  'Nusuk Group No',
+  'Arrival Flight',
+  'Arrival Date (YYYY-MM-DD)',
 ];
 
 const EXAMPLE_ROW = [
@@ -47,6 +56,10 @@ const EXAMPLE_ROW = [
   'charter',
   '2500',
   'Group transfer — 25 pax',
+  '',
+  '',
+  '',
+  '',
 ];
 
 // Column mapping: normalized header -> canonical field
@@ -109,6 +122,16 @@ const HEADER_ALIASES: Record<string, typeof TEMPLATE_HEADERS[number]> = {
   'special_requirements': 'notes',
   'remarks': 'notes',
   'requirements': 'notes',
+  // B35 — optional duplicate-check columns
+  'group_no': 'group_no',
+  'group_number': 'group_no',
+  'nusuk_group_no': 'nusuk_group_no',
+  'nusuk_no': 'nusuk_group_no',
+  'nusuk_group_number': 'nusuk_group_no',
+  'arrival_flight': 'arrival_flight',
+  'arrival_flight_no': 'arrival_flight',
+  'arrival_flight_number': 'arrival_flight',
+  'arrival_date': 'arrival_date',
 };
 
 function normalizeHeader(raw: string): string {
@@ -185,7 +208,8 @@ function parseExcelDateValue(value: any): string | null {
 
 function isValidDateISO(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const d = new Date(value + 'T00:00:00');
+  // Parse as UTC so calendar components don't shift in non-UTC local timezones.
+  const d = new Date(value + 'T00:00:00Z');
   if (isNaN(d.getTime())) return false;
   // Verify components not rolled over (e.g., 2026-13-40)
   const [y, m, day] = value.split('-').map(Number);
@@ -236,6 +260,13 @@ export interface ImportRowError {
   value: any;
 }
 
+export interface ImportDuplicateRow {
+  row: number;
+  bookingId: string;
+  bookingReference: string;
+  reasons: string[];
+}
+
 export interface ImportValidationResult {
   success: boolean;
   totalRows: number;
@@ -243,6 +274,7 @@ export interface ImportValidationResult {
   errors: ImportRowError[];
   created?: { bookingReference: string; row: number; customerName: string }[];
   createdCount?: number;
+  duplicates?: ImportDuplicateRow[];
 }
 
 async function nextBookingReference(tenantId: string): Promise<string> {
@@ -278,6 +310,10 @@ export function generateTemplateBuffer(): Buffer {
     { wch: 14 }, // trip type
     { wch: 14 }, // price
     { wch: 24 }, // notes
+    { wch: 16 }, // group no
+    { wch: 18 }, // nusuk group no
+    { wch: 16 }, // arrival flight
+    { wch: 20 }, // arrival date
   ];
   // Freeze header row
   (ws as any)['!freeze'] = { xSplit: 0, ySplit: 1 };
@@ -311,6 +347,10 @@ export function generateTemplateBuffer(): Buffer {
     ['Trip Type', 'single | round | charter | shuttle etc.'],
     ['Price (SAR) *', 'Total price / quotation'],
     ['Notes', 'Special requirements / optional'],
+    ['Group No', 'Optional — duplicate check (same agent + group number)'],
+    ['Nusuk Group No', 'Optional — duplicate check (same agent + Nusuk group number)'],
+    ['Arrival Flight', 'Optional — flight number, e.g. SV 811 (with Arrival Date)'],
+    ['Arrival Date (YYYY-MM-DD)', 'Optional — arrival flight date for duplicate check'],
   ];
   const ws2 = XLSX.utils.aoa_to_sheet(instr);
   (ws2 as any)['!cols'] = [{ wch: 22 }, { wch: 80 }];
@@ -391,6 +431,10 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
     totalAmount: number;
     notes: string;
     matchedCustomerId?: string;
+    groupNo: string;
+    nusukGroupNo: string;
+    arrivalFlight: string;
+    arrivalDate: string | null;
   }[] = [];
 
   // Iterate data rows (Excel row number = index+1)
@@ -420,6 +464,10 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
     const tripTypeRaw = get('trip_type_requested');
     const totalRaw = get('total_amount');
     const notes = get('notes');
+    const groupNo = get('group_no');
+    const nusukGroupNo = get('nusuk_group_no');
+    const arrivalFlight = get('arrival_flight');
+    const arrivalDateRaw = get('arrival_date');
 
     const rowErrors: ImportRowError[] = [];
     const push = (field: string, column: string, msg: string, val: any) => {
@@ -467,6 +515,17 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
         push('requested_date', 'requested_date', 'Date must be YYYY-MM-DD (e.g., 2026-09-15)', requestedDateRaw);
       } else {
         requestedDate = parsed;
+      }
+    }
+
+    // Optional arrival date (duplicate check)
+    let arrivalDate: string | null = null;
+    if (arrivalDateRaw) {
+      const parsed = parseExcelDateValue(arrivalDateRaw);
+      if (!parsed || !isValidDateISO(parsed)) {
+        push('arrival_date', 'arrival_date', 'Arrival date must be YYYY-MM-DD (e.g., 2026-09-15)', arrivalDateRaw);
+      } else {
+        arrivalDate = parsed;
       }
     }
 
@@ -543,6 +602,10 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
         totalAmount: totalAmount!,
         notes,
         matchedCustomerId: matchedCustomerId!,
+        groupNo,
+        nusukGroupNo,
+        arrivalFlight,
+        arrivalDate,
       });
     }
   }
@@ -572,70 +635,105 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
     };
   }
 
+  // B35 — duplicate check (same agent + group/Nusuk number or arrival flight+date).
+  // Matching rows are skipped and reported; the rest are created normally.
+  const duplicates: ImportDuplicateRow[] = [];
+  const toCreate: typeof validParsed = [];
+  for (const rec of validParsed) {
+    const hasDuplicateFields = !!(rec.groupNo || rec.nusukGroupNo || (rec.arrivalFlight && rec.arrivalDate));
+    if (hasDuplicateFields && rec.matchedCustomerId) {
+      try {
+        const check = await checkDuplicateBooking(tenantId, {
+          customerId: rec.matchedCustomerId,
+          groupNo: rec.groupNo || null,
+          nusukGroupNo: rec.nusukGroupNo || null,
+          arrivalFlight: rec.arrivalFlight || null,
+          arrivalDate: rec.arrivalDate || null,
+        });
+        if (check.duplicates.length > 0) {
+          for (const dup of check.duplicates) {
+            duplicates.push({
+              row: rec.rowNumber,
+              bookingId: dup.bookingId,
+              bookingReference: dup.bookingReference,
+              reasons: dup.reasons,
+            });
+          }
+          continue;
+        }
+      } catch {
+        // Duplicate check is advisory — never block a valid import if it fails.
+      }
+    }
+    toCreate.push(rec);
+  }
+
   // Fail-safe: file has errors already handled. Now batch create inside transaction.
   // We use sequential inserts to generate references correctly (reference generation reads max).
   // Wrap in transaction for atomicity.
   const created: { bookingReference: string; row: number; customerName: string }[] = [];
 
-  // Use transaction for atomic batch insert
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    for (const rec of validParsed) {
-      const reference = await (async (): Promise<string> => {
-        const prefix = 'BK';
-        const year = new Date().getFullYear();
-        const lastRes = await client.query(
-          `SELECT booking_reference FROM bookings WHERE tenant_id = $1 AND booking_reference LIKE $2 ORDER BY booking_reference DESC LIMIT 1`,
-          [tenantId, `${prefix}-${year}-%`]
+  if (toCreate.length > 0) {
+    // Use transaction for atomic batch insert
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const rec of toCreate) {
+        const reference = await (async (): Promise<string> => {
+          const prefix = 'BK';
+          const year = new Date().getFullYear();
+          const lastRes = await client.query(
+            `SELECT booking_reference FROM bookings WHERE tenant_id = $1 AND booking_reference LIKE $2 ORDER BY booking_reference DESC LIMIT 1`,
+            [tenantId, `${prefix}-${year}-%`]
+          );
+          let seq = 1;
+          if (lastRes.rows[0]) {
+            const parts = lastRes.rows[0].booking_reference.split('-');
+            seq = parseInt(parts[parts.length - 1], 10) + 1;
+            if (isNaN(seq)) seq = 1;
+          } else if (created.length > 0) {
+            // Fallback to in-memory seq if DB still returns same because inserts not committed? But within tx, lastRes will include uncommitted rows? So it should increment.
+            seq = created.length + 1;
+          }
+          return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
+        })();
+
+        // Insert booking
+        const insertRes = await client.query(
+          `INSERT INTO bookings (tenant_id, customer_id, trip_id, booking_reference, number_of_passengers, seat_numbers, total_amount, paid_amount, balance, status, booking_date, payment_status, notes, channel, pickup_location, destination_location, requested_date, requested_time, trip_type_requested)
+           VALUES ($1,$2,NULL,$3,$4,'{}',$5,0,$5,'pending_approval',NOW(),'unpaid',$6,'excel',$7,$8,$9,$10,$11) RETURNING id, booking_reference`,
+          [
+            tenantId,
+            rec.matchedCustomerId,
+            reference,
+            rec.pax,
+            rec.totalAmount,
+            rec.notes || null,
+            rec.pickup,
+            rec.destination,
+            rec.requestedDate,
+            rec.requestedTime,
+            rec.tripType || null,
+          ]
         );
-        let seq = 1;
-        if (lastRes.rows[0]) {
-          const parts = lastRes.rows[0].booking_reference.split('-');
-          seq = parseInt(parts[parts.length - 1], 10) + 1;
-          if (isNaN(seq)) seq = 1;
-        } else if (created.length > 0) {
-          // Fallback to in-memory seq if DB still returns same because inserts not committed? But within tx, lastRes will include uncommitted rows? So it should increment.
-          seq = created.length + 1;
-        }
-        return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
-      })();
+        const bookingId = insertRes.rows[0].id;
+        const bookingRef = insertRes.rows[0].booking_reference;
 
-      // Insert booking
-      const insertRes = await client.query(
-        `INSERT INTO bookings (tenant_id, customer_id, trip_id, booking_reference, number_of_passengers, seat_numbers, total_amount, paid_amount, balance, status, booking_date, payment_status, notes, channel, pickup_location, destination_location, requested_date, requested_time, trip_type_requested)
-         VALUES ($1,$2,NULL,$3,$4,'{}',$5,0,$5,'pending_approval',NOW(),'unpaid',$6,'excel',$7,$8,$9,$10,$11) RETURNING id, booking_reference`,
-        [
-          tenantId,
-          rec.matchedCustomerId,
-          reference,
-          rec.pax,
-          rec.totalAmount,
-          rec.notes || null,
-          rec.pickup,
-          rec.destination,
-          rec.requestedDate,
-          rec.requestedTime,
-          rec.tripType || null,
-        ]
-      );
-      const bookingId = insertRes.rows[0].id;
-      const bookingRef = insertRes.rows[0].booking_reference;
+        await client.query(
+          `INSERT INTO booking_status_history (tenant_id, booking_id, from_status, to_status, changed_by, notes)
+           VALUES ($1,$2,NULL,'pending_approval',$3,'Excel import')`,
+          [tenantId, bookingId, userId]
+        );
 
-      await client.query(
-        `INSERT INTO booking_status_history (tenant_id, booking_id, from_status, to_status, changed_by, notes)
-         VALUES ($1,$2,NULL,'pending_approval',$3,'Excel import')`,
-        [tenantId, bookingId, userId]
-      );
-
-      created.push({ bookingReference: bookingRef, row: rec.rowNumber, customerName: rec.customerName });
+        created.push({ bookingReference: bookingRef, row: rec.rowNumber, customerName: rec.customerName });
+      }
+      await client.query('COMMIT');
+    } catch (err: any) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    await client.query('COMMIT');
-  } catch (err: any) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
   }
 
   return {
@@ -645,5 +743,6 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
     errors: [],
     created,
     createdCount: created.length,
+    duplicates,
   };
 }

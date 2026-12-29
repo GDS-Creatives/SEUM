@@ -614,7 +614,11 @@ jest.mock('../utils/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('../services/notificationService', () => ({ createNotification: jest.fn() }));
-jest.mock('../services/emailService', () => ({ sendEmail: jest.fn(), sendEmailAsync: jest.fn() }));
+jest.mock('../services/emailService', () => ({
+  sendEmail: jest.fn(),
+  sendEmailDetailed: jest.fn(),
+  sendEmailAsync: jest.fn(),
+}));
 jest.mock('../services/companySettingsService', () => ({ getTripSettings: jest.fn() }));
 jest.mock('../services/agentPortalService', () => ({ getAgentContext: jest.fn() }));
 
@@ -625,19 +629,19 @@ const docService = require('../services/legDocumentService');
 const msgService = require('../services/legMessageService');
 const legDocumentController = require('../controllers/legDocumentController');
 const mockCreateNotification = require('../services/notificationService').createNotification as jest.Mock;
-const mockSendEmail = require('../services/emailService').sendEmail as jest.Mock;
+const mockSendEmailDetailed = require('../services/emailService').sendEmailDetailed as jest.Mock;
 const mockGetTripSettings = require('../services/companySettingsService').getTripSettings as jest.Mock;
 const mockGetAgentContext = require('../services/agentPortalService').getAgentContext as jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockCreateNotification.mockReset();
-  mockSendEmail.mockReset();
+  mockSendEmailDetailed.mockReset();
   mockGetTripSettings.mockReset();
   mockGetAgentContext.mockReset();
   resetState();
   mockCreateNotification.mockResolvedValue(true);
-  mockSendEmail.mockResolvedValue(true);
+  mockSendEmailDetailed.mockResolvedValue({ ok: true });
   mockGetTripSettings.mockResolvedValue({
     sellerLegalName: 'SEUM Transport Co',
     sellerLogoUrl: null,
@@ -737,6 +741,67 @@ describe('buildWorkOrderSnapshot', () => {
     }
   });
 
+  it('enriches missing flight number/airline/terminal from trip.flights matching the landing date+time', async () => {
+    mockState.legTrip = makeWorkOrderRow({
+      leg_date: '2027-01-10',
+      departure_time: '11:00:00',
+      pickup_at: '2027-01-10T08:00:00.000Z',
+      flight_number: null,
+      flight_airline: null,
+      flight_terminal: null,
+      landing_time: '2027-01-10T06:00:00.000Z', // 09:00 Asia/Riyadh
+      trip_flights: [
+        { flightNo: 'SV 999', airline: 'Other', date: '2027-01-11', time: '09:00', flightType: 'arrival' },
+        {
+          flightNo: 'SV 811',
+          airline: 'Saudia',
+          date: '2027-01-10',
+          time: '09:00',
+          from: 'Cairo',
+          to: 'Jeddah',
+          flightType: 'arrival',
+          terminal: '1',
+        },
+      ],
+      booking_flights: [],
+    });
+
+    const snapshot = await docService.buildWorkOrderSnapshot(TID, LEG_ID);
+
+    expect(snapshot.flightNumber).toBe('SV 811');
+    expect(snapshot.flightAirline).toBe('Saudia');
+    expect(snapshot.flightTerminal).toBe('1');
+    expect(snapshot.landingTime).toBe('2027-01-10T06:00:00.000Z');
+    expect(snapshot.departureTime).toBe('11:00');
+  });
+
+  it('falls back to booking.flights and prefers an arrival flight over a departure flight', async () => {
+    mockState.legTrip = makeWorkOrderRow({
+      leg_date: '2027-01-10',
+      flight_number: null,
+      flight_airline: null,
+      flight_terminal: null,
+      landing_time: '2027-01-10T06:00:00.000Z',
+      trip_flights: [],
+      booking_flights: [
+        { flightNo: 'SV 1', airline: 'Departure Air', date: '2027-01-10', time: '09:00', flightType: 'departure' },
+        {
+          flightNo: 'SV 811',
+          airline: 'Saudia',
+          date: '2027-01-10',
+          time: '09:00',
+          flightType: 'arrival',
+          terminal: '3',
+        },
+      ],
+    });
+
+    const snapshot = await docService.buildWorkOrderSnapshot(TID, LEG_ID);
+    expect(snapshot.flightNumber).toBe('SV 811');
+    expect(snapshot.flightAirline).toBe('Saudia');
+    expect(snapshot.flightTerminal).toBe('3');
+  });
+
   it('throws 404 when the leg does not exist', async () => {
     mockState.legTrip = null;
     await expect(docService.buildWorkOrderSnapshot(TID, 'missing-leg')).rejects.toMatchObject({
@@ -806,6 +871,78 @@ describe('buildProgrammeConfirmationSnapshot', () => {
     for (const forbidden of ['price', 'cost', 'selling', 'amount', 'currency']) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+
+  it('B32 derives scheduledDate/scheduledStartTime from the earliest non-cancelled leg', async () => {
+    mockState.tripRow = makeTripRow({
+      scheduled_date: '2026-12-20',
+      scheduled_start_time: '08:00:00',
+    });
+    mockState.tripLegs = [
+      makeProgrammeLegRow({
+        id: 'leg-cancelled',
+        leg_no: 1,
+        leg_code: 'TR-2026-0035-S1',
+        leg_date: '2026-12-19',
+        departure_time: '07:00:00',
+        status: 'cancelled',
+      }),
+      makeProgrammeLegRow({
+        id: 'leg-1',
+        leg_no: 2,
+        leg_code: 'TR-2026-0035-S2',
+        leg_date: '2026-12-20',
+        departure_time: '11:00:00',
+        status: 'scheduled',
+      }),
+      makeProgrammeLegRow({
+        id: 'leg-2',
+        leg_no: 3,
+        leg_code: 'TR-2026-0035-S3',
+        leg_date: '2026-12-21',
+        departure_time: '09:00:00',
+        status: 'scheduled',
+      }),
+    ];
+
+    const snapshot = await docService.buildProgrammeConfirmationSnapshot(TID, TRIP_ID);
+    expect(snapshot.scheduledDate).toBe('2026-12-20');
+    expect(snapshot.scheduledStartTime).toBe('11:00');
+  });
+
+  it('enriches leg flight fields from trip/booking flights when the leg row is missing them', async () => {
+    mockState.tripRow = makeTripRow({
+      flights: [
+        {
+          flightNo: 'SV 811',
+          airline: 'Saudia',
+          date: '2027-01-10',
+          time: '09:00',
+          flightType: 'arrival',
+          terminal: '2',
+        },
+      ],
+    });
+    mockState.tripLegs = [
+      makeProgrammeLegRow({
+        leg_date: '2027-01-10',
+        departure_time: '11:00:00',
+        flight_number: null,
+        flight_airline: null,
+        flight_terminal: null,
+        landing_time: '2027-01-10T06:00:00.000Z',
+      }),
+    ];
+
+    const snapshot = await docService.buildProgrammeConfirmationSnapshot(TID, TRIP_ID);
+    expect(snapshot.legs[0]).toMatchObject({
+      legDate: '2027-01-10',
+      departureTime: '11:00',
+      flightNumber: 'SV 811',
+      flightAirline: 'Saudia',
+      flightTerminal: '2',
+    });
+    expect(snapshot.scheduledStartTime).toBe('11:00');
   });
 
   it('throws 404 when the trip does not exist', async () => {
@@ -967,6 +1104,24 @@ describe('PDF generation', () => {
     const pdf2 = await docService.generateProgrammeConfirmationPdf(TID, TRIP_ID);
     expect(pdf2.subarray(0, 5).toString()).toBe('%PDF-');
     expect(mockState.docs.map((d: any) => d.version).sort()).toEqual([1, 2]);
+  });
+
+  it('B39 renders arrows and Arabic names with the bundled Amiri fonts', async () => {
+    mockState.legTrip = makeWorkOrderRow({
+      origin: 'جدة',
+      destination: 'مكة',
+      group_leader: 'أحمد علي',
+      pickup_point: 'صالة 1',
+    });
+    mockState.passengers = [
+      { trip_id: TRIP_ID, passenger_name: 'محمد عبدالله', seat_number: '1' },
+    ];
+
+    const pdf = await docService.generateWorkOrderPdf(TID, LEG_ID);
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(pdf.length).toBeGreaterThan(1000);
+    // The bundled font files are embedded rather than falling back to Helvetica.
+    expect(pdf.toString('latin1')).not.toContain('/BaseFont /Helvetica');
   });
 });
 
@@ -1273,8 +1428,8 @@ describe('notifyLegEvent', () => {
     expect(result.sent).toHaveLength(2);
     expect(result.failed).toBe(0);
     expect(mockCreateNotification).toHaveBeenCalledTimes(1); // driver only
-    expect(mockSendEmail).toHaveBeenCalledTimes(1);
-    expect(mockSendEmail).toHaveBeenCalledWith(
+    expect(mockSendEmailDetailed).toHaveBeenCalledTimes(1);
+    expect(mockSendEmailDetailed).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'agent@example.com',
         subject: 'Your leg TR-2026-0035-S1 is confirmed',
@@ -1287,12 +1442,23 @@ describe('notifyLegEvent', () => {
       }),
     );
     // The agent's email carries the agent-scoped PDF link, never the office one.
-    const agentEmail = mockSendEmail.mock.calls[0][0];
+    const agentEmail = mockSendEmailDetailed.mock.calls[0][0];
     expect(agentEmail.bodyHtml).toContain(
       `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
     );
     expect(agentEmail.bodyHtml).not.toContain('/api/v1/leg-documents/trips/');
     expect(agentEmail.bodyHtml).not.toContain('/api/v1/leg-documents/legs/');
+    // The programme confirmation PDF is attached to the email itself.
+    expect(agentEmail.attachments).toEqual([
+      expect.objectContaining({
+        filename: 'programme-confirmation-TR-2026-0035-v1.pdf',
+        contentType: 'application/pdf',
+        content: expect.any(Buffer),
+      }),
+    ]);
+    const attachedPdf = agentEmail.attachments[0].content as Buffer;
+    expect(attachedPdf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(attachedPdf.length).toBeGreaterThan(500);
     const agentLog = result.sent.find((m: any) => m.recipientType === 'agent');
     expect(agentLog).toMatchObject({
       recipientKey: `customer:${AGENT_ID}`,
@@ -1308,9 +1474,12 @@ describe('notifyLegEvent', () => {
     expect(agentLog.payload.pdfUrl).toBeUndefined();
   });
 
-  it('records an email delivery failure without throwing', async () => {
+  it('records the real provider error when email delivery fails without throwing', async () => {
     mockState.users = mockState.users.filter((u: any) => u.agent_id !== AGENT_ID);
-    mockSendEmail.mockResolvedValueOnce(false);
+    mockSendEmailDetailed.mockResolvedValueOnce({
+      ok: false,
+      error: 'SMTP 535 5.7.8 Authentication failed',
+    });
 
     const result = await msgService.notifyLegEvent(TID, {
       legId: LEG_ID,
@@ -1322,7 +1491,7 @@ describe('notifyLegEvent', () => {
     const agentRow = mockState.logs.find((l: any) => l.recipient_type === 'agent');
     expect(agentRow.channel).toBe('email');
     expect(agentRow.status).toBe('failed');
-    expect(agentRow.error).toBe('Email delivery failed');
+    expect(agentRow.error).toBe('SMTP 535 5.7.8 Authentication failed');
   });
 
   it('handles a missing agent and a driver without a user account gracefully', async () => {
@@ -1354,7 +1523,7 @@ describe('notifyLegEvent', () => {
     expect(result.failed).toBe(0);
     expect(mockState.logs).toHaveLength(0);
     expect(mockCreateNotification).not.toHaveBeenCalled();
-    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(mockSendEmailDetailed).not.toHaveBeenCalled();
   });
 
   it('returns skipped when the leg or trip is missing', async () => {
@@ -1415,7 +1584,7 @@ describe('notifyLegEvent', () => {
       status: 'sent',
       error: null,
     });
-    expect(mockSendEmail).not.toHaveBeenCalled();
+    expect(mockSendEmailDetailed).not.toHaveBeenCalled();
   });
 });
 
@@ -1560,33 +1729,46 @@ describe('resendLegMessage', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
-  it('resends an email to a customer recipient and updates the log', async () => {
+  it('resends an email to a customer recipient with the PDF attached and flips failed to sent', async () => {
     mockState.users = mockState.users.filter((u: any) => u.agent_id !== AGENT_ID);
-    mockSendEmail.mockResolvedValueOnce(false);
+    mockSendEmailDetailed.mockResolvedValueOnce({
+      ok: false,
+      error: 'SMTP credentials not configured (SMTP_USER / SMTP_PASS missing on server)',
+    });
 
     const first = await msgService.notifyLegEvent(TID, { legId: LEG_ID, eventType: 'leg_cancelled' });
     expect(first.failed).toBe(1);
     const agentFailed = mockState.logs.find((l: any) => l.recipient_type === 'agent');
     expect(agentFailed.status).toBe('failed');
-    expect(agentFailed.error).toBe('Email delivery failed');
+    expect(agentFailed.error).toBe(
+      'SMTP credentials not configured (SMTP_USER / SMTP_PASS missing on server)',
+    );
     expect(agentFailed.channel).toBe('email');
 
-    mockSendEmail.mockClear();
-    mockSendEmail.mockResolvedValueOnce(true);
+    mockSendEmailDetailed.mockClear();
+    mockSendEmailDetailed.mockResolvedValueOnce({ ok: true });
     const resent = await msgService.resendLegMessage(TID, agentFailed.id, 'manager-1');
     expect(resent.status).toBe('sent');
     expect(resent.error).toBeNull();
     expect(resent.attempts).toBe(2);
-    expect(mockSendEmail).toHaveBeenCalledWith(
+    expect(mockSendEmailDetailed).toHaveBeenCalledWith(
       expect.objectContaining({
         to: 'agent@example.com',
         subject: 'Leg TR-2026-0035-S1 was cancelled',
+        attachments: [
+          expect.objectContaining({
+            filename: 'programme-confirmation-TR-2026-0035-v1.pdf',
+            contentType: 'application/pdf',
+            content: expect.any(Buffer),
+          }),
+        ],
       }),
     );
-    const resentEmail = mockSendEmail.mock.calls[0][0];
+    const resentEmail = mockSendEmailDetailed.mock.calls[0][0];
     expect(resentEmail.bodyHtml).toContain(
       `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
     );
+    expect((resentEmail.attachments[0].content as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
     expect(resent.payload.confirmationPdfUrl).toBe(
       `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
     );

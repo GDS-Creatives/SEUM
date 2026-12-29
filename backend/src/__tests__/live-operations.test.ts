@@ -1,11 +1,13 @@
-jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn() }));
+jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn(), transaction: jest.fn() }));
 
-import { query } from '../db';
+import { query, transaction } from '../db';
 import { ValidationError } from '../utils/errors';
 import {
+  DEFAULT_CLOSE_OLD_LEGS_REASON,
   NOT_CLOSED_LIMIT,
   RIYADH_TIMEZONE,
   classifyRiyadhTime,
+  closeOldLegs,
   getLiveOperations,
   isValidIsoDate,
   normalizeTimeString,
@@ -14,6 +16,7 @@ import {
 } from '../services/liveOperationsService';
 
 const mockQ = query as jest.Mock;
+const mockTx = transaction as jest.Mock;
 const TID = 'tenant-1';
 // 09:00 UTC = 12:00 Riyadh on Tuesday 29 Dec 2026.
 const NOW = new Date('2026-12-29T09:00:00Z');
@@ -967,5 +970,185 @@ describe('D25 getLiveOperations', () => {
   it('keeps the not-closed date helper sane across month boundaries', () => {
     expect(isoDayFrom('2026-11-01', 50)).toBe('2026-12-21');
     expect(NOT_CLOSED_LIMIT).toBe(50);
+  });
+});
+
+// ─── B39 bulk close old legs ───
+
+interface TxCall {
+  sql: string;
+  params: any[];
+}
+
+function setupCloseMocks(opts: {
+  targets: Array<{ id: string }>;
+  assignments?: any[];
+} = { targets: [{ id: 'leg-old-1' }, { id: 'leg-old-2' }] }) {
+  const txCalls: TxCall[] = [];
+  mockQ.mockImplementation((sql: string) => {
+    const s = String(sql);
+    if (s.includes('FROM trip_legs tl')) return Promise.resolve(opts.targets);
+    return Promise.resolve([]);
+  });
+  mockTx.mockImplementation(async (fn: any) => {
+    const client = {
+      query: jest.fn(async (sql: string, params: any[] = []) => {
+        txCalls.push({ sql: String(sql), params });
+        if (String(sql).includes('UPDATE trip_legs')) {
+          return { rows: opts.targets.slice() };
+        }
+        if (String(sql).includes('FROM trip_leg_assignments')) {
+          return { rows: opts.assignments || [] };
+        }
+        return { rows: [] };
+      }),
+    };
+    return fn(client);
+  });
+  return txCalls;
+}
+
+describe('B39 closeOldLegs', () => {
+  it('closes earlier-day open legs for the tenant, frees assignments, writes history and audit', async () => {
+    const txCalls = setupCloseMocks({
+      targets: [{ id: 'leg-old-1' }, { id: 'leg-old-2' }],
+      assignments: [
+        {
+          id: 'as-1',
+          trip_leg_id: 'leg-old-1',
+          bus_id: 'bus-1',
+          driver_id: 'drv-1',
+          second_driver_id: null,
+          partner_vehicle_id: null,
+          partner_driver_id: null,
+        },
+      ],
+    });
+
+    const result = await closeOldLegs(TID, { userId: 'ops-1' }, {
+      olderThanDate: '2026-12-29',
+      reason: '  Cleanup old legs  ',
+    });
+
+    expect(result).toEqual({ closed: 2, legIds: ['leg-old-1', 'leg-old-2'] });
+
+    // Target selection: tenant scoped, open legs only, strictly earlier date.
+    const selectCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM trip_legs tl'));
+    expect(selectCall).toBeDefined();
+    const selectSql = String(selectCall[0]);
+    expect(selectSql).toContain('tl.tenant_id = $1');
+    expect(selectSql).toContain('t.deleted_at IS NULL');
+    expect(selectSql).toContain("t.status NOT IN ('cancelled', 'completed')");
+    expect(selectSql).toContain("tl.status NOT IN ('completed', 'cancelled')");
+    expect(selectSql).toContain('tl.leg_date < $2::date');
+    expect(selectCall[1]).toEqual([TID, '2026-12-29']);
+
+    const updateCall = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
+    expect(updateCall).toBeDefined();
+    expect(updateCall!.sql).toContain("status = 'cancelled'");
+    expect(updateCall!.sql).toContain('cancel_reason = $2');
+    expect(updateCall!.sql).toContain('cancelled_by = $3');
+    expect(updateCall!.sql).toContain("cancelled_by_type = 'company'");
+    expect(updateCall!.sql).toContain('cancelled_at = NOW()');
+    expect(updateCall!.sql).toContain('pre_delay_status = NULL');
+    expect(updateCall!.sql).toContain("status NOT IN ('completed', 'cancelled')");
+    expect(updateCall!.params).toEqual([TID, 'Cleanup old legs', 'ops-1', ['leg-old-1', 'leg-old-2']]);
+
+    const historyCall = txCalls.find((c) => c.sql.includes('INSERT INTO trip_leg_assignment_history'));
+    expect(historyCall).toBeDefined();
+    expect(historyCall!.sql).toContain("'cancelled'");
+    expect(historyCall!.params).toEqual(expect.arrayContaining([
+      TID,
+      'leg-old-1',
+      'as-1',
+      'bus-1',
+      'drv-1',
+      'Cleanup old legs',
+      'ops-1',
+    ]));
+
+    const deleteCall = txCalls.find((c) => c.sql.includes('DELETE FROM trip_leg_assignments'));
+    expect(deleteCall).toBeDefined();
+    expect(deleteCall!.params).toEqual([TID, ['leg-old-1', 'leg-old-2']]);
+
+    const auditCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO audit_logs'));
+    expect(auditCall).toBeDefined();
+    expect(auditCall[1]).toEqual(expect.arrayContaining([
+      TID,
+      'ops-1',
+      'liveops.close_old_legs',
+      'trip_legs',
+    ]));
+    const newValue = JSON.parse(auditCall[1][6]);
+    expect(newValue).toEqual({ count: 2, legIds: ['leg-old-1', 'leg-old-2'] });
+  });
+
+  it('uses the default reason and Riyadh today when omitted, and returns zero when nothing matches', async () => {
+    setupCloseMocks({ targets: [] });
+
+    const result = await closeOldLegs(TID, { userId: 'ops-1' }, { reason: '   ' });
+    expect(result).toEqual({ closed: 0, legIds: [] });
+    const selectCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM trip_legs tl'));
+    expect(selectCall[1]).toEqual([TID, riyadhDateString()]);
+    expect(mockTx).not.toHaveBeenCalled();
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO audit_logs'))).toBe(false);
+    expect(DEFAULT_CLOSE_OLD_LEGS_REASON).toBe('Closed as old unclosed leg');
+
+    // Default reason is stored on the cancelled legs when targets exist.
+    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-old-1' }] });
+    await closeOldLegs(TID, { userId: 'ops-1' }, { olderThanDate: '2026-12-29' });
+    const updateCall = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
+    expect(updateCall!.params[1]).toBe('Closed as old unclosed leg');
+  });
+
+  it('closes explicit legIds (tenant scoped) instead of by date', async () => {
+    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-x' }] });
+
+    const result = await closeOldLegs(TID, { userId: 'ops-1' }, {
+      legIds: ['leg-x', 'leg-x'],
+      olderThanDate: '2026-12-29',
+      reason: 'Duplicate cleanup',
+    });
+
+    expect(result).toEqual({ closed: 1, legIds: ['leg-x'] });
+    const selectCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM trip_legs tl'));
+    expect(String(selectCall[0])).toContain('tl.id = ANY($2::uuid[])');
+    expect(String(selectCall[0])).toContain('tl.tenant_id = $1');
+    expect(String(selectCall[0])).not.toContain('tl.leg_date <');
+    expect(selectCall[1]).toEqual([TID, ['leg-x']]);
+    expect(txCalls.find((c) => c.sql.includes('UPDATE trip_legs'))!.params[3]).toEqual(['leg-x']);
+  });
+
+  it('validates reason length and olderThanDate before querying', async () => {
+    await expect(
+      closeOldLegs(TID, { userId: 'ops-1' }, { reason: 'x'.repeat(501) }),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      closeOldLegs(TID, { userId: 'ops-1' }, { olderThanDate: '2026-02-30' }),
+    ).rejects.toThrow(ValidationError);
+    await expect(
+      closeOldLegs(TID, { userId: 'ops-1' }, { olderThanDate: '29-12-2026' }),
+    ).rejects.toThrow(ValidationError);
+    expect(mockQ).not.toHaveBeenCalled();
+    expect(mockTx).not.toHaveBeenCalled();
+  });
+
+  it('registers POST /close-legs on the live operations router', () => {
+    const router = require('../routes/liveOperations').default;
+    const routes = router.stack
+      .filter((layer: any) => layer.route)
+      .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods }));
+    expect(routes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          methods: expect.objectContaining({ get: true }),
+        }),
+        expect.objectContaining({
+          path: '/close-legs',
+          methods: expect.objectContaining({ post: true }),
+        }),
+      ]),
+    );
   });
 });

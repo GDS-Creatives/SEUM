@@ -16,6 +16,7 @@ export const createDriverSchema = z.object({
   emergencyContactPhone: z.string().max(50).optional(),
   bloodType: z.string().max(5).optional(),
   medicalFitnessExpiry: z.string().optional(),
+  baseCity: z.string().trim().max(120).nullable().optional(),
   status: z.enum(['active', 'suspended', 'terminated', 'on_leave']).default('active'),
 });
 
@@ -33,6 +34,7 @@ export const updateDriverSchema = z.object({
   emergencyContactPhone: z.string().max(50).optional(),
   bloodType: z.string().max(5).optional(),
   medicalFitnessExpiry: z.string().optional(),
+  baseCity: z.string().trim().max(120).nullable().optional(),
   status: z.enum(['active', 'suspended', 'terminated', 'on_leave']).optional(),
 });
 

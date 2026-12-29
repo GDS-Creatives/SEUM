@@ -156,6 +156,11 @@ export default function BookingImportPage() {
             <div className={styles.successBox}>
               <div className={styles.successHead}><CheckCircle2 size={16} /> {t("bookings.import.successPrefix")} {formatNumber(result.createdCount, lang)} {t("bookings.import.successSuffix")}</div>
               <p className={styles.successText}>{formatNumber(result.totalRows, lang)} {t("bookings.import.successRows")}<Link href="/dashboard/bookings?status=pending_approval">{t("bookings.import.successPending")}</Link> {t("bookings.import.successQueue")}</p>
+              {result.duplicates && result.duplicates.length > 0 && (
+                <p className={styles.duplicateSummary}>
+                  <AlertTriangle size={13} /> {formatNumber(result.duplicates.length, lang)} {t("bookings.import.duplicatesSkipped")}
+                </p>
+              )}
             </div>
           )}
         </section>
@@ -187,6 +192,34 @@ export default function BookingImportPage() {
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {result && result.success && result.duplicates && result.duplicates.length > 0 && (
+        <section className={styles.card} data-testid="import-duplicates">
+          <h2 className={styles.cardTitle}><AlertTriangle size={14} /> {t("bookings.import.duplicatesTitle")}</h2>
+          <p className={styles.cardSub}>{t("bookings.import.duplicatesSub")}</p>
+          <ul className={styles.duplicateList}>
+            {result.duplicates.map((d, idx) => (
+              <li key={`${d.bookingId}-${d.row}-${idx}`} className={styles.duplicateItem}>
+                <div className={styles.duplicateInfo}>
+                  <span className={styles.duplicateRow}>{t("bookings.import.thRow")} <span className={styles.mono}>#{d.row}</span></span>
+                  <span className={styles.duplicateReasons}>
+                    {t("bookings.import.duplicateReasons")}: {d.reasons.map((reason) => {
+                      if (reason === "Same group number") return t("bookings.new.dupReasonGroup");
+                      if (reason === "Same Nusuk group number") return t("bookings.new.dupReasonNusuk");
+                      if (reason === "Same arrival flight on same date") return t("bookings.new.dupReasonFlight");
+                      return reason;
+                    }).join("; ")}
+                  </span>
+                </div>
+                <Link href={`/dashboard/bookings/${d.bookingId}`} className={styles.duplicateOpenLink}>
+                  <span className={styles.mono}>{d.bookingReference}</span>{" "}
+                  <span>{t("bookings.import.duplicateOpenExisting")}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

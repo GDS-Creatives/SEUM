@@ -1,4 +1,6 @@
-import { query } from '../db';
+import { v4 as uuid } from 'uuid';
+import { query, transaction } from '../db';
+import { createAuditLog } from '../middleware/audit';
 import { ValidationError } from '../utils/errors';
 
 /**
@@ -575,4 +577,181 @@ export async function getLiveOperations(
     unassigned,
     notClosed,
   };
+}
+
+// ─── Bulk close of old unclosed legs ───
+
+export const DEFAULT_CLOSE_OLD_LEGS_REASON = 'Closed as old unclosed leg';
+export const MAX_CLOSE_REASON_LENGTH = 500;
+
+export interface CloseOldLegsInput {
+  /** Explicit tenant-scoped leg ids; when non-empty, olderThanDate is ignored. */
+  legIds?: string[];
+  /** Close open legs with leg_date strictly before this Riyadh calendar date. */
+  olderThanDate?: string;
+  reason?: string;
+}
+
+export interface CloseOldLegsResult {
+  closed: number;
+  legIds: string[];
+}
+
+function resultRows(result: any): any[] {
+  if (Array.isArray(result)) return result;
+  if (result && Array.isArray(result.rows)) return result.rows;
+  return [];
+}
+
+/**
+ * B39: one-step bulk close of old unclosed legs. Cancels the legs as company,
+ * records assignment history for the freed buses/drivers, removes the active
+ * assignments and writes an audit log row.
+ */
+export async function closeOldLegs(
+  tenantId: string,
+  actor: { userId: string },
+  input: CloseOldLegsInput = {},
+): Promise<CloseOldLegsResult> {
+  const errors: { field?: string; message: string }[] = [];
+
+  let reason = input.reason === undefined || input.reason === null ? '' : String(input.reason).trim();
+  if (!reason) reason = DEFAULT_CLOSE_OLD_LEGS_REASON;
+  if (reason.length > MAX_CLOSE_REASON_LENGTH) {
+    errors.push({
+      field: 'reason',
+      message: `Reason must be ${MAX_CLOSE_REASON_LENGTH} characters or fewer`,
+    });
+  }
+
+  const olderThanDate =
+    input.olderThanDate === undefined || input.olderThanDate === null
+      ? riyadhDateString()
+      : String(input.olderThanDate).trim();
+  if (!isValidIsoDate(olderThanDate)) {
+    errors.push({ field: 'olderThanDate', message: 'Date must be a valid YYYY-MM-DD date' });
+  }
+
+  let legIds: string[] | null = null;
+  if (input.legIds !== undefined && input.legIds !== null) {
+    if (!Array.isArray(input.legIds)) {
+      errors.push({ field: 'legIds', message: 'legIds must be an array of leg ids' });
+    } else {
+      const cleaned = input.legIds
+        .map((id) => (id === null || id === undefined ? '' : String(id).trim()))
+        .filter((id) => id.length > 0);
+      if (cleaned.length > 0) legIds = Array.from(new Set(cleaned));
+    }
+  }
+
+  if (errors.length > 0) throw new ValidationError(errors);
+
+  const explicit = legIds !== null && legIds.length > 0;
+  const targetRows = explicit
+    ? await query<any>(
+        `SELECT tl.id
+           FROM trip_legs tl
+           JOIN trips t
+             ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
+          WHERE tl.tenant_id = $1
+            AND tl.deleted_at IS NULL
+            AND t.status NOT IN ('cancelled', 'completed')
+            AND tl.status NOT IN ('completed', 'cancelled')
+            AND tl.id = ANY($2::uuid[])
+          ORDER BY tl.id`,
+        [tenantId, legIds],
+      )
+    : await query<any>(
+        `SELECT tl.id
+           FROM trip_legs tl
+           JOIN trips t
+             ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
+          WHERE tl.tenant_id = $1
+            AND tl.deleted_at IS NULL
+            AND t.status NOT IN ('cancelled', 'completed')
+            AND tl.status NOT IN ('completed', 'cancelled')
+            AND tl.leg_date < $2::date
+          ORDER BY tl.id`,
+        [tenantId, olderThanDate],
+      );
+
+  const targetIds = resultRows(targetRows)
+    .map((row) => (row?.id ? String(row.id) : ''))
+    .filter((id): id is string => id.length > 0);
+  if (targetIds.length === 0) return { closed: 0, legIds: [] };
+
+  const closedIds = await transaction(async (client) => {
+    const updateResult = await client.query(
+      `UPDATE trip_legs
+          SET status = 'cancelled',
+              cancel_reason = $2,
+              cancelled_by = $3,
+              cancelled_by_type = 'company',
+              cancelled_at = NOW(),
+              pre_delay_status = NULL,
+              updated_at = NOW()
+        WHERE tenant_id = $1
+          AND id = ANY($4::uuid[])
+          AND status NOT IN ('completed', 'cancelled')
+        RETURNING id`,
+      [tenantId, reason, actor.userId, targetIds],
+    );
+    const updatedIds = resultRows(updateResult)
+      .map((row) => (row?.id ? String(row.id) : ''))
+      .filter((id): id is string => id.length > 0);
+    if (updatedIds.length === 0) return updatedIds;
+
+    const assignmentResult = await client.query(
+      `SELECT id, trip_leg_id, bus_id, driver_id, second_driver_id,
+              partner_vehicle_id, partner_driver_id
+         FROM trip_leg_assignments
+        WHERE tenant_id = $1 AND trip_leg_id = ANY($2::uuid[])`,
+      [tenantId, updatedIds],
+    );
+    const assignments = resultRows(assignmentResult);
+    for (const assignment of assignments) {
+      await client.query(
+        `INSERT INTO trip_leg_assignment_history
+           (id, tenant_id, trip_leg_id, assignment_id, action, bus_id, driver_id,
+            second_driver_id, partner_vehicle_id, partner_driver_id, reason, actor_id, snapshot)
+         VALUES ($1, $2, $3, $4, 'cancelled', $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+        [
+          uuid(),
+          tenantId,
+          assignment.trip_leg_id,
+          assignment.id ?? null,
+          assignment.bus_id ?? null,
+          assignment.driver_id ?? null,
+          assignment.second_driver_id ?? null,
+          assignment.partner_vehicle_id ?? null,
+          assignment.partner_driver_id ?? null,
+          reason,
+          actor.userId,
+          JSON.stringify({ source: 'live_operations.close_old_legs', reason }),
+        ],
+      );
+    }
+
+    await client.query(
+      `DELETE FROM trip_leg_assignments
+        WHERE tenant_id = $1 AND trip_leg_id = ANY($2::uuid[])`,
+      [tenantId, updatedIds],
+    );
+
+    return updatedIds;
+  });
+
+  await createAuditLog({
+    tenantId,
+    actorId: actor.userId,
+    action: 'liveops.close_old_legs',
+    resource: 'trip_legs',
+    resourceId: null,
+    oldValue: null,
+    newValue: { count: closedIds.length, legIds: closedIds },
+    ipAddress: null,
+    userAgent: null,
+  });
+
+  return { closed: closedIds.length, legIds: closedIds };
 }

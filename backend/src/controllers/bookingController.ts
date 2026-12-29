@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import * as bookingService from '../services/bookingService';
 import * as waitlistService from '../services/waitlistService';
 import * as communicationService from '../services/customerCommunicationService';
@@ -11,6 +12,52 @@ import {
 import { sendSuccess, sendPaginated } from '../utils/response';
 import * as bookingImportService from '../services/bookingImportService';
 import * as vehicleHoldService from '../services/vehicleHoldService';
+
+const isoDateQuerySchema = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().refine((value) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const d = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+  }, 'Date must be a valid YYYY-MM-DD').optional(),
+);
+
+const duplicateCheckQuerySchema = z.object({
+  customerId: z.string().trim().min(1).optional(),
+  customer_id: z.string().trim().min(1).optional(),
+  groupNo: z.string().optional(),
+  group_no: z.string().optional(),
+  nusukGroupNo: z.string().optional(),
+  nusuk_group_no: z.string().optional(),
+  arrivalFlight: z.string().optional(),
+  arrival_flight: z.string().optional(),
+  arrivalDate: isoDateQuerySchema,
+  arrival_date: isoDateQuerySchema,
+  excludeBookingId: z.string().trim().min(1).optional(),
+  exclude_booking_id: z.string().trim().min(1).optional(),
+});
+
+function pickQueryValue(...values: Array<string | undefined>): string | null {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim() !== '') return v.trim();
+  }
+  return null;
+}
+
+export async function checkDuplicateBooking(req: Request, res: Response, next: NextFunction) {
+  try {
+    const q = duplicateCheckQuerySchema.parse(req.query);
+    const result = await bookingService.checkDuplicateBooking(req.user!.tenantId, {
+      customerId: pickQueryValue(q.customerId, q.customer_id),
+      groupNo: pickQueryValue(q.groupNo, q.group_no),
+      nusukGroupNo: pickQueryValue(q.nusukGroupNo, q.nusuk_group_no),
+      arrivalFlight: pickQueryValue(q.arrivalFlight, q.arrival_flight),
+      arrivalDate: pickQueryValue(q.arrivalDate, q.arrival_date),
+      excludeBookingId: pickQueryValue(q.excludeBookingId, q.exclude_booking_id),
+    });
+    sendSuccess(res, result, 'Duplicate booking check completed');
+  } catch (err) { next(err); }
+}
 
 export async function getTripAvailability(req: Request, res: Response, next: NextFunction) {
   try {

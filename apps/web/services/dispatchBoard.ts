@@ -104,6 +104,7 @@ export interface DispatchBoardBus {
   capacitySeated?: number;
   status: string;
   readinessStatus: string | null;
+  hasExpiredDocs?: boolean;
   defaultDriverId?: string | null;
   available: boolean;
   blocks: DispatchBoardBlock[];
@@ -123,7 +124,29 @@ export interface DispatchBoardDriver {
   onLeave: boolean;
   leave: DispatchBoardLeave | null;
   available: boolean;
+  unavailableReason?: string | null;
   blocks: DispatchBoardBlock[];
+}
+
+export interface TurnOrderDriver {
+  driverId: string;
+  name: string;
+  phone?: string | null;
+  baseCity?: string | null;
+  inPickupCity?: boolean;
+  lastLegAt?: string | null;
+  daysSinceLastLeg?: number | null;
+  legsCount?: number;
+  available: boolean;
+  turnPosition: number | null;
+  reason?: string | null;
+  unavailableReason?: string | null;
+}
+
+export interface DriverTurnOrder {
+  legId: string;
+  policy?: string;
+  drivers: TurnOrderDriver[];
 }
 
 export interface DispatchBoardNearestDays {

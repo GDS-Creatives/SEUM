@@ -1303,10 +1303,85 @@ describe("DailyDispatchPage day counters, filters and stats (D22)", () => {
     const link = screen.getByRole("link", { name: "Timeline board" });
     expect(link.getAttribute("href")).toBe(`/dashboard/trips/dispatch/board?date=${today}`);
 
-    // Changing the date range start re-fetches the day board for that day.
-    const dateInputs = container.querySelectorAll<HTMLInputElement>('input[type="date"]:not([aria-label])');
-    fireEvent.change(dateInputs[0], { target: { value: "2026-12-01" } });
+    // Changing the selected day re-fetches the day board for that day (not the range start).
+    const viewDate = container.querySelector<HTMLInputElement>('input[type="date"][aria-label]');
+    expect(viewDate).toBeTruthy();
+    fireEvent.change(viewDate!, { target: { value: "2026-12-01" } });
     await waitFor(() => expect(boardParams().some((p) => p.get("date") === "2026-12-01")).toBe(true));
+  });
+
+  it("uses the selected day for week-view stats, shows a day label and the day's free drivers", async () => {
+    const board = makeBoard({
+      date: "2027-01-10",
+      stats: {
+        totalVehicles: 3, freeVehicles: 1, totalDrivers: 2, freeDrivers: 0,
+        remainingVehicleSlots: 4, remainingDriverSlots: 4, shortVehicles: 3, shortDrivers: 4,
+      },
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) return Promise.resolve(boardResponse(board));
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    const { container } = render(<DailyDispatchPage />);
+    await waitFor(() => expect(boardParams()[0]?.get("date")).toBe(today));
+
+    const viewDate = container.querySelector<HTMLInputElement>('input[type="date"][aria-label]');
+    expect(viewDate).toBeTruthy();
+    fireEvent.change(viewDate!, { target: { value: "2027-01-10" } });
+
+    await waitFor(() => expect(boardParams().some((p) => p.get("date") === "2027-01-10")).toBe(true));
+    expect(await screen.findByText("Free drivers 0 / 2")).toBeTruthy();
+    const dayLabel = screen.getByTestId("stats-day-label");
+    expect(dayLabel.textContent).toMatch(/^Counters for /);
+    expect(dayLabel.textContent).toContain("2027");
+
+    // Day view keeps the stats bar without the extra day label.
+    fireEvent.click(screen.getByRole("button", { name: "Day" }));
+    await waitFor(() => expect(screen.queryByTestId("stats-day-label")).toBeNull());
+    expect(screen.getByText("Free drivers 0 / 2")).toBeTruthy();
+  });
+
+  it("refreshes the fleet stats board after a status change succeeds", async () => {
+    const leg = makeLeg({ id: "leg-st", legCode: "LEG-STATUS", status: "scheduled" });
+    let boardCalls = 0;
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (target.includes("/dispatch-board")) {
+        boardCalls += 1;
+        return Promise.resolve(boardResponse(makeBoard({
+          stats: {
+            totalVehicles: 3, freeVehicles: boardCalls > 1 ? 1 : 2,
+            totalDrivers: 2, freeDrivers: boardCalls > 1 ? 1 : 2,
+            remainingVehicleSlots: 0, remainingDriverSlots: 0, shortVehicles: 0, shortDrivers: 0,
+          },
+        })));
+      }
+      if (target.includes("/operations/trip-legs/leg-st/status")) {
+        expect(init?.method).toBe("PATCH");
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: { ...leg, status: "en_route" } }),
+        });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([leg]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-STATUS")).toBeTruthy());
+    expect(await screen.findByText("Free vehicles 2 / 3")).toBeTruthy();
+    const boardBefore = boardCalls;
+
+    fireEvent.click(screen.getByRole("button", { name: "En Route" }));
+
+    await waitFor(() => expect(boardCalls).toBeGreaterThan(boardBefore));
+    expect(await screen.findByText("Free vehicles 1 / 3")).toBeTruthy();
+    expect(screen.getByText("Free drivers 1 / 2")).toBeTruthy();
   });
 
   it("hides the shortfall message when free vehicles and drivers cover the day", async () => {

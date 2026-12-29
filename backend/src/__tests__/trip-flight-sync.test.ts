@@ -731,6 +731,17 @@ describe('D5 schedule clash warnings', () => {
     expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes(CONFLICT_SQL))).toBe(false);
     expect(result.scheduleConflicts).toEqual([]);
   });
+
+  it('B32: syncs trip scheduled date/start time when a flight shift moves the leg pickup', async () => {
+    setupLeg(legRow());
+    await updateLegFlight(TID, 'leg-1', { landingTime: '2026-12-20T10:30:00' }, ACTOR);
+    const syncCall = callsMatching(/scheduled_start_time/).find(([sql]) =>
+      String(sql).includes('UPDATE trips t'),
+    );
+    expect(syncCall).toBeDefined();
+    expect(String(syncCall![0])).toContain('scheduled_date');
+    expect(syncCall![1]).toEqual([TRIP_ID, TID]);
+  });
 });
 
 describe('scheduleIntervalsOverlap', () => {

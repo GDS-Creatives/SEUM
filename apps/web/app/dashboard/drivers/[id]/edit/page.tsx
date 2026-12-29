@@ -17,7 +17,7 @@ export default function EditDriverPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState({
-    name: "", employeeCode: "", licenseNumber: "", licenseExpiry: "",
+    name: "", employeeCode: "", baseCity: "", licenseNumber: "", licenseExpiry: "",
     licenseCategory: "", passportNumber: "", nationality: "", dateOfBirth: "",
     hireDate: "", emergencyContactName: "", emergencyContactPhone: "",
     bloodType: "", medicalFitnessExpiry: "", status: "active",
@@ -32,7 +32,7 @@ export default function EditDriverPage() {
         if (json.success) {
           const d = json.data;
           setForm({
-            name: d.name || "", employeeCode: d.employeeCode || "",
+            name: d.name || "", employeeCode: d.employeeCode || "", baseCity: d.baseCity || "",
             licenseNumber: d.licenseNumber || "", licenseExpiry: d.licenseExpiry || "",
             licenseCategory: d.licenseCategory || "", passportNumber: d.passportNumber || "",
             nationality: d.nationality || "", dateOfBirth: d.dateOfBirth || "",
@@ -99,6 +99,10 @@ export default function EditDriverPage() {
             <div className={styles.field}>
               <label>{t("drivers.profile.fNationality")}</label>
               <input value={form.nationality} onChange={(e) => update("nationality", e.target.value)} />
+            </div>
+            <div className={styles.field}>
+              <label>{t("drivers.profile.fBaseCity")}</label>
+              <input value={form.baseCity} onChange={(e) => update("baseCity", e.target.value)} placeholder={t("drivers.new.phBaseCity")} maxLength={120} />
             </div>
           </div>
         </div>

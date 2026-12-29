@@ -138,6 +138,7 @@ export default function DriversListPage() {
                 <th style={{ width: 44 }}></th>
                 <th>{t("drivers.list.colName")}</th>
                 <th>{t("drivers.list.colEmpCode")}</th>
+                <th>{t("drivers.list.colBaseCity")}</th>
                 <th>{t("drivers.list.colLicense")}</th>
                 <th>{t("drivers.list.colNationality")}</th>
                 <th>{t("drivers.list.colStatus")}</th>
@@ -163,6 +164,7 @@ export default function DriversListPage() {
                       <span className={styles.emailCell}>{d.email || "—"}</span>
                     </td>
                     <td className={styles.codeCell}>{d.employeeCode || "—"}</td>
+                    <td>{d.baseCity || "—"}</td>
                     <td className={styles.licenseCell}>
                       <span>{d.licenseNumber || "—"}</span>
                       {d.licenseExpiry && (

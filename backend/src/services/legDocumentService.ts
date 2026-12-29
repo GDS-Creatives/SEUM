@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid';
 import PDFDocument from 'pdfkit';
 import { query, queryOne } from '../db';
 import { NotFoundError } from '../utils/errors';
+import { registerSeumPdfFonts, seumFont, pdfSafe } from '../utils/pdfFonts';
 import { getTripSettings } from './companySettingsService';
 import { getAgentContext } from './agentPortalService';
 
@@ -145,6 +146,136 @@ function jsonObject(value: unknown): Record<string, unknown> | null {
 
 export function normalizeDocumentLanguage(value: unknown): LegDocumentLanguage {
   return String(value ?? '').trim().toLowerCase().startsWith('ar') ? 'ar' : 'en';
+}
+
+// ─── B39: flight enrichment from trips.flights / bookings.flights ───
+
+interface ResolvedLegFlightInfo {
+  flightNumber: string | null;
+  flightAirline: string | null;
+  flightTerminal: string | null;
+}
+
+/** Extract the Asia/Riyadh wall-clock date + HH:MM for an instant/string. */
+function riyadhClockParts(value: unknown): { date: string; time: string } | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value)) {
+    // Wall-clock string without an offset — compare its literal date/time.
+    return { date: value.slice(0, 10), time: value.slice(11, 16) };
+  }
+  const d = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Riyadh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      time: `${hour}:${get('minute')}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve flight number / airline / terminal when the leg row itself is
+ * missing them, using the trip's or booking's flight manifest. Arrival flights
+ * (or rows without a type) win; leg date and landing date+time break ties.
+ */
+function resolveLegFlightInfo(
+  leg: {
+    leg_date?: unknown;
+    landing_time?: unknown;
+    flight_number?: unknown;
+    flight_airline?: unknown;
+    flight_terminal?: unknown;
+  },
+  ...flightSources: unknown[]
+): ResolvedLegFlightInfo {
+  const explicit: ResolvedLegFlightInfo = {
+    flightNumber: text(leg.flight_number),
+    flightAirline: text(leg.flight_airline),
+    flightTerminal: text(leg.flight_terminal),
+  };
+  if (explicit.flightNumber && explicit.flightAirline && explicit.flightTerminal) return explicit;
+
+  const candidates: Array<ResolvedLegFlightInfo & { type: string; date: string | null; time: string | null }> = [];
+  const seen = new Set<string>();
+  for (const source of flightSources) {
+    for (const raw of jsonArray(source)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const key = JSON.stringify(raw);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const obj = raw as Record<string, unknown>;
+      const type = String(text(pickFirst(obj, ['flightType', 'flight_type', 'type'])) || '').toLowerCase();
+      const flightNo = text(pickFirst(obj, ['flightNo', 'flightNumber', 'flight_number', 'flight', 'number', 'no']));
+      const airline = text(pickFirst(obj, ['airline', 'flightAirline', 'flight_airline']));
+      const terminal = text(pickFirst(obj, ['terminal', 'flightTerminal', 'flight_terminal']));
+      const date = dateOnly(pickFirst(obj, ['date', 'flightDate', 'flight_date']));
+      const time = clockTime(pickFirst(obj, ['time', 'departureTime', 'flight_time']));
+      if (!flightNo && !airline && !terminal && !date && !time) continue;
+      candidates.push({
+        flightNumber: flightNo,
+        flightAirline: airline,
+        flightTerminal: terminal,
+        type,
+        date,
+        time,
+      });
+    }
+  }
+  if (candidates.length === 0) return explicit;
+
+  const preferred = candidates.filter((c) => c.type === 'arrival' || !c.type);
+  const pool = preferred.length > 0 ? preferred : candidates;
+
+  const legDate = dateOnly(leg.leg_date);
+  const landingParts = riyadhClockParts(leg.landing_time);
+  const landingRaw = leg.landing_time ? String(leg.landing_time) : '';
+  const score = (c: (typeof candidates)[number]): number => {
+    let total = 0;
+    if (c.type === 'arrival') total += 20;
+    if (legDate && c.date && c.date === legDate) total += 40;
+    if (leg.landing_time) {
+      if (landingParts && c.date && c.time && c.date === landingParts.date && c.time === landingParts.time) {
+        total += 200;
+      } else if (landingParts && c.time && c.time === landingParts.time) {
+        total += 80;
+      }
+      if (c.date && c.time && (landingRaw.includes(`${c.date}T${c.time}`) || landingRaw.includes(`${c.date} ${c.time}`))) {
+        total += 200;
+      } else if (c.time && (landingRaw.includes(`T${c.time}`) || landingRaw.includes(` ${c.time}`))) {
+        total += 80;
+      }
+    }
+    return total;
+  };
+
+  let best = pool[0];
+  let bestScore = score(best);
+  for (const candidate of pool.slice(1)) {
+    const candidateScore = score(candidate);
+    if (candidateScore > bestScore) {
+      best = candidate;
+      bestScore = candidateScore;
+    }
+  }
+
+  return {
+    flightNumber: explicit.flightNumber || best.flightNumber || null,
+    flightAirline: explicit.flightAirline || best.flightAirline || null,
+    flightTerminal: explicit.flightTerminal || best.flightTerminal || null,
+  };
 }
 
 // ─── Stable snapshot comparison ───
@@ -381,7 +512,8 @@ const TRIP_CONFIRMATION_SQL = `
 const TRIP_LEGS_SQL = `
   SELECT tl.id, tl.leg_no, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
          tl.origin, tl.destination, tl.status, tl.flight_number, tl.flight_airline, tl.flight_terminal,
-         tl.pickup_point, tl.pickup_at, tl.pax_planned, tl.vehicle_type, tl.required_vehicle_count, tl.updated_at
+         tl.landing_time, tl.pickup_point, tl.pickup_at, tl.pax_planned, tl.vehicle_type,
+         tl.required_vehicle_count, tl.updated_at
     FROM trip_legs tl
    WHERE tl.trip_id = $1 AND tl.tenant_id = $2
    ORDER BY tl.leg_date, tl.departure_time NULLS LAST, tl.leg_no, tl.id
@@ -449,6 +581,7 @@ export async function buildWorkOrderSnapshot(tenantId: string, legId: string): P
     .filter((p: WorkOrderPassengerSnapshot | null): p is WorkOrderPassengerSnapshot => p !== null);
 
   const plannedPax = num(leg.pax_planned) ?? num(leg.no_of_pax) ?? 0;
+  const resolvedFlight = resolveLegFlightInfo(leg, leg.trip_flights, leg.booking_flights);
 
   return {
     docType: 'work_order',
@@ -469,9 +602,9 @@ export async function buildWorkOrderSnapshot(tenantId: string, legId: string): P
     pickupAt: isoString(leg.pickup_at),
     origin: text(leg.origin),
     destination: text(leg.destination),
-    flightNumber: text(leg.flight_number),
-    flightAirline: text(leg.flight_airline),
-    flightTerminal: text(leg.flight_terminal),
+    flightNumber: resolvedFlight.flightNumber,
+    flightAirline: resolvedFlight.flightAirline,
+    flightTerminal: resolvedFlight.flightTerminal,
     landingTime: isoString(leg.landing_time),
     status: text(leg.status) || 'scheduled',
     vehicleType: text(leg.vehicle_type) || text(leg.trip_vehicle_type),
@@ -516,22 +649,38 @@ export async function buildProgrammeConfirmationSnapshot(
   const tripHotels = jsonArray(trip.hotels);
   const nusukInfo = jsonObject(trip.nusuk_info);
 
-  const legs: ProgrammeLegSnapshot[] = legRows.map((leg: any) => ({
-    legCode: legCodeFor(leg, tripNumber),
-    legNo: num(leg.leg_no),
-    legDate: dateOnly(leg.leg_date),
-    departureTime: clockTime(leg.departure_time),
-    arrivalTime: clockTime(leg.arrival_time),
-    origin: text(leg.origin),
-    destination: text(leg.destination),
-    status: text(leg.status) || 'scheduled',
-    flightNumber: text(leg.flight_number),
-    flightAirline: text(leg.flight_airline),
-    flightTerminal: text(leg.flight_terminal),
-    pickupPoint: text(leg.pickup_point),
-    vehicles: vehiclesByLeg.get(leg.id) || [],
-    paxPlanned: num(leg.pax_planned),
-  }));
+  const legs: ProgrammeLegSnapshot[] = legRows.map((leg: any) => {
+    const resolvedFlight = resolveLegFlightInfo(leg, tripFlights, jsonArray(trip.booking_flights));
+    return {
+      legCode: legCodeFor(leg, tripNumber),
+      legNo: num(leg.leg_no),
+      legDate: dateOnly(leg.leg_date),
+      departureTime: clockTime(leg.departure_time),
+      arrivalTime: clockTime(leg.arrival_time),
+      origin: text(leg.origin),
+      destination: text(leg.destination),
+      status: text(leg.status) || 'scheduled',
+      flightNumber: resolvedFlight.flightNumber,
+      flightAirline: resolvedFlight.flightAirline,
+      flightTerminal: resolvedFlight.flightTerminal,
+      pickupPoint: text(leg.pickup_point),
+      vehicles: vehiclesByLeg.get(leg.id) || [],
+      paxPlanned: num(leg.pax_planned),
+    };
+  });
+
+  // B32: programme confirmation must show the actual start of the earliest
+  // non-cancelled leg (so an accepted time change shows the new start time),
+  // with the trip row only as fallback.
+  const scheduleLegs = legs.filter((leg) => leg.status !== 'cancelled');
+  const orderedScheduleLegs = (scheduleLegs.length > 0 ? scheduleLegs : legs).slice().sort((a, b) => {
+    const dateCmp = String(a.legDate || '9999-12-31').localeCompare(String(b.legDate || '9999-12-31'));
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = String(a.departureTime || '99:99').localeCompare(String(b.departureTime || '99:99'));
+    if (timeCmp !== 0) return timeCmp;
+    return (a.legNo ?? Number.MAX_SAFE_INTEGER) - (b.legNo ?? Number.MAX_SAFE_INTEGER);
+  });
+  const earliestLeg = orderedScheduleLegs[0] || null;
 
   const stamps = [isoString(trip.updated_at), ...legRows.map((leg: any) => isoString(leg.updated_at))]
     .filter((s: string | null): s is string => Boolean(s))
@@ -547,8 +696,8 @@ export async function buildProgrammeConfirmationSnapshot(
     nusukGroupNo: text(trip.booking_nusuk_group_no) || text(nusukInfo?.groupNo),
     agentName: text(trip.agent_company_name) || text(trip.agent_customer_name) || text(trip.agent),
     supervisorName: text(trip.booking_supervisor_name) || text(trip.group_leader),
-    scheduledDate: dateOnly(trip.scheduled_date),
-    scheduledStartTime: clockTime(trip.scheduled_start_time),
+    scheduledDate: earliestLeg?.legDate || dateOnly(trip.scheduled_date),
+    scheduledStartTime: earliestLeg?.departureTime || clockTime(trip.scheduled_start_time),
     noOfPax: num(trip.no_of_pax),
     vehicleType: text(trip.vehicle_type),
     vehicleCount: num(trip.vehicle_count),
@@ -906,16 +1055,19 @@ function drawTitleBlock(
   companyName: string,
   subtitle: string | null,
 ): number {
-  doc.font('Helvetica-Bold').fontSize(19).fillColor(COLORS.ink);
-  const titleHeight = Math.max(doc.heightOfString(title, { width: 400 }), 22);
-  doc.text(title, PAGE_LEFT, 40, { width: 400 });
-  doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.accent)
-    .text(`Version ${version}`, PAGE_LEFT + 400, 44, { width: PAGE_WIDTH - 400, align: 'right' });
+  const safeTitle = pdfSafe(title);
+  const safeSubtitle = subtitle ? pdfSafe(subtitle) : null;
+  const safeCompany = pdfSafe(companyName);
+  doc.font(seumFont(doc, true)).fontSize(19).fillColor(COLORS.ink);
+  const titleHeight = Math.max(doc.heightOfString(safeTitle, { width: 400 }), 22);
+  doc.text(safeTitle, PAGE_LEFT, 40, { width: 400 });
+  doc.font(seumFont(doc, true)).fontSize(11).fillColor(COLORS.accent)
+    .text(pdfSafe(`Version ${version}`), PAGE_LEFT + 400, 44, { width: PAGE_WIDTH - 400, align: 'right' });
 
   const subY = 40 + titleHeight + 4;
-  doc.font('Helvetica').fontSize(10).fillColor(COLORS.muted);
-  if (subtitle) doc.text(subtitle, PAGE_LEFT, subY, { width: 340 });
-  doc.text(companyName, PAGE_LEFT + 340, subY, { width: PAGE_WIDTH - 340, align: 'right' });
+  doc.font(seumFont(doc, false)).fontSize(10).fillColor(COLORS.muted);
+  if (safeSubtitle) doc.text(safeSubtitle, PAGE_LEFT, subY, { width: 340 });
+  doc.text(safeCompany, PAGE_LEFT + 340, subY, { width: PAGE_WIDTH - 340, align: 'right' });
 
   const lineY = subY + 20;
   doc.moveTo(PAGE_LEFT, lineY).lineTo(PAGE_LEFT + PAGE_WIDTH, lineY)
@@ -925,8 +1077,8 @@ function drawTitleBlock(
 
 function drawSectionTitle(doc: PDFKit.PDFDocument, title: string, y: number): number {
   let yy = ensureSpace(doc, y, 30);
-  doc.font('Helvetica-Bold').fontSize(10.5).fillColor(COLORS.accent)
-    .text(title.toUpperCase(), PAGE_LEFT, yy, { width: PAGE_WIDTH });
+  doc.font(seumFont(doc, true)).fontSize(10.5).fillColor(COLORS.accent)
+    .text(pdfSafe(title).toUpperCase(), PAGE_LEFT, yy, { width: PAGE_WIDTH });
   yy += 16;
   doc.moveTo(PAGE_LEFT, yy - 4).lineTo(PAGE_LEFT + PAGE_WIDTH, yy - 4)
     .strokeColor(COLORS.line).lineWidth(0.6).stroke();
@@ -939,7 +1091,13 @@ function drawKeyValueGrid(
   y: number,
 ): number {
   const filtered = entries
-    .map(([label, value]) => [label, text(value)] as [string, string | null])
+    .map(([label, value]) => {
+      const normalized = text(value);
+      return [pdfSafe(label).toUpperCase(), normalized === null ? null : pdfSafe(normalized)] as [
+        string,
+        string | null,
+      ];
+    })
     .filter((entry): entry is [string, string] => entry[1] !== null);
   const colWidth = PAGE_WIDTH / 2;
   let yy = y;
@@ -948,18 +1106,18 @@ function drawKeyValueGrid(
     const pair = filtered.slice(i, i + 2);
     let rowHeight = 28;
     for (const [label, value] of pair) {
-      doc.font('Helvetica-Bold').fontSize(8);
-      const labelHeight = doc.heightOfString(label.toUpperCase(), { width: colWidth - 14 });
-      doc.font('Helvetica').fontSize(10);
+      doc.font(seumFont(doc, true)).fontSize(8);
+      const labelHeight = doc.heightOfString(label, { width: colWidth - 14 });
+      doc.font(seumFont(doc, false)).fontSize(10);
       const valueHeight = doc.heightOfString(value, { width: colWidth - 14 });
       rowHeight = Math.max(rowHeight, labelHeight + valueHeight + 8);
     }
     yy = ensureSpace(doc, yy, rowHeight);
     pair.forEach(([label, value], colIndex) => {
       const x = PAGE_LEFT + colIndex * colWidth;
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(COLORS.light)
-        .text(label.toUpperCase(), x, yy + 2, { width: colWidth - 14 });
-      doc.font('Helvetica').fontSize(10).fillColor(COLORS.ink)
+      doc.font(seumFont(doc, true)).fontSize(8).fillColor(COLORS.light)
+        .text(label, x, yy + 2, { width: colWidth - 14 });
+      doc.font(seumFont(doc, false)).fontSize(10).fillColor(COLORS.ink)
         .text(value, x, yy + 14, { width: colWidth - 14 });
     });
     yy += rowHeight;
@@ -975,10 +1133,10 @@ interface PdfColumn {
 function drawTable(doc: PDFKit.PDFDocument, columns: PdfColumn[], rows: string[][], y: number): number {
   const drawHeader = (yy: number): number => {
     doc.rect(PAGE_LEFT, yy, PAGE_WIDTH, 18).fill(COLORS.band);
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(COLORS.ink);
+    doc.font(seumFont(doc, true)).fontSize(8).fillColor(COLORS.ink);
     let x = PAGE_LEFT + 4;
     for (const col of columns) {
-      doc.text(col.label, x, yy + 5, { width: col.width - 8, lineBreak: false });
+      doc.text(pdfSafe(col.label), x, yy + 5, { width: col.width - 8, lineBreak: false });
       x += col.width;
     }
     return yy + 18;
@@ -987,10 +1145,11 @@ function drawTable(doc: PDFKit.PDFDocument, columns: PdfColumn[], rows: string[]
   let yy = ensureSpace(doc, y, 40);
   yy = drawHeader(yy) + 4;
   for (const row of rows) {
+    const safeRow = columns.map((_, i) => pdfSafe(row[i] || '—'));
     let rowHeight = 12;
     for (let i = 0; i < columns.length; i += 1) {
-      doc.font('Helvetica').fontSize(8.5);
-      rowHeight = Math.max(rowHeight, doc.heightOfString(row[i] || '—', { width: columns[i].width - 8 }));
+      doc.font(seumFont(doc, false)).fontSize(8.5);
+      rowHeight = Math.max(rowHeight, doc.heightOfString(safeRow[i], { width: columns[i].width - 8 }));
     }
     rowHeight += 6;
     if (yy + rowHeight > PAGE_BOTTOM) {
@@ -999,8 +1158,8 @@ function drawTable(doc: PDFKit.PDFDocument, columns: PdfColumn[], rows: string[]
     }
     let x = PAGE_LEFT + 4;
     for (let i = 0; i < columns.length; i += 1) {
-      doc.font('Helvetica').fontSize(8.5).fillColor(COLORS.ink)
-        .text(row[i] || '—', x, yy, { width: columns[i].width - 8 });
+      doc.font(seumFont(doc, false)).fontSize(8.5).fillColor(COLORS.ink)
+        .text(safeRow[i], x, yy, { width: columns[i].width - 8 });
       x += columns[i].width;
     }
     yy += rowHeight;
@@ -1016,14 +1175,16 @@ function writeParagraph(
   y: number,
   opts: { bold?: boolean; italic?: boolean; size?: number; color?: string; x?: number; width?: number; gap?: number } = {},
 ): number {
-  const font = opts.bold ? 'Helvetica-Bold' : opts.italic ? 'Helvetica-Oblique' : 'Helvetica';
+  // Amiri has no true italic; italic text falls back to the regular weight.
+  const font = seumFont(doc, Boolean(opts.bold));
+  const safeContent = pdfSafe(content);
   const size = opts.size ?? 9.5;
   const x = opts.x ?? PAGE_LEFT;
   const width = opts.width ?? PAGE_WIDTH;
   doc.font(font).fontSize(size);
-  const height = doc.heightOfString(content, { width });
+  const height = doc.heightOfString(safeContent, { width });
   const yy = ensureSpace(doc, y, height);
-  doc.font(font).fontSize(size).fillColor(opts.color ?? COLORS.ink).text(content, x, yy, { width });
+  doc.font(font).fontSize(size).fillColor(opts.color ?? COLORS.ink).text(safeContent, x, yy, { width });
   return yy + height + (opts.gap ?? 2);
 }
 
@@ -1033,8 +1194,8 @@ function stampFooters(doc: PDFKit.PDFDocument, version: number, generatedAt: str
     doc.switchToPage(range.start + i);
     const bottomMargin = doc.page.margins.bottom;
     doc.page.margins.bottom = 0;
-    doc.font('Helvetica').fontSize(8).fillColor(COLORS.light)
-      .text(`Version ${version} · generated ${generatedAt}`, PAGE_LEFT, 806, {
+    doc.font(seumFont(doc, false)).fontSize(8).fillColor(COLORS.light)
+      .text(pdfSafe(`Version ${version} · generated ${generatedAt}`), PAGE_LEFT, 806, {
         width: PAGE_WIDTH,
         align: 'center',
         lineBreak: false,
@@ -1050,6 +1211,7 @@ function renderToBuffer(
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ size: 'A4', margin: PAGE_LEFT, bufferPages: true });
+      registerSeumPdfFonts(doc);
       const chunks: Buffer[] = [];
       doc.on('data', (chunk: Buffer) => chunks.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(chunks)));

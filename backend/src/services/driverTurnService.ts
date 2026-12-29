@@ -275,7 +275,7 @@ export async function getDriverTurnOrder(tenantId: string, legId: string) {
     const common = {
       driverId: userId,
       name: d.name || 'Driver',
-      phone: d.phone ?? d.email ?? null,
+      phone: d.phone ?? null,
       baseCity,
       inPickupCity,
       lastLegAt,

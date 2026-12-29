@@ -30,6 +30,8 @@ router.post('/import', authenticate, requireRole(...BOOKING_WRITE), importUpload
 
 router.get('/trips/:tripId/availability', authenticate, requireRole(...BOOKING_READ), bookingController.getTripAvailability);
 router.get('/dashboard', authenticate, requireRole(...BOOKING_READ), bookingController.getBookingDashboard);
+// B35 — duplicate booking check (must be registered before /:id routes)
+router.get('/duplicate-check', authenticate, requireRole(...BOOKING_READ), bookingController.checkDuplicateBooking);
 router.get('/waitlist', authenticate, requireRole(...BOOKING_READ), bookingController.listWaitlist);
 router.post('/waitlist', authenticate, requireRole(...BOOKING_WRITE), bookingController.joinWaitlist);
 router.post('/waitlist/expire-offers', authenticate, requireRole(...BOOKING_WRITE), bookingController.expireWaitlistOffers);

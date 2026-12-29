@@ -25,6 +25,28 @@ describe('createDriver', () => {
     expect(result.employeeCode).toBe('D001');
   });
 
+  it('persists baseCity on create and maps it back', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'role-driver' })
+      .mockResolvedValueOnce({
+        id: DRIVER_ID, tenant_id: TID, user_id: UID, employee_code: null, base_city: 'Jeddah',
+        status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01',
+      });
+    mockBcryptHash.mockResolvedValue('hashed');
+    mockQuery.mockResolvedValue([]);
+    const { createDriver } = require('../services/driverService');
+    const result = await createDriver(TID, UID, {
+      email: 'base@test.com', password: 'pass123', name: 'Base Driver', baseCity: ' Jeddah ', status: 'active',
+    });
+    const insertCall = mockQueryOne.mock.calls.find((c: any[]) => String(c[0]).includes('INSERT INTO drivers'));
+    expect(insertCall).toBeDefined();
+    expect(insertCall[0]).toContain('base_city');
+    expect(insertCall[1]).toContain('Jeddah');
+    expect(insertCall[1]).toHaveLength(17);
+    expect(result.baseCity).toBe('Jeddah');
+  });
+
   it('throws if email already exists', async () => {
     mockQueryOne.mockResolvedValue({ id: 'existing-user' });
     const { createDriver } = require('../services/driverService');
@@ -33,12 +55,13 @@ describe('createDriver', () => {
 });
 
 describe('listDrivers', () => {
-  it('returns paginated drivers', async () => {
+  it('returns paginated drivers including baseCity', async () => {
     mockQueryOne.mockResolvedValue({ count: 1 });
-    mockQuery.mockResolvedValue([{ id: DRIVER_ID, tenant_id: TID, status: 'active', user_name: 'John', user_email: 'j@t.com', employee_code: 'D001', created_at: '2025-01-01', updated_at: '2025-01-01' }]);
+    mockQuery.mockResolvedValue([{ id: DRIVER_ID, tenant_id: TID, status: 'active', user_name: 'John', user_email: 'j@t.com', employee_code: 'D001', base_city: 'Jeddah', created_at: '2025-01-01', updated_at: '2025-01-01' }]);
     const { listDrivers } = require('../services/driverService');
     const result = await listDrivers(TID, { page: 1, pageSize: 20 }, false);
     expect(result.data).toHaveLength(1);
+    expect(result.data[0].baseCity).toBe('Jeddah');
     expect(result.meta.total).toBe(1);
   });
 });
@@ -84,6 +107,41 @@ describe('updateDriver', () => {
     expect(sql).not.toContain('licenseExpiry');
     expect(sql).not.toContain('licenseNumber');
     expect(sql).not.toContain('employeeCode');
+  });
+
+  it('maps baseCity to base_city on update and allows clearing it', async () => {
+    mockQueryOne
+      .mockResolvedValueOnce({ id: DRIVER_ID })
+      .mockResolvedValueOnce({ id: DRIVER_ID, tenant_id: TID, user_name: 'John', user_email: 'j@t.com', base_city: 'Makkah', status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01' });
+    mockQuery.mockResolvedValue([]);
+    const { updateDriver } = require('../services/driverService');
+    const updated = await updateDriver(TID, DRIVER_ID, { baseCity: 'Makkah' }, false);
+    const updateCall = mockQuery.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE drivers'));
+    expect(updateCall[0]).toContain('base_city');
+    expect(updateCall[1]).toContain('Makkah');
+    expect(updated.baseCity).toBe('Makkah');
+
+    mockQueryOne
+      .mockReset()
+      .mockResolvedValueOnce({ id: DRIVER_ID })
+      .mockResolvedValueOnce({ id: DRIVER_ID, tenant_id: TID, user_name: 'John', user_email: 'j@t.com', base_city: null, status: 'active', created_at: '2025-01-01', updated_at: '2025-01-01' });
+    mockQuery.mockClear();
+    mockQuery.mockResolvedValue([]);
+    const cleared = await updateDriver(TID, DRIVER_ID, { baseCity: '' }, false);
+    const clearCall = mockQuery.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE drivers'));
+    expect(clearCall[0]).toContain('base_city = $1');
+    expect(clearCall[1][0]).toBeNull();
+    expect(cleared.baseCity).toBeNull();
+  });
+
+  it('validates baseCity in create/update schemas (trim, nullable, max 120)', () => {
+    const { createDriverSchema, updateDriverSchema } = require('../validators/drivers');
+    expect(createDriverSchema.parse({
+      email: 'a@b.com', password: 'pass123', name: 'A', baseCity: '  Riyadh ',
+    }).baseCity).toBe('Riyadh');
+    expect(updateDriverSchema.parse({ baseCity: null }).baseCity).toBeNull();
+    expect(updateDriverSchema.parse({ baseCity: '' }).baseCity).toBe('');
+    expect(() => updateDriverSchema.parse({ baseCity: 'x'.repeat(121) })).toThrow();
   });
 
   it('super admin update does not require tenant_id in the WHERE clause', async () => {

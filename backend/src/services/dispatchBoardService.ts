@@ -101,6 +101,7 @@ export interface DispatchBoardBus {
   capacitySeated: number;
   status: string;
   readinessStatus: string | null;
+  hasExpiredDocs: boolean;
   defaultDriverId: string | null;
   available: boolean;
   blocks: DispatchBoardBlock[];
@@ -120,6 +121,7 @@ export interface DispatchBoardDriver {
   onLeave: boolean;
   leave: DispatchBoardLeave | null;
   available: boolean;
+  unavailableReason: string | null;
   blocks: DispatchBoardBlock[];
 }
 
@@ -325,7 +327,10 @@ const BUSES_SQL = `
          b.status, b.default_driver_id,
          (SELECT r.status FROM bus_readiness r
            WHERE r.bus_id = b.id AND r.tenant_id = b.tenant_id
-           ORDER BY r.checked_at DESC LIMIT 1) AS readiness_status
+           ORDER BY r.checked_at DESC LIMIT 1) AS readiness_status,
+         EXISTS (SELECT 1 FROM bus_documents d
+                  WHERE d.bus_id = b.id AND d.tenant_id = b.tenant_id
+                    AND d.expiry_date < $2 AND d.status = 'approved') AS has_expired_docs
     FROM buses b
    WHERE b.tenant_id = $1
      AND b.is_active = true
@@ -344,7 +349,8 @@ const MAINTENANCE_SQL = `
 
 const DRIVERS_SQL = `
   SELECT DISTINCT u.id, u.name,
-         d.id AS driver_id, d.base_city, d.status AS driver_status
+         d.id AS driver_id, d.base_city, d.status AS driver_status,
+         d.license_expiry, d.medical_fitness_expiry
     FROM users u
     JOIN user_roles ur ON ur.user_id = u.id
     JOIN roles r ON r.id = ur.role_id
@@ -496,7 +502,7 @@ export async function getDispatchBoard(
   // Independent day reads run together; assignments are fetched once leg ids are known.
   const [legRowsRaw, busRowsRaw, maintenanceRowsRaw, driverRowsRaw, leaveRowsRaw, nearestRowsRaw] = await Promise.all([
     query<any>(DAY_LEGS_SQL, [tenantId, selectedDate]),
-    query<any>(BUSES_SQL, [tenantId]),
+    query<any>(BUSES_SQL, [tenantId, selectedDate]),
     query<any>(MAINTENANCE_SQL, [tenantId, selectedDate]),
     query<any>(DRIVERS_SQL, [tenantId]),
     query<any>(LEAVES_SQL, [tenantId, selectedDate]),
@@ -595,6 +601,7 @@ export async function getDispatchBoard(
       capacitySeated: Number(row.capacity_seated || 0),
       status: String(row.status || 'active'),
       readinessStatus: row.readiness_status ?? null,
+      hasExpiredDocs: Boolean(row.has_expired_docs),
       defaultDriverId: row.default_driver_id ?? null,
       available: false,
       blocks: [],
@@ -650,6 +657,7 @@ export async function getDispatchBoard(
     bus.available = bus.status === 'active'
       && bus.readinessStatus !== 'out_of_service'
       && bus.readinessStatus !== 'in_maintenance'
+      && !bus.hasExpiredDocs
       && !hasLegBlock
       && !hasMaintenance;
   }
@@ -677,6 +685,19 @@ export async function getDispatchBoard(
           type: leaveRow.leave_type ?? null,
         }
       : null;
+    const driverStatus = row.driver_status ? String(row.driver_status) : null;
+    const licenseExpiry = dateOnly(row.license_expiry);
+    const medicalExpiry = dateOnly(row.medical_fitness_expiry);
+    let unavailableReason: string | null = null;
+    if (driverStatus && driverStatus !== 'active') {
+      unavailableReason = `Driver is not active (${driverStatus})`;
+    } else if (licenseExpiry && licenseExpiry < selectedDate) {
+      unavailableReason = `Licence expired on ${licenseExpiry}`;
+    } else if (medicalExpiry && medicalExpiry < selectedDate) {
+      unavailableReason = `Medical fitness expired on ${medicalExpiry}`;
+    } else if (leave) {
+      unavailableReason = 'On leave';
+    }
     if (driverById.has(id)) continue;
     const driver: DispatchBoardDriver = {
       id,
@@ -685,6 +706,7 @@ export async function getDispatchBoard(
       onLeave: Boolean(leave),
       leave,
       available: false,
+      unavailableReason,
       blocks: [],
     };
     drivers.push(driver);
@@ -753,7 +775,12 @@ export async function getDispatchBoard(
     markBlockConflicts(driver.blocks, openLegIds, legCodeById);
     driver.blocks.sort((a, b) => a.startAt.localeCompare(b.startAt) || a.id.localeCompare(b.id));
     const hasLegBlock = driver.blocks.some((b) => b.kind === 'leg' || b.kind === 'conflict');
-    driver.available = !driver.onLeave && !hasLegBlock;
+    if (!driver.unavailableReason && hasLegBlock) {
+      driver.unavailableReason = 'Assigned to another leg';
+    }
+    driver.available = !driver.onLeave
+      && !hasLegBlock
+      && !driver.unavailableReason;
   }
 
   // ── counters ──
@@ -805,7 +832,8 @@ export async function getDispatchBoard(
   };
 
   const unassignedLegs = legs.filter(
-    (leg) => (leg.status === 'scheduled' || leg.status === 'assigned') && leg.assignments.length === 0,
+    (leg) => (leg.status === 'scheduled' || leg.status === 'assigned')
+      && leg.assignments.length < leg.requiredVehicles,
   );
 
   const nearestDays: DispatchBoardNearestDays = {

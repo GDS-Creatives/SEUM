@@ -125,6 +125,15 @@ export const batchDEn: Record<string, string> = {
   "bookings.new.seatSingular": "seat",
   "bookings.new.seatPlural": "seats",
   "bookings.new.wlJoinedB": ". You'll be notified when seats free up.",
+  "bookings.new.duplicateTitle": "Possible duplicate booking",
+  "bookings.new.duplicateHint": "An existing booking for this agent matches the same group number, Nusuk number, or arrival flight and date. Open it or create this booking anyway.",
+  "bookings.new.duplicateReasons": "Matches",
+  "bookings.new.duplicateOpenExisting": "Open existing",
+  "bookings.new.duplicateCreateAnyway": "Create anyway",
+  "bookings.new.duplicateCancel": "Cancel",
+  "bookings.new.dupReasonGroup": "Same group number",
+  "bookings.new.dupReasonNusuk": "Same Nusuk group number",
+  "bookings.new.dupReasonFlight": "Same arrival flight on same date",
 
   // ─── Booking detail ───
   "bookings.detail.loading": "Loading booking...",
@@ -1016,6 +1025,13 @@ export const batchDEn: Record<string, string> = {
   "bookings.list.typeSeat": "Seat",
   "bookings.list.typeProgramme": "Programme",
   "bookings.list.legsAssigned": "Legs assigned",
+
+  // ─── B35 booking import duplicates ───
+  "bookings.import.duplicatesTitle": "Duplicate Rows Skipped",
+  "bookings.import.duplicatesSub": "These rows matched an existing booking for the same agent and were not imported. Open the existing booking or adjust the row and re-import.",
+  "bookings.import.duplicatesSkipped": "duplicate row(s) were skipped and not imported.",
+  "bookings.import.duplicateReasons": "Reasons",
+  "bookings.import.duplicateOpenExisting": "Open existing",
 };
 
 export const batchDAr: Record<string, string> = {
@@ -1129,6 +1145,15 @@ export const batchDAr: Record<string, string> = {
   "bookings.new.seatSingular": "مقعد",
   "bookings.new.seatPlural": "مقاعد",
   "bookings.new.wlJoinedB": ". سيتم إشعارك عند توفر المقاعد.",
+  "bookings.new.duplicateTitle": "حجز محتمل مكرر",
+  "bookings.new.duplicateHint": "يوجد حجز سابق لنفس الوكيل يطابق رقم المجموعة أو رقم نسك أو رحلة الوصول والتاريخ. افتح الحجز الموجود أو أنشئ هذا الحجز على أي حال.",
+  "bookings.new.duplicateReasons": "أوجه التطابق",
+  "bookings.new.duplicateOpenExisting": "فتح الحجز الموجود",
+  "bookings.new.duplicateCreateAnyway": "إنشاء على أي حال",
+  "bookings.new.duplicateCancel": "إلغاء",
+  "bookings.new.dupReasonGroup": "نفس رقم المجموعة",
+  "bookings.new.dupReasonNusuk": "نفس رقم مجموعة نسك",
+  "bookings.new.dupReasonFlight": "نفس رحلة الوصول في نفس التاريخ",
 
   // ─── Booking detail ───
   "bookings.detail.loading": "جارٍ تحميل الحجز...",
@@ -2020,4 +2045,11 @@ export const batchDAr: Record<string, string> = {
   "bookings.list.typeSeat": "مقاعد",
   "bookings.list.typeProgramme": "برنامج",
   "bookings.list.legsAssigned": "المراحل المسندة",
+
+  // ─── B35 booking import duplicates ───
+  "bookings.import.duplicatesTitle": "الصفوف المكررة التي تم تخطيها",
+  "bookings.import.duplicatesSub": "طابقت هذه الصفوف حجزاً موجوداً لنفس الوكيل ولم يتم استيرادها. افتح الحجز الموجود أو عدّل الصف وأعد الاستيراد.",
+  "bookings.import.duplicatesSkipped": "صف(وف) مكرر تم تخطيه ولم يتم استيراده.",
+  "bookings.import.duplicateReasons": "الأسباب",
+  "bookings.import.duplicateOpenExisting": "فتح الحجز الموجود",
 };

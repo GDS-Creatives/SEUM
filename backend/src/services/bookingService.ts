@@ -406,6 +406,150 @@ export async function getTripAvailability(tenantId: string, tripId: string) {
   };
 }
 
+export interface DuplicateBookingParams {
+  customerId?: string | null;
+  groupNo?: string | null;
+  nusukGroupNo?: string | null;
+  arrivalFlight?: string | null;
+  arrivalDate?: string | null;
+  excludeBookingId?: string | null;
+}
+
+export interface DuplicateBookingMatch {
+  bookingId: string;
+  bookingReference: string;
+  status: string;
+  groupName: string | null;
+  groupNo: string | null;
+  nusukGroupNo: string | null;
+  arrivalFlight: string | null;
+  arrivalDate: string | null;
+  tripId: string | null;
+  tripNumber: string | null;
+  reasons: string[];
+}
+
+function normalizeFlightNo(value: unknown): string {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function normalizeDateOnly(value: unknown): string {
+  return String(value ?? '').trim().slice(0, 10);
+}
+
+function firstString(...values: unknown[]): string {
+  for (const v of values) {
+    if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
+  }
+  return '';
+}
+
+/**
+ * B35: advisory duplicate check before creating a booking. Matches active
+ * bookings of the same agent/customer on group number, Nusuk group number, or
+ * the same arrival flight number on the same date (whitespace/punctuation/case
+ * insensitive for flight numbers).
+ */
+export async function checkDuplicateBooking(
+  tenantId: string,
+  params: DuplicateBookingParams,
+): Promise<{ duplicates: DuplicateBookingMatch[] }> {
+  const customerId = firstString(params.customerId);
+  if (!customerId) return { duplicates: [] };
+
+  const groupNo = firstString(params.groupNo).toLowerCase();
+  const nusukGroupNo = firstString(params.nusukGroupNo).toLowerCase();
+  const flightNo = normalizeFlightNo(params.arrivalFlight);
+  const arrivalDate = normalizeDateOnly(params.arrivalDate);
+  const matchFlight = !!(flightNo && arrivalDate);
+  if (!groupNo && !nusukGroupNo && !matchFlight) return { duplicates: [] };
+
+  const values: any[] = [tenantId, customerId];
+  let excludeSql = '';
+  const excludeBookingId = firstString(params.excludeBookingId);
+  if (excludeBookingId) {
+    values.push(excludeBookingId);
+    excludeSql = `AND bk.id <> $${values.length}`;
+  }
+
+  const rows = await query<any>(
+    `SELECT bk.id, bk.customer_id, bk.booking_reference, bk.status,
+            bk.group_name, bk.group_no, bk.nusuk_group_no, bk.flights,
+            bk.trip_id, t.trip_number
+     FROM bookings bk
+     LEFT JOIN customers c ON c.id = bk.customer_id AND c.tenant_id = bk.tenant_id
+     LEFT JOIN trips t ON t.id = bk.trip_id AND t.tenant_id = bk.tenant_id
+     WHERE bk.tenant_id = $1
+       AND bk.customer_id = $2
+       AND bk.deleted_at IS NULL
+       AND bk.status <> 'cancelled' ${excludeSql}
+     ORDER BY bk.created_at DESC, bk.booking_date DESC`,
+    values,
+  );
+
+  const duplicates: DuplicateBookingMatch[] = [];
+  for (const row of rows || []) {
+    // Defensive guards mirroring the SQL filters (also keeps mocked rows honest).
+    if (!row || row.status === 'cancelled' || row.deleted_at) continue;
+    if (row.customer_id && row.customer_id !== customerId) continue;
+    if (excludeBookingId && row.id === excludeBookingId) continue;
+
+    const reasons: string[] = [];
+    if (groupNo && String(row.group_no ?? '').trim().toLowerCase() === groupNo) {
+      reasons.push('Same group number');
+    }
+    if (nusukGroupNo && String(row.nusuk_group_no ?? '').trim().toLowerCase() === nusukGroupNo) {
+      reasons.push('Same Nusuk group number');
+    }
+
+    const flightRows = parseJsonArray(row.flights);
+    let matchedFlightNo: string | null = null;
+    let matchedFlightDate: string | null = null;
+    let firstArrivalNo: string | null = null;
+    let firstArrivalDate: string | null = null;
+    for (const rawFlight of flightRows) {
+      if (!rawFlight || typeof rawFlight !== 'object') continue;
+      const f = rawFlight as any;
+      const rawNo = firstString(f.flightNo, f.flight_number, f.number);
+      const fDate = normalizeDateOnly(firstString(f.date, f.flight_date, f.arrival_date));
+      const fType = (firstString(f.flightType, f.flight_type) || 'arrival').toLowerCase();
+      const isArrival = fType === 'arrival' || fType === '';
+      if (!isArrival) continue;
+      if (!firstArrivalNo && rawNo) {
+        firstArrivalNo = rawNo;
+        firstArrivalDate = fDate || null;
+      }
+      if (
+        matchFlight
+        && !matchedFlightNo
+        && normalizeFlightNo(rawNo) === flightNo
+        && fDate === arrivalDate
+      ) {
+        matchedFlightNo = rawNo;
+        matchedFlightDate = fDate;
+      }
+    }
+    if (matchedFlightNo) reasons.push('Same arrival flight on same date');
+
+    if (reasons.length === 0) continue;
+    duplicates.push({
+      bookingId: row.id,
+      bookingReference: row.booking_reference,
+      status: row.status,
+      groupName: row.group_name || null,
+      groupNo: row.group_no || null,
+      nusukGroupNo: row.nusuk_group_no || null,
+      arrivalFlight: matchedFlightNo ?? firstArrivalNo ?? null,
+      arrivalDate: matchedFlightDate ?? firstArrivalDate ?? null,
+      tripId: row.trip_id || null,
+      tripNumber: row.trip_number || null,
+      reasons,
+    });
+  }
+
+  return { duplicates };
+}
+
 export async function createBooking(tenantId: string, input: CreateBookingInput) {
   const customer = await queryOne<{ id: string }>(
     'SELECT id FROM customers WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',

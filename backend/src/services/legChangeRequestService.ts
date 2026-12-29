@@ -2,7 +2,7 @@ import { v4 as uuid } from 'uuid';
 import { query, queryOne, transaction } from '../db';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { logger } from '../utils/logger';
-import { recordAssignmentHistory, syncTripRollup } from './tripLegService';
+import { recordAssignmentHistory, pickupAtFromRiyadhWallClock, syncTripRollup, syncTripScheduleFromEarliestLeg } from './tripLegService';
 import { notifyLegEvent } from './legMessageService';
 
 /**
@@ -417,6 +417,26 @@ export async function acceptLegChangeRequest(
 
     // Merged values: only the requested fields come from the request; every
     // other field keeps the fresh leg value read inside this transaction.
+    // B32: a changed departure time/date recomputes pickup_at (same wall-clock
+    // in Asia/Riyadh) and moves the trip's scheduled date/start time to the
+    // earliest leg in the SAME transaction so every screen agrees.
+    const dateOrTimeChanged =
+      changedFields.includes('departureTime') || changedFields.includes('legDate');
+    const nextPickupAt = dateOrTimeChanged
+      ? pickupAtFromRiyadhWallClock(next.legDate, next.departureTime)
+      : null;
+    const legUpdateParams: any[] = [
+      next.legDate,
+      next.departureTime,
+      next.arrivalTime,
+      next.paxPlanned,
+      next.pickupPoint,
+      next.origin,
+      next.destination,
+    ];
+    if (dateOrTimeChanged) legUpdateParams.push(nextPickupAt);
+    legUpdateParams.push(requestRow.trip_leg_id, tenantId);
+    const idParam = dateOrTimeChanged ? 9 : 8;
     await client.query(
       `UPDATE trip_legs
           SET leg_date = $1,
@@ -426,21 +446,20 @@ export async function acceptLegChangeRequest(
               pickup_point = $5,
               origin = $6,
               destination = $7,
+              ${dateOrTimeChanged ? 'pickup_at = $8,' : ''}
               edited_manually = TRUE,
               updated_at = NOW()
-        WHERE id = $8 AND tenant_id = $9`,
-      [
-        next.legDate,
-        next.departureTime,
-        next.arrivalTime,
-        next.paxPlanned,
-        next.pickupPoint,
-        next.origin,
-        next.destination,
-        requestRow.trip_leg_id,
-        tenantId,
-      ],
+        WHERE id = $${idParam} AND tenant_id = $${idParam + 1}`,
+      legUpdateParams,
     );
+
+    if (dateOrTimeChanged) {
+      await syncTripScheduleFromEarliestLeg(
+        tenantId,
+        String(leg.trip_id),
+        (sql, params) => client.query(sql, params),
+      );
+    }
 
     if (receiptRelevant) {
       await client.query(
@@ -516,10 +535,15 @@ export async function acceptLegChangeRequest(
   }
   if (outcome.snapshotRelevant) {
     try {
-      await notifyLegEvent(tenantId, {
+      // B37: D23 dispatch is fire-and-forget after the DB commit so accepting a
+      // change request returns without waiting for SMTP/WhatsApp delivery.
+      const pending = notifyLegEvent(tenantId, {
         legId: outcome.legId,
         eventType: 'time_changed',
         actorId: actor?.userId ?? null,
+      });
+      Promise.resolve(pending).catch((err) => {
+        logger.warn({ err, tenantId, legId: outcome.legId }, 'Failed to send leg change-request message');
       });
     } catch (err) {
       logger.warn({ err, tenantId, legId: outcome.legId }, 'Failed to send leg change-request message');

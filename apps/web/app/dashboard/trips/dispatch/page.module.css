@@ -199,6 +199,7 @@
 
 /* D22: fleet stats, day counters, nearest-day buttons */
 .statsBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.statsNote { font-size: 11px; font-weight: 700; color: var(--color-text-secondary); white-space: nowrap; }
 .statChip { display: inline-flex; align-items: center; padding: 5px 10px; border: 1px solid var(--color-border); border-radius: 9999px; background: var(--color-surface); font-size: 11px; font-weight: 600; color: var(--color-text); white-space: nowrap; }
 .statShortfall { display: inline-flex; align-items: center; padding: 5px 10px; border: 1px solid #fca5a5; border-radius: 9999px; background: #fef2f2; color: #b91c1c; font-size: 11px; font-weight: 700; white-space: nowrap; }
 

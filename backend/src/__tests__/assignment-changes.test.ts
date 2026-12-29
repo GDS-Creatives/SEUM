@@ -613,6 +613,7 @@ describe('D18 leg change requests', () => {
     const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
     expect(legUpdate).toBeTruthy();
     expect(legUpdate!.sql).toContain('edited_manually = TRUE');
+    expect(legUpdate!.sql).toContain('pickup_at = $8');
     expect(legUpdate!.params).toEqual([
       '2027-01-15', // legDate fresh (unchanged by request)
       '11:30',      // requested departureTime applied
@@ -621,6 +622,7 @@ describe('D18 leg change requests', () => {
       'New Hotel',  // fresh pickup point kept
       'Jeddah',     // fresh origin kept
       'Madinah',    // fresh destination kept
+      '2027-01-15T08:30:00.000Z', // B32: pickup_at recomputed (11:30 Asia/Riyadh)
       'leg-1', TID,
     ]);
 
@@ -630,8 +632,13 @@ describe('D18 leg change requests', () => {
     expect(receiptReset!.sql).toContain('second_driver_received_at = NULL');
     expect(receiptReset!.params).toEqual(['leg-1', TID]);
 
-    // Departure-only change is not a date change → no trip rollup.
-    expect(txCallsMatching(/UPDATE trips t/)).toHaveLength(0);
+    // B32: a departure-time change keeps trips.scheduled_date/start_time in
+    // step with the earliest leg inside the same transaction; no date-change
+    // rollup is needed after commit.
+    const txScheduleUpdate = txCallsMatching(/UPDATE trips t/);
+    expect(txScheduleUpdate).toHaveLength(1);
+    expect(txScheduleUpdate[0].sql).toContain('scheduled_start_time');
+    expect(txScheduleUpdate[0].params).toEqual(['trip-1', TID]);
     expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(false);
 
     const reqUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_leg_change_requests'));
@@ -740,8 +747,11 @@ describe('D18 leg change requests', () => {
 
     const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
     expect(legUpdate!.params[0]).toBe('2027-01-16');
-    // Rollup happens after the transaction commits (pool query, not tx client).
-    expect(txCallsMatching(/UPDATE trips t/)).toHaveLength(0);
+    expect(legUpdate!.params).toContain('2027-01-16T07:00:00.000Z'); // 10:00 Asia/Riyadh
+    // B32: schedule sync happens inside the transaction; the bus/driver rollup
+    // still happens after the transaction commits (pool query, not tx client).
+    expect(txCallsMatching(/UPDATE trips t/)).toHaveLength(1);
+    expect(txCallsMatching(/UPDATE trips t/)[0].sql).toContain('scheduled_date');
     expect(
       mockQ.mock.calls.some(([sql]) =>
         String(sql).includes('UPDATE trips t') && String(sql).includes('bus_id = sub.bus_id')),
@@ -941,5 +951,82 @@ describe('D18 getLegAssignmentHistory mapping', () => {
     const sql = String(mockQ.mock.calls[0][0]);
     expect(sql).toContain('ORDER BY h.created_at DESC');
     expect(mockQ.mock.calls[0][1]).toEqual([TID, 'leg-1']);
+  });
+});
+
+describe('B32 consistent leg time, pickup_at and trip schedule', () => {
+  it('updateLeg recomputes pickup_at (Asia/Riyadh) and syncs trip start when departure time changes', async () => {
+    installBaseMocks({
+      leg: legRow({
+        leg_date: '2027-01-15',
+        departure_time: '10:00',
+        pickup_at: '2027-01-15T07:00:00.000Z',
+      }),
+    });
+
+    await updateLeg(TID, 'leg-1', { departureTime: '11:00' } as any, ACTOR);
+
+    const legUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs SET'));
+    expect(legUpdate).toBeTruthy();
+    expect(String(legUpdate[0])).toContain('pickup_at = $');
+    expect(legUpdate[1]).toContain('2027-01-15T08:00:00.000Z');
+
+    const scheduleSync = mockQ.mock.calls.find(
+      ([sql]) => String(sql).includes('UPDATE trips t') && String(sql).includes('scheduled_start_time'),
+    );
+    expect(scheduleSync).toBeTruthy();
+    expect(String(scheduleSync[0])).toContain('ORDER BY l.leg_date ASC');
+    expect(scheduleSync[1]).toEqual(['trip-1', TID]);
+  });
+
+  it('updateLeg recomputes pickup_at from the new date when legDate changes', async () => {
+    installBaseMocks({
+      leg: legRow({
+        leg_date: '2027-01-15',
+        departure_time: '11:00',
+        pickup_at: '2027-01-15T08:00:00.000Z',
+      }),
+    });
+
+    await updateLeg(TID, 'leg-1', { legDate: '2027-01-16' } as any, ACTOR);
+
+    const legUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs SET'));
+    expect(legUpdate[1]).toContain('2027-01-16T08:00:00.000Z');
+  });
+
+  it('updateLeg honours an explicitly provided pickupAt instead of recomputing it', async () => {
+    installBaseMocks({
+      leg: legRow({
+        departure_time: '10:00',
+        pickup_at: '2027-01-15T07:00:00.000Z',
+      }),
+    });
+
+    await updateLeg(
+      TID,
+      'leg-1',
+      { departureTime: '11:00', pickupAt: '2027-01-15T09:00:00.000Z' } as any,
+      ACTOR,
+    );
+
+    const legUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs SET'));
+    expect(legUpdate[1]).toContain('2027-01-15T09:00:00.000Z');
+    expect(legUpdate[1]).not.toContain('2027-01-15T08:00:00.000Z');
+  });
+
+  it('updateLeg clears pickup_at when departureTime is cleared', async () => {
+    installBaseMocks({
+      leg: legRow({
+        departure_time: '10:00',
+        pickup_at: '2027-01-15T07:00:00.000Z',
+      }),
+    });
+
+    await updateLeg(TID, 'leg-1', { departureTime: null } as any, ACTOR);
+
+    const legUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs SET'));
+    expect(String(legUpdate[0])).toContain('pickup_at = $');
+    expect(legUpdate[1]).toContain(null);
+    expect(legUpdate[1]).not.toContain('2027-01-15T07:00:00.000Z');
   });
 });

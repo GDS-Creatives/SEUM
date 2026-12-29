@@ -6,6 +6,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { registerUser } from './authService';
 import { getVehicleManifest } from './legVehicleManifestService';
 import { generateInvoicePdf, getInvoiceDetail } from './invoiceService';
+import { registerSeumPdfFonts, seumFont, pdfSafe } from '../utils/pdfFonts';
 import type {
   AgentInvoicesQuery,
   AgentPaymentsQuery,
@@ -241,7 +242,7 @@ export async function getAgentLegManifest(tenantId: string, userId: string, legI
 
 function drawRow(doc: PDFKit.PDFDocument, cells: Array<{ text: string; x: number; width: number }>, y: number) {
   for (const cell of cells) {
-    doc.text(cell.text, cell.x, y, { width: cell.width, lineBreak: false });
+    doc.text(pdfSafe(cell.text), cell.x, y, { width: cell.width, lineBreak: false });
   }
 }
 
@@ -249,38 +250,39 @@ function buildManifestPdf(manifest: any): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ margin: 40, size: 'A4' });
+      registerSeumPdfFonts(doc);
       const chunks: Buffer[] = [];
       doc.on('data', (chunk: Buffer) => chunks.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
 
       const leg = manifest.leg || {};
       const left = 40;
-      doc.fontSize(18).font('Helvetica-Bold').fillColor('#000').text('TRIP MANIFEST', left, 40);
-      doc.fontSize(10).font('Helvetica').fillColor('#444');
-      doc.text(`Trip: ${leg.tripNumber || '—'}${leg.tripTitle ? ` — ${leg.tripTitle}` : ''}`, left, 66);
-      doc.text(`Leg: ${leg.legCode || '—'} · ${leg.origin || ''} → ${leg.destination || ''}`, left, 80);
-      doc.text(`Date: ${leg.legDate || '—'} · Departure: ${leg.departureTime || '—'} · Arrival: ${leg.arrivalTime || '—'}`, left, 94);
-      doc.text(`Agent: ${leg.agentName || '—'} · Group leader: ${leg.groupLeader || '—'}${leg.groupLeaderNo ? ` (${leg.groupLeaderNo})` : ''}`, left, 108);
-      doc.text(`Total passengers: ${manifest.totalPassengers ?? 0} · Vehicles: ${(manifest.vehicles || []).length}`, left, 122);
+      doc.fontSize(18).font(seumFont(doc, true)).fillColor('#000').text('TRIP MANIFEST', left, 40);
+      doc.fontSize(10).font(seumFont(doc, false)).fillColor('#444');
+      doc.text(pdfSafe(`Trip: ${leg.tripNumber || '—'}${leg.tripTitle ? ` — ${leg.tripTitle}` : ''}`), left, 66);
+      doc.text(pdfSafe(`Leg: ${leg.legCode || '—'} · ${leg.origin || ''} → ${leg.destination || ''}`), left, 80);
+      doc.text(pdfSafe(`Date: ${leg.legDate || '—'} · Departure: ${leg.departureTime || '—'} · Arrival: ${leg.arrivalTime || '—'}`), left, 94);
+      doc.text(pdfSafe(`Agent: ${leg.agentName || '—'} · Group leader: ${leg.groupLeader || '—'}${leg.groupLeaderNo ? ` (${leg.groupLeaderNo})` : ''}`), left, 108);
+      doc.text(pdfSafe(`Total passengers: ${manifest.totalPassengers ?? 0} · Vehicles: ${(manifest.vehicles || []).length}`), left, 122);
       doc.moveTo(left, 140).lineTo(555, 140).strokeColor('#cccccc').stroke();
 
       let y = 152;
       const vehicles = Array.isArray(manifest.vehicles) ? manifest.vehicles : [];
       if (vehicles.length === 0) {
-        doc.fontSize(10).font('Helvetica').fillColor('#666').text('No vehicles are assigned to this leg yet.', left, y);
+        doc.fontSize(10).font(seumFont(doc, false)).fillColor('#666').text('No vehicles are assigned to this leg yet.', left, y);
       }
       for (const vehicle of vehicles) {
         if (y > 720) { doc.addPage(); y = 50; }
-        doc.fontSize(12).font('Helvetica-Bold').fillColor('#000')
-          .text(`Vehicle: ${vehicle.plateNumber || '—'}${vehicle.driverName ? ` · Driver: ${vehicle.driverName}` : ''}`, left, y);
+        doc.fontSize(12).font(seumFont(doc, true)).fillColor('#000')
+          .text(pdfSafe(`Vehicle: ${vehicle.plateNumber || '—'}${vehicle.driverName ? ` · Driver: ${vehicle.driverName}` : ''}`), left, y);
         y += 16;
-        doc.fontSize(9).font('Helvetica').fillColor('#444')
-          .text(`Allocated passengers: ${vehicle.passengerCount ?? 0}${vehicle.isPartner ? ` · Partner: ${vehicle.partnerCompanyName || '—'}` : ''}`, left, y);
+        doc.fontSize(9).font(seumFont(doc, false)).fillColor('#444')
+          .text(pdfSafe(`Allocated passengers: ${vehicle.passengerCount ?? 0}${vehicle.isPartner ? ` · Partner: ${vehicle.partnerCompanyName || '—'}` : ''}`), left, y);
         y += 16;
 
         const passengers = Array.isArray(vehicle.passengers) ? vehicle.passengers : [];
         if (passengers.length === 0) {
-          doc.fontSize(9).font('Helvetica-Oblique').fillColor('#666')
+          doc.fontSize(9).font(seumFont(doc, false)).fillColor('#666')
             .text('Passenger names were not assigned to this vehicle (count-only split).', left, y);
           y += 22;
           continue;
@@ -293,19 +295,19 @@ function buildManifestPdf(manifest: any): Promise<Buffer> {
           { key: 'bookingReference', label: 'Booking', x: 456, width: 95 },
         ];
         doc.rect(left, y, 515, 16).fill('#f3f4f6');
-        doc.fontSize(8).font('Helvetica-Bold').fillColor('#000');
+        doc.fontSize(8).font(seumFont(doc, true)).fillColor('#000');
         drawRow(doc, columns.map((c) => ({ text: c.label, x: c.x, width: c.width })), y + 4);
         y += 20;
-        doc.font('Helvetica').fontSize(8);
+        doc.font(seumFont(doc, false)).fontSize(8);
         for (const passenger of passengers) {
           if (y > 770) {
             doc.addPage();
             y = 50;
             doc.rect(left, y, 515, 16).fill('#f3f4f6');
-            doc.fontSize(8).font('Helvetica-Bold').fillColor('#000');
+            doc.fontSize(8).font(seumFont(doc, true)).fillColor('#000');
             drawRow(doc, columns.map((c) => ({ text: c.label, x: c.x, width: c.width })), y + 4);
             y += 20;
-            doc.font('Helvetica').fontSize(8);
+            doc.font(seumFont(doc, false)).fontSize(8);
           }
           drawRow(
             doc,
@@ -864,30 +866,31 @@ function buildTripConfirmationPdf(trip: any, version: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     try {
       const doc = new PDFDocument({ margin: 40, size: 'A4' });
+      registerSeumPdfFonts(doc);
       const chunks: Buffer[] = [];
       doc.on('data', (chunk: Buffer) => chunks.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
 
       const left = 40;
-      doc.fontSize(18).font('Helvetica-Bold').fillColor('#000')
+      doc.fontSize(18).font(seumFont(doc, true)).fillColor('#000')
         .text('PROGRAMME CONFIRMATION', left, 40);
-      doc.fontSize(9).font('Helvetica').fillColor('#666')
-        .text(`Version ${version}`, left, 64);
-      doc.fontSize(10).font('Helvetica').fillColor('#444');
-      doc.text(`Trip: ${trip.tripNumber || '—'}${trip.tripTitle ? ` — ${trip.tripTitle}` : ''}`, left, 82);
-      doc.text(`Date: ${trip.scheduledDate || '—'}${trip.scheduledStartTime ? ` · ${trip.scheduledStartTime}` : ''} · Passengers: ${trip.noOfPax ?? '—'}`, left, 96);
-      doc.text(`Vehicles: ${trip.vehicleType || '—'}${trip.vehicleCount ? ` x ${trip.vehicleCount}` : ''}`, left, 110);
+      doc.fontSize(9).font(seumFont(doc, false)).fillColor('#666')
+        .text(pdfSafe(`Version ${version}`), left, 64);
+      doc.fontSize(10).font(seumFont(doc, false)).fillColor('#444');
+      doc.text(pdfSafe(`Trip: ${trip.tripNumber || '—'}${trip.tripTitle ? ` — ${trip.tripTitle}` : ''}`), left, 82);
+      doc.text(pdfSafe(`Date: ${trip.scheduledDate || '—'}${trip.scheduledStartTime ? ` · ${trip.scheduledStartTime}` : ''} · Passengers: ${trip.noOfPax ?? '—'}`), left, 96);
+      doc.text(pdfSafe(`Vehicles: ${trip.vehicleType || '—'}${trip.vehicleCount ? ` x ${trip.vehicleCount}` : ''}`), left, 110);
       if (trip.groupLeader) {
-        doc.text(`Group leader: ${trip.groupLeader}`, left, 124);
+        doc.text(pdfSafe(`Group leader: ${trip.groupLeader}`), left, 124);
       }
       const legs: any[] = Array.isArray(trip.legs) ? trip.legs : [];
-      doc.text(`Legs: ${legs.length}`, left, trip.groupLeader ? 138 : 124);
+      doc.text(pdfSafe(`Legs: ${legs.length}`), left, trip.groupLeader ? 138 : 124);
       const headerY = trip.groupLeader ? 160 : 146;
       doc.moveTo(left, headerY - 6).lineTo(555, headerY - 6).strokeColor('#cccccc').stroke();
 
       let y = headerY;
       if (legs.length === 0) {
-        doc.fontSize(10).font('Helvetica').fillColor('#666')
+        doc.fontSize(10).font(seumFont(doc, false)).fillColor('#666')
           .text('No legs have been scheduled yet.', left, y);
       }
       for (const leg of legs) {
@@ -895,25 +898,25 @@ function buildTripConfirmationPdf(trip: any, version: number): Promise<Buffer> {
           doc.addPage();
           y = 50;
         }
-        doc.fontSize(11).font('Helvetica-Bold').fillColor('#000')
-          .text(`${leg.legCode || `Leg ${leg.legNo}`} · ${leg.origin} → ${leg.destination}`, left, y);
+        doc.fontSize(11).font(seumFont(doc, true)).fillColor('#000')
+          .text(pdfSafe(`${leg.legCode || `Leg ${leg.legNo}`} · ${leg.origin} → ${leg.destination}`), left, y);
         y += 15;
         const timeText = [leg.departureTime, leg.arrivalTime].filter(Boolean).join(' – ');
         const flightText = [leg.flightNumber, leg.flightAirline].filter(Boolean).join(' · ');
-        const vehicleText = leg.vehicles.length === 0
+        const vehicleText = (leg.vehicles || []).length === 0
           ? 'No vehicle assigned yet'
           : leg.vehicles
               .map((v: any) => [v.plateNumber || '—', v.driverName].filter(Boolean).join(' / '))
               .join(' · ');
-        doc.fontSize(9).font('Helvetica').fillColor('#444')
-          .text(`Date: ${leg.legDate || '—'}${timeText ? ` · ${timeText}` : ''}${flightText ? ` · Flight: ${flightText}` : ''}`, left, y);
+        doc.fontSize(9).font(seumFont(doc, false)).fillColor('#444')
+          .text(pdfSafe(`Date: ${leg.legDate || '—'}${timeText ? ` · ${timeText}` : ''}${flightText ? ` · Flight: ${flightText}` : ''}`), left, y);
         y += 13;
-        doc.text(`Status: ${leg.status || 'scheduled'} · Vehicles: ${vehicleText}`, left, y);
+        doc.text(pdfSafe(`Status: ${leg.status || 'scheduled'} · Vehicles: ${vehicleText}`), left, y);
         y += 20;
       }
 
-      doc.fontSize(8).font('Helvetica').fillColor('#888')
-        .text(`Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`, left, 790);
+      doc.fontSize(8).font(seumFont(doc, false)).fillColor('#888')
+        .text(pdfSafe(`Generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`), left, 790);
       doc.end();
     } catch (err) {
       reject(err);

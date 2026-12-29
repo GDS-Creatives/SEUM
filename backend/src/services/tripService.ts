@@ -1193,10 +1193,21 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
           (hasOwn(rawLeg, 'landingTime') && rawLeg.landingTime === null)
           || (hasOwn(rawLeg, 'landing_time') && rawLeg.landing_time === null)
         );
-        const pickupProvided = Boolean(provided.pickupAt) || leg.pickupAt !== undefined || leg.pickup_at !== undefined;
+        const rawPickupExplicit = rawPickupNull
+          || Boolean(rawLeg && (hasOwn(rawLeg, 'pickupAt') || hasOwn(rawLeg, 'pickup_at')));
+        let pickupProvided = Boolean(provided.pickupAt) || leg.pickupAt !== undefined || leg.pickup_at !== undefined;
         const landingProvided = Boolean(provided.landingTime) || leg.landingTime !== undefined || leg.landing_time !== undefined;
-        const pickupValue = rawPickupNull ? null : (leg.pickupAt ?? leg.pickup_at ?? null);
+        let pickupValue = rawPickupNull ? null : (leg.pickupAt ?? leg.pickup_at ?? null);
         const landingValue = rawLandingNull ? null : (leg.landingTime ?? leg.landing_time ?? null);
+        // B32: when the leg date/time moved but the payload did not pass an
+        // explicit pickup timestamp, recompute pickup_at from the new wall-clock
+        // (applyLegTimestamps already aligned leg.pickupAt; null when no time).
+        const legTimeChanged =
+          before.legDate !== after.legDate || before.departureTime !== after.departureTime;
+        if (legTimeChanged && !rawPickupExplicit) {
+          pickupProvided = true;
+          pickupValue = leg.pickupAt ?? null;
+        }
         await client.query(
           `UPDATE trip_legs
               SET leg_no = $1, leg_code = COALESCE(leg_code, $2), origin = $3, destination = $4, leg_date = $5,
@@ -1297,6 +1308,30 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
       }
       await client.query('DELETE FROM trip_legs WHERE id = $1', [oldLeg.id]);
     }
+
+    // B32: keep trips.scheduled_date/scheduled_start_time in step with the
+    // earliest non-cancelled leg after the leg changes are applied.
+    await client.query(
+      `UPDATE trips t
+          SET scheduled_date = sub.leg_date,
+              scheduled_start_time = sub.departure_time,
+              updated_at = NOW()
+         FROM (SELECT $1::uuid AS trip_id) target
+         LEFT JOIN LATERAL (
+           SELECT l.leg_date, l.departure_time
+             FROM trip_legs l
+            WHERE l.trip_id = target.trip_id AND l.tenant_id = $2
+              AND l.status <> 'cancelled'
+            ORDER BY l.leg_date ASC, l.departure_time ASC NULLS LAST, l.leg_no ASC
+            LIMIT 1
+         ) sub ON true
+        WHERE t.id = target.trip_id
+          AND t.tenant_id = $2
+          AND sub.leg_date IS NOT NULL
+          AND (t.scheduled_date IS DISTINCT FROM sub.leg_date
+               OR t.scheduled_start_time IS DISTINCT FROM sub.departure_time)`,
+      [tripId, tenantId],
+    );
   });
   await syncTripRollup(tenantId, tripId);
   return { changes };
@@ -1361,7 +1396,12 @@ async function notifyLegDocumentScheduleChanges(
 ): Promise<void> {
   for (const legId of Array.from(new Set(legIds))) {
     try {
-      await notifyLegEvent(tenantId, { legId, eventType: 'time_changed', actorId });
+      // B37: fire-and-forget after the trip save committed so updateTrip
+      // returns without waiting for SMTP/WhatsApp delivery.
+      const pending = notifyLegEvent(tenantId, { legId, eventType: 'time_changed', actorId });
+      Promise.resolve(pending).catch((err) => {
+        logger.warn({ err, tenantId, legId }, 'Failed to send leg time-changed message');
+      });
     } catch (err) {
       logger.warn({ err, tenantId, legId }, 'Failed to send leg time-changed message');
     }
@@ -1653,7 +1693,11 @@ export async function cancelTrip(
     .map((leg: any) => String(leg.id));
   for (const legId of Array.from(new Set(cancelledLegIds))) {
     try {
-      await notifyLegEvent(tenantId, { legId, eventType: 'leg_cancelled', actorId: actor?.userId ?? null });
+      // B37: D23 cancellation messages are dispatched detached after commit.
+      const pending = notifyLegEvent(tenantId, { legId, eventType: 'leg_cancelled', actorId: actor?.userId ?? null });
+      Promise.resolve(pending).catch((err) => {
+        logger.warn({ err, tenantId, legId }, 'Failed to send leg cancelled message');
+      });
     } catch (err) {
       logger.warn({ err, tenantId, legId }, 'Failed to send leg cancelled message');
     }

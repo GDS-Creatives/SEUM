@@ -165,6 +165,57 @@ function driverRow(container: HTMLElement, id: string): HTMLElement {
   return container.querySelector(`[data-driver-row="${id}"]`) as HTMLElement;
 }
 
+function makeTurnOrder(over: Record<string, any> = {}) {
+  return {
+    legId: "leg-unassigned",
+    policy: "return_turn",
+    drivers: [
+      {
+        driverId: "drv-free", name: "Ahmed Free", phone: null, baseCity: "Jeddah",
+        inPickupCity: true, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+        available: true, turnPosition: 1, reason: null, unavailableReason: null,
+      },
+      {
+        driverId: "drv-busy", name: "Saeed Busy", phone: null, baseCity: "Makkah",
+        inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+        available: false, turnPosition: null, reason: "Already assigned", unavailableReason: "Already assigned",
+      },
+    ],
+    ...over,
+  };
+}
+
+let currentBoard: any;
+let turnOrderByLeg: Record<string, any>;
+
+function handleGet(url: string) {
+  const target = String(url);
+  const match = target.match(/\/operations\/legs\/([^/]+)\/driver-turn-order$/);
+  if (match) {
+    const legId = decodeURIComponent(match[1]);
+    const order = turnOrderByLeg[legId];
+    if (order === null) return Promise.reject(new Error("turn order unavailable"));
+    return Promise.resolve(order || makeTurnOrder({ legId }));
+  }
+  return Promise.resolve(currentBoard);
+}
+
+function setBoard(board: any) {
+  currentBoard = board;
+}
+
+function boardGetCalls(): number {
+  return mocks.get.mock.calls.filter(([url]) => String(url).includes("/dispatch-board")).length;
+}
+
+function turnOrderCalls(legId?: string): number {
+  return mocks.get.mock.calls.filter(([url]) => {
+    const target = String(url);
+    if (!target.includes("/driver-turn-order")) return false;
+    return legId ? target.includes(`/operations/legs/${legId}/driver-turn-order`) : true;
+  }).length;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   nav.searchParams = new URLSearchParams();
@@ -172,7 +223,9 @@ beforeEach(() => {
   mocks.get.mockReset();
   mocks.post.mockReset();
   mocks.patch.mockReset();
-  mocks.get.mockResolvedValue(makeBoard());
+  currentBoard = makeBoard();
+  turnOrderByLeg = {};
+  mocks.get.mockImplementation(handleGet);
   mocks.post.mockResolvedValue({
     leg: { assignments: [{ id: "as-new", busId: "bus-free", driverId: "drv-free", approvalStatus: "approved" }] },
   });
@@ -193,7 +246,7 @@ describe("Dispatch timeline board (D19) rendering", () => {
     const board = makeBoard({
       buses: base.buses.map((bus: any) => (bus.id === "bus-busy" ? { ...bus, blocks: [...bus.blocks, conflictBlock] } : bus)),
     });
-    mocks.get.mockResolvedValue(board);
+    setBoard(board);
 
     const { container } = render(<DispatchBoardPage />);
     await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(`/dispatch-board?date=${TODAY}`));
@@ -266,7 +319,7 @@ describe("Dispatch timeline board (D19) rendering", () => {
 
   it("uses the ?date= query parameter on first load", async () => {
     nav.searchParams = new URLSearchParams("date=2026-12-20");
-    mocks.get.mockResolvedValue(makeBoard({ date: "2026-12-20" }));
+    setBoard(makeBoard({ date: "2026-12-20" }));
     render(<DispatchBoardPage />);
     await waitFor(() => expect(mocks.get).toHaveBeenCalledWith("/dispatch-board?date=2026-12-20"));
     expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe("2026-12-20");
@@ -279,7 +332,7 @@ describe("Dispatch timeline board (D19) rendering", () => {
     first.unmount();
 
     nav.searchParams = new URLSearchParams(`date=${YESTERDAY}`);
-    mocks.get.mockResolvedValue(makeBoard({ date: YESTERDAY }));
+    setBoard(makeBoard({ date: YESTERDAY }));
     render(<DispatchBoardPage />);
     await screen.findByText("TR-5-S1");
     expect(screen.queryAllByTestId("now-line")).toHaveLength(0);
@@ -300,15 +353,17 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
     await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
     expect(mocks.post).toHaveBeenCalledWith("/operations/trip-legs/leg-unassigned/assign-slots", {
       slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-free" }],
+      allowPartial: true,
     });
+    expect(turnOrderCalls("leg-unassigned")).toBe(1);
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("TR-5-S1 assigned to BUS-101");
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("falls back to the first free driver when the bus default driver is unavailable", async () => {
     const base = makeBoard();
-    mocks.get.mockResolvedValue(makeBoard({
+    setBoard(makeBoard({
       buses: base.buses.map((bus: any) => (bus.id === "bus-free" ? { ...bus, defaultDriverId: "drv-busy" } : bus)),
     }));
     const { container } = render(<DispatchBoardPage />);
@@ -322,6 +377,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
 
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/operations/trip-legs/leg-unassigned/assign-slots", {
       slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-free" }],
+      allowPartial: true,
     }));
   });
 
@@ -341,7 +397,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
     expect(alert.textContent).toContain("busy");
     expect(mocks.post).not.toHaveBeenCalled();
     // Board data is refreshed after a refusal too.
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("refuses a drop on a bus under maintenance or of the wrong vehicle type", async () => {
@@ -361,7 +417,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
 
   it("refuses a vehicle type mismatch with the reason", async () => {
     const base = makeBoard();
-    mocks.get.mockResolvedValue(makeBoard({
+    setBoard(makeBoard({
       buses: base.buses.map((bus: any) => (bus.id === "bus-free" ? { ...bus, vehicleType: "Hiace" } : bus)),
     }));
     const { container } = render(<DispatchBoardPage />);
@@ -391,7 +447,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Seats below pax by 10");
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("reports a proposed assignment when approval is required by company settings", async () => {
@@ -427,7 +483,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
         partnerDriverId: null, partnerDriverName: null, partnerCompanyName: null, approvalStatus: "approved",
       }],
     };
-    mocks.get.mockResolvedValue(makeBoard({
+    setBoard(makeBoard({
       ...base,
       unassignedLegs: [partialLeg],
       legs: [...base.legs, partialLeg],
@@ -446,7 +502,299 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
         { slotIndex: 0, busId: "bus-busy", driverId: "drv-busy" },
         { slotIndex: 1, busId: "bus-free", driverId: "drv-free" },
       ],
+      allowPartial: true,
     }));
+  });
+
+  it("picks the first available driver from the leg's turn order, skipping expired drivers and the bus default", async () => {
+    const base = makeBoard();
+    setBoard(makeBoard({
+      buses: base.buses.map((bus: any) => (bus.id === "bus-free" ? { ...bus, defaultDriverId: "drv-ahmed" } : bus)),
+      drivers: [
+        ...base.drivers,
+        {
+          id: "drv-ahmed", name: "Ahmed Farouk", baseCity: null, onLeave: false, leave: null,
+          available: false, unavailableReason: "Licence expired on 2026-09-19", blocks: [],
+        },
+        {
+          id: "drv-mohammed", name: "Mohammed Ali", baseCity: null, onLeave: false, leave: null,
+          available: true, unavailableReason: null, blocks: [],
+        },
+      ],
+    }));
+    turnOrderByLeg = {
+      "leg-unassigned": {
+        legId: "leg-unassigned",
+        policy: "return_turn",
+        drivers: [
+          {
+            driverId: "drv-mohammed", name: "Mohammed Ali", phone: null, baseCity: null,
+            inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+            available: true, turnPosition: 1, reason: "first turn", unavailableReason: null,
+          },
+          {
+            driverId: "drv-free", name: "Ahmed Free", phone: null, baseCity: "Jeddah",
+            inPickupCity: true, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+            available: true, turnPosition: 2, reason: "second turn", unavailableReason: null,
+          },
+          {
+            driverId: "drv-ahmed", name: "Ahmed Farouk", phone: null, baseCity: null,
+            inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+            available: false, turnPosition: null, reason: "Licence expired on 2026-09-19",
+            unavailableReason: "Licence expired on 2026-09-19",
+          },
+        ],
+      },
+    };
+    const { container } = render(<DispatchBoardPage />);
+    const card = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-unassigned"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+
+    dragAndDrop(card, busRow(container, "bus-free"));
+
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/operations/trip-legs/leg-unassigned/assign-slots", {
+      slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-mohammed" }],
+      allowPartial: true,
+    }));
+    expect(turnOrderCalls("leg-unassigned")).toBe(1);
+  });
+
+  it("falls back to available board drivers when the driver turn-order fetch fails", async () => {
+    turnOrderByLeg = { "leg-unassigned": null };
+    const base = makeBoard();
+    setBoard(makeBoard({
+      drivers: [
+        {
+          id: "drv-ahmed", name: "Ahmed Farouk", baseCity: null, onLeave: false, leave: null,
+          available: false, unavailableReason: "Licence expired on 2026-09-19", blocks: [],
+        },
+        ...base.drivers,
+      ],
+    }));
+    const { container } = render(<DispatchBoardPage />);
+    const card = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-unassigned"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+
+    dragAndDrop(card, busRow(container, "bus-free"));
+
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/operations/trip-legs/leg-unassigned/assign-slots", {
+      slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-free" }],
+      allowPartial: true,
+    }));
+  });
+
+  it("refuses a bus drop when the turn order has no available driver", async () => {
+    turnOrderByLeg = {
+      "leg-unassigned": {
+        legId: "leg-unassigned",
+        policy: "return_turn",
+        drivers: [
+          {
+            driverId: "drv-ahmed", name: "Ahmed Farouk", phone: null, baseCity: null,
+            inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+            available: false, turnPosition: null, reason: "Licence expired on 2026-09-19",
+            unavailableReason: "Licence expired on 2026-09-19",
+          },
+        ],
+      },
+    };
+    const { container } = render(<DispatchBoardPage />);
+    const card = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-unassigned"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+
+    dragAndDrop(card, busRow(container, "bus-free"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("No free driver is available for bus BUS-101");
+    expect(mocks.post).not.toHaveBeenCalled();
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
+  });
+
+  it("refuses dropping a leg on an expired-licence driver row with the reason", async () => {
+    const base = makeBoard();
+    setBoard(makeBoard({
+      drivers: [
+        ...base.drivers,
+        {
+          id: "drv-ahmed", name: "Ahmed Farouk", baseCity: "Jeddah", onLeave: false, leave: null,
+          available: false, unavailableReason: "Licence expired on 2026-09-19", blocks: [],
+        },
+      ],
+    }));
+    const { container } = render(<DispatchBoardPage />);
+    const card = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-unassigned"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+    const expiredRow = driverRow(container, "drv-ahmed");
+    expect(expiredRow.getAttribute("data-available")).toBe("false");
+    expect(within(expiredRow).getByText("Unavailable")).toBeTruthy();
+
+    dragAndDrop(card, expiredRow);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Ahmed Farouk");
+    expect(alert.textContent).toContain("Licence expired on 2026-09-19");
+    expect(mocks.post).not.toHaveBeenCalled();
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
+  });
+
+  it("saves a partial assignment for a 2-vehicle leg, keeps it droppable, then completes on the second drop", async () => {
+    const base = makeBoard();
+    const freeBus2 = {
+      ...base.buses[0], id: "bus-free-2", plateNumber: "BUS-102", defaultDriverId: null,
+    };
+    const twoVehicleLeg = {
+      legId: "leg-two", legCode: "TR-2036-S1", legNo: 1, tripId: "trip-36", tripNumber: "TR-2026-0036",
+      tripTitle: "Group 36", groupNo: "GRP-36", agentName: "Agent Co", legType: "ziyarah",
+      origin: "Jeddah", destination: "Makkah", legDate: TODAY, departureTime: "09:00", arrivalTime: "11:00",
+      startAt: at(9), endAt: at(11), status: "scheduled", paxPlanned: 60, requiredVehicles: 2,
+      vehicleType: "Bus", assignments: [],
+    };
+    const assignmentOne = {
+      id: "as-two-1", busId: "bus-free", plateNumber: "BUS-101", vehicleType: "Bus",
+      driverId: "drv-mohammed", driverName: "Mohammed Ali",
+      secondDriverId: null, secondDriverName: null, partnerVehicleId: null, partnerPlate: null,
+      partnerDriverId: null, partnerDriverName: null, partnerCompanyName: null, approvalStatus: "approved",
+    };
+    const assignmentTwo = {
+      ...assignmentOne,
+      id: "as-two-2", busId: "bus-free-2", plateNumber: "BUS-102", driverId: "drv-omar", driverName: "Omar Hassan",
+    };
+    const extraDrivers = [
+      {
+        id: "drv-mohammed", name: "Mohammed Ali", baseCity: null, onLeave: false, leave: null,
+        available: true, unavailableReason: null, blocks: [],
+      },
+      {
+        id: "drv-omar", name: "Omar Hassan", baseCity: null, onLeave: false, leave: null,
+        available: true, unavailableReason: null, blocks: [],
+      },
+      {
+        id: "drv-ahmed", name: "Ahmed Farouk", baseCity: null, onLeave: false, leave: null,
+        available: false, unavailableReason: "Licence expired on 2026-09-19", blocks: [],
+      },
+    ];
+    const turnOrderForTwo = {
+      legId: "leg-two",
+      policy: "return_turn",
+      drivers: [
+        {
+          driverId: "drv-mohammed", name: "Mohammed Ali", phone: null, baseCity: null,
+          inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+          available: true, turnPosition: 1, reason: "first turn", unavailableReason: null,
+        },
+        {
+          driverId: "drv-omar", name: "Omar Hassan", phone: null, baseCity: null,
+          inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+          available: true, turnPosition: 2, reason: "second turn", unavailableReason: null,
+        },
+        {
+          driverId: "drv-ahmed", name: "Ahmed Farouk", phone: null, baseCity: null,
+          inPickupCity: false, lastLegAt: null, daysSinceLastLeg: null, legsCount: 0,
+          available: false, turnPosition: null, reason: "Licence expired on 2026-09-19",
+          unavailableReason: "Licence expired on 2026-09-19",
+        },
+      ],
+    };
+    const initialBoard = makeBoard({
+      buses: [...base.buses, freeBus2],
+      drivers: [...base.drivers, ...extraDrivers],
+      unassignedLegs: [twoVehicleLeg],
+      legs: [...base.legs, twoVehicleLeg],
+    });
+    const afterFirstBoard = makeBoard({
+      buses: [
+        {
+          ...base.buses[0],
+          available: false,
+          blocks: [{
+            id: "leg:leg-two:bus:bus-free", kind: "leg", legId: "leg-two", assignmentId: "as-two-1",
+            busId: "bus-free", label: "TR-2036-S1", origin: "Jeddah", destination: "Makkah",
+            startAt: at(9), endAt: at(11), status: "scheduled", legType: "ziyarah", approvalStatus: "approved",
+          }],
+        },
+        freeBus2,
+      ],
+      drivers: [...base.drivers, ...extraDrivers],
+      unassignedLegs: [{ ...twoVehicleLeg, assignments: [assignmentOne] }],
+      legs: [...base.legs, { ...twoVehicleLeg, assignments: [assignmentOne] }],
+    });
+    const afterSecondBoard = makeBoard({
+      buses: [...base.buses, freeBus2],
+      drivers: [...base.drivers, ...extraDrivers],
+      unassignedLegs: [],
+      legs: [...base.legs, { ...twoVehicleLeg, status: "assigned", assignments: [assignmentOne, assignmentTwo] }],
+    });
+    let boardCall = 0;
+    mocks.get.mockImplementation((url: string) => {
+      const target = String(url);
+      if (target.includes("/driver-turn-order")) return Promise.resolve(turnOrderForTwo);
+      boardCall += 1;
+      return Promise.resolve(boardCall === 1 ? initialBoard : boardCall === 2 ? afterFirstBoard : afterSecondBoard);
+    });
+    mocks.post
+      .mockResolvedValueOnce({
+        leg: { assignments: [assignmentOne], requiredVehicleCount: 2 },
+        warnings: [],
+        slots: 1,
+      })
+      .mockResolvedValueOnce({
+        leg: { assignments: [assignmentOne, assignmentTwo], requiredVehicleCount: 2 },
+        warnings: [],
+        slots: 2,
+      });
+
+    const { container } = render(<DispatchBoardPage />);
+    const card = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-two"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+
+    dragAndDrop(card, busRow(container, "bus-free"));
+
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+    expect(mocks.post).toHaveBeenNthCalledWith(1, "/operations/trip-legs/leg-two/assign-slots", {
+      slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-mohammed" }],
+      allowPartial: true,
+    });
+    const partialBanner = await screen.findByRole("status");
+    expect(partialBanner.textContent).toContain("Saved partial assignment: 1 of 2 vehicles");
+    expect(partialBanner.textContent).not.toContain("assigned to BUS-101");
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
+
+    const reloadedCard = await waitFor(() => {
+      const el = container.querySelector('[data-drag-kind="leg"][data-leg-id="leg-two"]') as HTMLElement;
+      expect(el).toBeTruthy();
+      expect(within(el).getByText("1 / 2 assigned")).toBeTruthy();
+      return el;
+    });
+    expect(reloadedCard.getAttribute("draggable")).toBe("true");
+
+    dragAndDrop(reloadedCard, busRow(container, "bus-free-2"));
+
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
+    expect(mocks.post).toHaveBeenNthCalledWith(2, "/operations/trip-legs/leg-two/assign-slots", {
+      slots: [
+        { slotIndex: 0, busId: "bus-free", driverId: "drv-mohammed" },
+        { slotIndex: 1, busId: "bus-free-2", driverId: "drv-omar" },
+      ],
+      allowPartial: true,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain("TR-2036-S1 assigned to BUS-102");
+    });
   });
 
   it("assigns a leg dropped on a free driver using the first free compatible bus", async () => {
@@ -461,6 +809,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
 
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith("/operations/trip-legs/leg-unassigned/assign-slots", {
       slots: [{ slotIndex: 0, busId: "bus-free", driverId: "drv-free" }],
+      allowPartial: true,
     }));
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("TR-5-S1 assigned to BUS-101");
@@ -479,12 +828,12 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
     expect(alert.textContent).toContain("Khalid Leave");
     expect(alert.textContent).toContain("on leave");
     expect(mocks.post).not.toHaveBeenCalled();
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("refuses a driver drop when no free compatible bus exists", async () => {
     const base = makeBoard();
-    mocks.get.mockResolvedValue(makeBoard({
+    setBoard(makeBoard({
       buses: base.buses.map((bus: any) => (bus.id === "bus-free" ? { ...bus, vehicleType: "Hiace" } : bus)),
     }));
     const { container } = render(<DispatchBoardPage />);
@@ -515,7 +864,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
     expect(mocks.patch).toHaveBeenCalledWith("/operations/trip-legs/leg-prop/assignments/as-prop", { busId: "bus-free" });
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("TR-7-S1 proposal moved to BUS-101");
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("refuses moving a proposal onto a busy bus", async () => {
@@ -532,7 +881,7 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
     expect(alert.textContent).toContain("BUS-202");
     expect(alert.textContent).toContain("TR-9-S1");
     expect(mocks.patch).not.toHaveBeenCalled();
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(boardGetCalls()).toBe(2));
   });
 
   it("explains that a proposed assignment can only move to another bus", async () => {
@@ -553,10 +902,17 @@ describe("Dispatch timeline board (D19) drag and drop", () => {
 
 describe("Dispatch timeline board (D19) empty day and date navigation", () => {
   it("shows nearest earlier/later day buttons on an empty day and navigates to them", async () => {
-    mocks.get.mockResolvedValue(makeBoard({
+    const shiftDays = (iso: string, days: number) =>
+      new Date(Date.parse(`${iso}T12:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+    const labelFor = (iso: string) =>
+      new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric", timeZone: "UTC" })
+        .format(new Date(`${iso}T12:00:00Z`));
+    const previousDay = shiftDays(TODAY, -4);
+    const nextDay = shiftDays(TODAY, 4);
+    setBoard(makeBoard({
       legs: [],
       unassignedLegs: [],
-      nearestDays: { previous: "2026-12-20", next: "2026-12-30" },
+      nearestDays: { previous: previousDay, next: nextDay },
     }));
     render(<DispatchBoardPage />);
 
@@ -564,13 +920,13 @@ describe("Dispatch timeline board (D19) empty day and date navigation", () => {
     expect(empty.textContent).toContain("No legs are scheduled on this day.");
     const prevBtn = within(empty).getByRole("button", { name: /Last day with legs/ });
     const nextBtn = within(empty).getByRole("button", { name: /Next day with legs/ });
-    expect(prevBtn.textContent).toContain("Dec 20, 2026");
-    expect(nextBtn.textContent).toContain("Dec 30, 2026");
+    expect(prevBtn.textContent).toContain(labelFor(previousDay));
+    expect(nextBtn.textContent).toContain(labelFor(nextDay));
 
     fireEvent.click(nextBtn);
-    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/dashboard/trips/dispatch/board?date=2026-12-30"));
-    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith("/dispatch-board?date=2026-12-30"));
-    expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe("2026-12-30");
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith(`/dashboard/trips/dispatch/board?date=${nextDay}`));
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledWith(`/dispatch-board?date=${nextDay}`));
+    expect((screen.getByLabelText("Date") as HTMLInputElement).value).toBe(nextDay);
   });
 
   it("navigates with the previous/next day arrows", async () => {

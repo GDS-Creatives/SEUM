@@ -4,10 +4,12 @@ import { config } from '../config';
 import { NotFoundError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { createNotification } from './notificationService';
-import { sendEmail } from './emailService';
+import { sendEmailDetailed, type EmailAttachment } from './emailService';
 import {
   ensureProgrammeConfirmationDocument,
   ensureWorkOrderDocument,
+  generateProgrammeConfirmationPdfFile,
+  generateWorkOrderPdfFile,
   normalizeDocumentLanguage,
   type LegDocumentLanguage,
 } from './legDocumentService';
@@ -398,6 +400,7 @@ interface DeliverInput {
   legId: string;
   tripId: string;
   legCode: string;
+  tripNumber?: string | null;
   eventType: LegEventType;
   eventKey: string;
   title: string;
@@ -503,7 +506,33 @@ async function deliverMessage(input: DeliverInput): Promise<MessageChannel> {
       links.length > 0
         ? `<p style="font-size:12px;color:#475569;">${links.map(escapeHtml).join('<br>')}</p>`
         : '';
-    const ok = await sendEmail({
+    const attachments: EmailAttachment[] = [];
+    try {
+      if (isDriver) {
+        const { buffer, document } = await generateWorkOrderPdfFile(input.tenantId, input.legId);
+        attachments.push({
+          filename: `work-order-${input.legCode}-v${document.version}.pdf`,
+          content: buffer,
+          contentType: 'application/pdf',
+        });
+      } else {
+        const { buffer, document } = await generateProgrammeConfirmationPdfFile(
+          input.tenantId,
+          input.tripId,
+        );
+        attachments.push({
+          filename: `programme-confirmation-${input.tripNumber || 'trip'}-v${document.version}.pdf`,
+          content: buffer,
+          contentType: 'application/pdf',
+        });
+      }
+    } catch (err) {
+      logger.warn(
+        { err, tenantId: input.tenantId, legId: input.legId, tripId: input.tripId },
+        'Failed to generate PDF attachment for leg message; sending email without attachment',
+      );
+    }
+    const result = await sendEmailDetailed({
       to: recipient.email,
       subject: input.title,
       preheader: input.message.split('\n')[0] || input.title,
@@ -511,8 +540,9 @@ async function deliverMessage(input: DeliverInput): Promise<MessageChannel> {
       bodyHtml: `<p>${paragraphs.join('</p><p>')}</p>${linksHtml}`,
       action: { label: actionLabel, url: actionUrl },
       note: isArabic ? 'رسالة تلقائية من نظام SEUM.' : 'Automated message from SEUM.',
+      attachments: attachments.length > 0 ? attachments : undefined,
     });
-    if (!ok) throw new Error('Email delivery failed');
+    if (!result.ok) throw new Error(result.error || 'Email delivery failed');
     return 'email';
   }
 
@@ -680,6 +710,7 @@ export async function notifyLegEvent(
         legId,
         tripId,
         legCode,
+        tripNumber,
         eventType: input.eventType,
         eventKey,
         title: content.title,
@@ -802,6 +833,7 @@ export async function resendLegMessage(
         legId,
         tripId,
         legCode,
+        tripNumber,
         eventType,
         eventKey,
         title,
@@ -828,6 +860,7 @@ export async function resendLegMessage(
           legId,
           tripId,
           legCode,
+          tripNumber,
           eventType,
           eventKey,
           title,

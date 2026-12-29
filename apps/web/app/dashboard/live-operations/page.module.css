@@ -125,6 +125,19 @@
   font-weight: 500;
 }
 
+.noticeBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 12px;
+  color: #047857;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .loading {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -206,6 +219,132 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sectionAction {
+  margin-left: auto;
+}
+
+.closeOldBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 4px 12px;
+  border: 1px solid #b45309;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.closeOldBtn:hover {
+  background: #fef3c7;
+}
+
+.closeConfirmPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #fcd34d;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.closeConfirmText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #78350f;
+  font-weight: 600;
+}
+
+.closeReasonField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.closeReasonInput {
+  height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 500;
+  outline: none;
+}
+
+.closeReasonInput:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.closeConfirmActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.closeConfirmBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 6px 14px;
+  border: 1px solid #b45309;
+  border-radius: 9px;
+  background: #b45309;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.closeConfirmBtn:hover:not(:disabled) {
+  background: #92400e;
+}
+
+.closeConfirmBtn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.closeCancelBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 6px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.closeCancelBtn:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.closeCancelBtn:disabled {
+  opacity: 0.7;
+  cursor: default;
 }
 
 .sectionTitle {

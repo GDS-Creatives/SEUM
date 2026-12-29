@@ -2,9 +2,9 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Search, X, Check, User, Building2, CalendarDays, Clock, Route as RouteIcon, Plus, Trash2, Plane, Hotel as HotelIcon, Bus as BusIcon } from "lucide-react";
+import { ArrowLeft, Search, X, Check, User, Building2, CalendarDays, Clock, Route as RouteIcon, Plus, Trash2, Plane, Hotel as HotelIcon, Bus as BusIcon, AlertTriangle } from "lucide-react";
 import SeatMap from "@/components/SeatMap";
-import { bookingService, customerService, tripService, waitlistService, type Customer, type TripSummary, type ProgrammeFlight, type ProgrammeHotel } from "@/services/bookings";
+import { bookingService, customerService, tripService, waitlistService, type Customer, type TripSummary, type ProgrammeFlight, type ProgrammeHotel, type DuplicateBookingMatch } from "@/services/bookings";
 import { useLanguage, formatDate, formatNumber, formatCurrency, type Lang } from "@/lib/i18n";
 import styles from "./page.module.css";
 
@@ -88,6 +88,7 @@ export default function NewBookingPage() {
 
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<DuplicateBookingMatch[]>([]);
 
   useEffect(() => {
     tripService.bookable({ pageSize: "100" })
@@ -176,7 +177,14 @@ export default function NewBookingPage() {
     setHotels((prev) => prev.map((h, i) => (i === index ? { ...h, ...patch } : h)));
   }
 
-  async function submitProgrammeBooking() {
+  function duplicateReasonLabel(reason: string): string {
+    if (reason === "Same group number") return tr("bookings.new.dupReasonGroup");
+    if (reason === "Same Nusuk group number") return tr("bookings.new.dupReasonNusuk");
+    if (reason === "Same arrival flight on same date") return tr("bookings.new.dupReasonFlight");
+    return reason;
+  }
+
+  async function submitProgrammeBooking(skipDuplicateCheck = false) {
     if (!customerSelected) { setSubmitError(tr("bookings.new.errCustomer")); return; }
     if (!groupName.trim()) { setSubmitError(tr("bookings.new.errGroupName")); return; }
     const pax = Number(programmePax);
@@ -202,7 +210,32 @@ export default function NewBookingPage() {
 
     const countNum = Number(vehicleCount);
     setSubmitting(true);
+    setSubmitError("");
     try {
+      if (!skipDuplicateCheck) {
+        const arrivalFlightRow = flightRows.find(
+          (f) => (f.flightType || "arrival") === "arrival" && f.flightNo?.trim() && f.date,
+        ) || flightRows.find((f) => f.flightNo?.trim() && f.date);
+        let matches: DuplicateBookingMatch[] = [];
+        try {
+          matches = await bookingService.duplicateCheck({
+            customerId: customerSelected.id,
+            groupNo: groupNo.trim() || undefined,
+            nusukGroupNo: nusukGroupNo.trim() || undefined,
+            arrivalFlight: arrivalFlightRow?.flightNo?.trim() || undefined,
+            arrivalDate: arrivalFlightRow?.date || undefined,
+          });
+        } catch {
+          // Advisory check — never block saving when the duplicate-check request fails.
+          matches = [];
+        }
+        if (matches.length > 0) {
+          setDuplicateMatches(matches);
+          setSubmitting(false);
+          return;
+        }
+      }
+      setDuplicateMatches([]);
       const created = await bookingService.create({
         customer_id: customerSelected.id,
         booking_type: "programme",
@@ -319,13 +352,65 @@ export default function NewBookingPage() {
       <form onSubmit={handleSubmit} className={styles.form}>
         {submitError && <div className={styles.error}>{submitError}</div>}
 
+        {duplicateMatches.length > 0 && (
+          <section className={styles.duplicatePanel} role="alert" aria-live="polite">
+            <div className={styles.duplicateHeader}>
+              <AlertTriangle size={18} />
+              <div>
+                <h2 className={styles.duplicateTitle}>{tr("bookings.new.duplicateTitle")}</h2>
+                <p className={styles.duplicateHint}>{tr("bookings.new.duplicateHint")}</p>
+              </div>
+            </div>
+            <ul className={styles.duplicateList}>
+              {duplicateMatches.map((m) => (
+                <li key={m.bookingId} className={styles.duplicateItem}>
+                  <div className={styles.duplicateInfo}>
+                    <div className={styles.duplicateTop}>
+                      <span className={styles.duplicateRef}>{m.bookingReference}</span>
+                      <span className={styles.duplicateStatus}>{m.status}</span>
+                    </div>
+                    {(m.groupName || m.groupNo) && (
+                      <span className={styles.duplicateMeta}>
+                        {[m.groupName, m.groupNo].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                    <span className={styles.duplicateReasons}>
+                      {tr("bookings.new.duplicateReasons")}: {m.reasons.map(duplicateReasonLabel).join("; ")}
+                    </span>
+                  </div>
+                  <Link
+                    href={`/dashboard/bookings/${m.bookingId}`}
+                    className={styles.duplicateOpenLink}
+                    onClick={() => setDuplicateMatches([])}
+                  >
+                    {tr("bookings.new.duplicateOpenExisting")}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            <div className={styles.duplicateActions}>
+              <button type="button" className={styles.cancelBtn} onClick={() => setDuplicateMatches([])}>
+                {tr("bookings.new.duplicateCancel")}
+              </button>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                onClick={() => { void submitProgrammeBooking(true); }}
+                disabled={submitting}
+              >
+                {submitting ? tr("bookings.new.creating") : tr("bookings.new.duplicateCreateAnyway")}
+              </button>
+            </div>
+          </section>
+        )}
+
         <section className={styles.card}>
           <div className={styles.typeToggle} role="group" aria-label={tr("bookings.new.typeLabel")}>
             <button
               type="button"
               className={bookingType === "seat" ? styles.typeBtnActive : styles.typeBtn}
               aria-pressed={bookingType === "seat"}
-              onClick={() => { setBookingType("seat"); setSubmitError(""); }}
+              onClick={() => { setBookingType("seat"); setSubmitError(""); setDuplicateMatches([]); }}
             >
               <BusIcon size={14} /> {tr("bookings.new.typeSeat")}
             </button>
@@ -333,7 +418,7 @@ export default function NewBookingPage() {
               type="button"
               className={bookingType === "programme" ? styles.typeBtnActive : styles.typeBtn}
               aria-pressed={bookingType === "programme"}
-              onClick={() => { setBookingType("programme"); setSubmitError(""); }}
+              onClick={() => { setBookingType("programme"); setSubmitError(""); setDuplicateMatches([]); }}
             >
               <RouteIcon size={14} /> {tr("bookings.new.typeProgramme")}
             </button>

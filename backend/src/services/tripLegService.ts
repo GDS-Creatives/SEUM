@@ -187,11 +187,62 @@ async function notifyLegDocumentEvents(
   }
   for (const [legId, eventType] of merged) {
     try {
-      await notifyLegEvent(tenantId, { legId, eventType, actorId });
+      // B37: document/message dispatch runs detached AFTER the DB change has
+      // committed so assignment/accept requests answer fast (no SMTP wait).
+      const pending = notifyLegEvent(tenantId, { legId, eventType, actorId });
+      Promise.resolve(pending).catch((err) => {
+        logger.warn({ err, tenantId, legId, eventType }, 'Failed to send leg document message');
+      });
     } catch (err) {
       logger.warn({ err, tenantId, legId, eventType }, 'Failed to send leg document message');
     }
   }
+}
+
+/** B32: wall-clock leg date/time in Asia/Riyadh → UTC instant (pickup_at). */
+export function pickupAtFromRiyadhWallClock(
+  legDate: string | Date | null | undefined,
+  departureTime: string | Date | null | undefined,
+): string | null {
+  if (!legDate || !departureTime) return null;
+  const date = legDate instanceof Date ? legDate.toISOString().slice(0, 10) : String(legDate).slice(0, 10);
+  const time = String(departureTime).slice(0, 5);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const instant = parseFlightDateTime(`${date}T${time}`, 'Asia/Riyadh');
+  return instant ? instant.toISOString() : null;
+}
+
+/**
+ * B32: trips.scheduled_date / scheduled_start_time follow the earliest
+ * non-cancelled leg (ORDER BY leg_date, departure_time NULLS LAST, leg_no).
+ */
+export const SYNC_TRIP_SCHEDULE_FROM_EARLIEST_LEG_SQL = `
+  UPDATE trips t
+     SET scheduled_date = sub.leg_date,
+         scheduled_start_time = sub.departure_time,
+         updated_at = NOW()
+    FROM (SELECT $1::uuid AS trip_id) target
+    LEFT JOIN LATERAL (
+      SELECT l.leg_date, l.departure_time
+        FROM trip_legs l
+       WHERE l.trip_id = target.trip_id AND l.tenant_id = $2
+         AND l.status <> 'cancelled'
+       ORDER BY l.leg_date ASC, l.departure_time ASC NULLS LAST, l.leg_no ASC
+       LIMIT 1
+    ) sub ON true
+   WHERE t.id = target.trip_id
+     AND t.tenant_id = $2
+     AND sub.leg_date IS NOT NULL
+     AND (t.scheduled_date IS DISTINCT FROM sub.leg_date
+          OR t.scheduled_start_time IS DISTINCT FROM sub.departure_time)
+`;
+
+export async function syncTripScheduleFromEarliestLeg(
+  tenantId: string,
+  tripId: string,
+  exec: (sql: string, params: any[]) => Promise<any> = query,
+): Promise<void> {
+  await exec(SYNC_TRIP_SCHEDULE_FROM_EARLIEST_LEG_SQL, [tripId, tenantId]);
 }
 
 function mapAssignment(a: any) {
@@ -323,6 +374,21 @@ export function assertVehicleRequirementMultiset(
       field: 'vehicleRequirements',
       message: `This leg needs exactly ${formatVehicleRequirementSummary(reqs)}. Assigned: ${summarizeVehicleTypes(actualTypes)}`,
     }]);
+  }
+}
+
+/**
+ * Partial-fill rule (assign-slots with allowPartial): each vehicle type must
+ * be required and must not exceed its required count; partial supersets are OK.
+ */
+export function assertVehicleRequirementSubset(
+  reqs: LegVehicleRequirement[],
+  actualTypes: Array<string | null | undefined>,
+): void {
+  const seen: Array<string | null | undefined> = [];
+  for (const type of actualTypes) {
+    assertVehicleRequirementAllowsOne(reqs, seen, type);
+    seen.push(type);
   }
 }
 
@@ -911,12 +977,24 @@ export async function updateLeg(
     throw new ConflictError(`Cannot edit a leg on a ${leg.trip_status} trip`);
   }
 
+  const normTime = (value: any) => (value ? String(value).slice(0, 5) : null);
+  const normDate = (value: any) => {
+    if (!value) return null;
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    return String(value).slice(0, 10);
+  };
+  const legDateChanged = input.legDate !== undefined && normDate(input.legDate) !== normDate(leg.leg_date);
+  const departureTimeChanged =
+    input.departureTime !== undefined && normTime(input.departureTime) !== normTime(leg.departure_time);
+  const dateOrTimeChanged = legDateChanged || departureTimeChanged;
+
   const fieldMap: Record<string, string> = {
     origin: 'origin',
     destination: 'destination',
     legDate: 'leg_date',
     departureTime: 'departure_time',
     arrivalTime: 'arrival_time',
+    pickupAt: 'pickup_at',
     overnightFlag: 'overnight_flag',
     routeType: 'route_type',
     notes: 'notes',
@@ -946,6 +1024,15 @@ export async function updateLeg(
       values.push((input as any)[key]);
     }
   }
+  // B32: keep pickup_at aligned with a changed leg date/departure time so the
+  // work order, driver page and reminders all show the same time.
+  if (dateOrTimeChanged && (input as any).pickupAt === undefined) {
+    const nextLegDate = input.legDate !== undefined ? normDate(input.legDate) : normDate(leg.leg_date);
+    const nextDepartureTime =
+      input.departureTime !== undefined ? normTime(input.departureTime) : normTime(leg.departure_time);
+    fields.push(`pickup_at = $${idx++}`);
+    values.push(pickupAtFromRiyadhWallClock(nextLegDate, nextDepartureTime));
+  }
   if ((input as any).stops !== undefined) {
     fields.push(`stops = $${idx++}::jsonb`);
     values.push(JSON.stringify(normalizeStops((input as any).stops)));
@@ -973,18 +1060,15 @@ export async function updateLeg(
 
   // D27: a change to the time, date or pickup/drop-off point invalidates the
   // driver's receipt so the driver is asked to confirm the updated leg again.
-  const normTime = (value: any) => (value ? String(value).slice(0, 5) : null);
-  const normDate = (value: any) => {
-    if (!value) return null;
-    if (value instanceof Date) return value.toISOString().slice(0, 10);
-    return String(value).slice(0, 10);
-  };
   const receiptRelevantChange =
-    (input.legDate !== undefined && normDate(input.legDate) !== normDate(leg.leg_date)) ||
-    (input.departureTime !== undefined && normTime(input.departureTime) !== normTime(leg.departure_time)) ||
+    legDateChanged ||
+    departureTimeChanged ||
     (input.arrivalTime !== undefined && normTime(input.arrivalTime) !== normTime(leg.arrival_time)) ||
     (input.origin !== undefined && String(input.origin || '').trim() !== String(leg.origin || '').trim()) ||
     (input.destination !== undefined && String(input.destination || '').trim() !== String(leg.destination || '').trim());
+  if (dateOrTimeChanged) {
+    await syncTripScheduleFromEarliestLeg(tenantId, leg.trip_id);
+  }
   if (receiptRelevantChange) {
     await query(
       `UPDATE trip_leg_assignments
@@ -1503,6 +1587,12 @@ export async function updateLegFlight(
       `UPDATE trip_legs SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1}`,
       values
     );
+  }
+
+  // B32: a flight time move shifts the leg date/departure/pickup — keep the
+  // trip's start date/time in step with its earliest leg.
+  if (timeComputed) {
+    await syncTripScheduleFromEarliestLeg(tenantId, leg.trip_id);
   }
 
   // Keep trips.flights aligned with the leg's flight row (landing/departure time,
@@ -2903,6 +2993,7 @@ export async function assignLegSlots(
   );
   const totalVehicles = input.slots.length + partnerAssignments.length;
   const reqs = legVehicleRequirements(leg);
+  const allowPartial = input.allowPartial === true;
 
   // D18: replacing an existing active own-fleet assignment (bus, driver or
   // second driver) requires a reason. First assignments need no reason.
@@ -2921,7 +3012,14 @@ export async function assignLegSlots(
         && (old.driverId || null) === (slot.driverId || null)
         && (old.secondDriverId || null) === secondOf(slot);
     });
-  if (priorOwn.length > 0 && !sameAsPrior && !changeReason) {
+  // B34: adding a new slot to a partial assignment while preserving every
+  // existing bus/driver row is additive — no replacement reason is required.
+  const priorPreserved = priorOwn.length > 0 && priorOwn.every((old) =>
+    input.slots.some((slot: any) =>
+      slot.busId === old.busId
+      && (old.driverId || null) === (slot.driverId || null)
+      && (old.secondDriverId || null) === secondOf(slot)));
+  if (priorOwn.length > 0 && !sameAsPrior && !priorPreserved && !changeReason) {
     throw new ValidationError([{
       field: 'changeReason',
       message: 'A reason is required to replace a bus or driver',
@@ -2929,7 +3027,7 @@ export async function assignLegSlots(
   }
 
   const required = Number(leg.required_vehicle_count ?? leg.trip_vehicles_required ?? 1);
-  if (reqs.length === 0 && totalVehicles < required && !input.overrideReason) {
+  if (reqs.length === 0 && totalVehicles < required && !input.overrideReason && !allowPartial) {
     throw new ConflictError(
       `${totalVehicles} of ${required} slots filled — assign every required vehicle or provide an override reason`,
     );
@@ -3022,11 +3120,20 @@ export async function assignLegSlots(
   }
 
   // D15: explicit mixed vehicle requirements must match exactly (own + partner).
+  // B34: with allowPartial, an incomplete fill is validated as a valid subset
+  // (every vehicle required, no type over its count); complete fills still
+  // require the exact multiset.
   if (reqs.length > 0) {
-    assertVehicleRequirementMultiset(reqs, [
+    const actualReqTypes = [
       ...buses.map((b: any) => b.vehicle_type),
       ...partnerAssignmentTypes,
-    ]);
+    ];
+    const requiredForReqs = reqs.reduce((sum, r) => sum + r.count, 0);
+    if (allowPartial && totalVehicles < requiredForReqs) {
+      assertVehicleRequirementSubset(reqs, actualReqTypes);
+    } else {
+      assertVehicleRequirementMultiset(reqs, actualReqTypes);
+    }
   }
 
   // More vehicles than the leg needs are refused unless an override reason is given.
@@ -3048,7 +3155,10 @@ export async function assignLegSlots(
   const totalCapacity =
     buses.reduce((s: number, b: any) => s + Number(b.capacity_seated || 0), 0) +
     partnerCapacity;
-  if (paxPlanned > 0 && totalCapacity < paxPlanned) {
+  const requiredTotal =
+    reqs.length > 0 ? Math.max(required, reqs.reduce((sum, r) => sum + r.count, 0)) : required;
+  const partialShortfall = allowPartial && totalVehicles < requiredTotal;
+  if (paxPlanned > 0 && totalCapacity < paxPlanned && !partialShortfall) {
     const hasOverride = input.slots.some((s) => s.capacityOverrideReason) || !!input.overrideReason;
     if (!hasOverride) {
       throw new ConflictError(
@@ -3367,54 +3477,57 @@ export async function assignLegSlots(
   // Notify each assigned driver (in-app + realtime). Never fails the assignment.
   // D17: when approval is required the row is 'proposed' and the driver is
   // notified only after a manager approves it.
-  for (const a of (updated.assignments || [])) {
-    if (a.driverId && (a.approvalStatus ?? 'approved') === 'approved') {
-      postWrites.push(createNotification({
-        tenantId,
-        userId: a.driverId,
-        type: 'trip_assigned',
-        title: `Trip assigned: ${updated.legCode || legId.slice(0, 8)}`,
-        message: `Pickup ${updated.origin} → ${updated.destination} at ${updated.departureTime ? updated.departureTime.slice(0, 5) : '—'}. ${updated.passengerCount > 0 ? updated.passengerCount : 0} pax${updated.groupLeader ? ` · Group: ${updated.groupLeader}` : ''}.`,
-        data: {
-          legId: updated.id,
-          legCode: updated.legCode,
-          tripId: updated.tripId,
-          pickupTime: updated.departureTime,
-          origin: updated.origin,
-          destination: updated.destination,
-          pax: updated.passengerCount,
-          groupLeader: updated.groupLeader || null,
-          bus: a.plateNumber,
-          driver: a.driverName,
-        },
-        resource: 'trip_leg',
-        resourceId: updated.id,
-      }));
-    }
-    // D20: the second driver is notified too.
-    if (a.secondDriverId && (a.approvalStatus ?? 'approved') === 'approved') {
-      postWrites.push(createNotification({
-        tenantId,
-        userId: a.secondDriverId,
-        type: 'trip_assigned',
-        title: `Trip assigned: ${updated.legCode || legId.slice(0, 8)}`,
-        message: `Pickup ${updated.origin} → ${updated.destination} at ${updated.departureTime ? updated.departureTime.slice(0, 5) : '—'}. ${updated.passengerCount > 0 ? updated.passengerCount : 0} pax${updated.groupLeader ? ` · Group: ${updated.groupLeader}` : ''}.`,
-        data: {
-          legId: updated.id,
-          legCode: updated.legCode,
-          tripId: updated.tripId,
-          pickupTime: updated.departureTime,
-          origin: updated.origin,
-          destination: updated.destination,
-          pax: updated.passengerCount,
-          groupLeader: updated.groupLeader || null,
-          bus: a.plateNumber,
-          driver: a.driverName,
-          secondDriver: true,
-        },
-        resource: 'trip_leg',
-        resourceId: updated.id,
-      }));
+  // B34: a partial (not fully assigned) leg stays silent until complete.
+  if (complete) {
+    for (const a of (updated.assignments || [])) {
+      if (a.driverId && (a.approvalStatus ?? 'approved') === 'approved') {
+        postWrites.push(createNotification({
+          tenantId,
+          userId: a.driverId,
+          type: 'trip_assigned',
+          title: `Trip assigned: ${updated.legCode || legId.slice(0, 8)}`,
+          message: `Pickup ${updated.origin} → ${updated.destination} at ${updated.departureTime ? updated.departureTime.slice(0, 5) : '—'}. ${updated.passengerCount > 0 ? updated.passengerCount : 0} pax${updated.groupLeader ? ` · Group: ${updated.groupLeader}` : ''}.`,
+          data: {
+            legId: updated.id,
+            legCode: updated.legCode,
+            tripId: updated.tripId,
+            pickupTime: updated.departureTime,
+            origin: updated.origin,
+            destination: updated.destination,
+            pax: updated.passengerCount,
+            groupLeader: updated.groupLeader || null,
+            bus: a.plateNumber,
+            driver: a.driverName,
+          },
+          resource: 'trip_leg',
+          resourceId: updated.id,
+        }));
+      }
+      // D20: the second driver is notified too.
+      if (a.secondDriverId && (a.approvalStatus ?? 'approved') === 'approved') {
+        postWrites.push(createNotification({
+          tenantId,
+          userId: a.secondDriverId,
+          type: 'trip_assigned',
+          title: `Trip assigned: ${updated.legCode || legId.slice(0, 8)}`,
+          message: `Pickup ${updated.origin} → ${updated.destination} at ${updated.departureTime ? updated.departureTime.slice(0, 5) : '—'}. ${updated.passengerCount > 0 ? updated.passengerCount : 0} pax${updated.groupLeader ? ` · Group: ${updated.groupLeader}` : ''}.`,
+          data: {
+            legId: updated.id,
+            legCode: updated.legCode,
+            tripId: updated.tripId,
+            pickupTime: updated.departureTime,
+            origin: updated.origin,
+            destination: updated.destination,
+            pax: updated.passengerCount,
+            groupLeader: updated.groupLeader || null,
+            bus: a.plateNumber,
+            driver: a.driverName,
+            secondDriver: true,
+          },
+          resource: 'trip_leg',
+          resourceId: updated.id,
+        }));
+      }
     }
   }
   await Promise.all(postWrites);
@@ -3428,9 +3541,11 @@ export async function assignLegSlots(
   // (approval required) stay silent until approveAssignment() runs.
   // Review fix 10: clearing all own-fleet slots (empty slots array) when the
   // leg had approved own-fleet assignments also notifies assignment_changed.
+  // B34: a partial fill (leg not fully assigned) sends no work order/message;
+  // once the leg is complete the next save emits assignment_changed.
   const hadApprovedPrior = priorOwn.some((a) => (a.approvalStatus ?? 'approved') === 'approved');
   let documentEventType: LegDocumentEventType | null = null;
-  if (!approvalRequired) {
+  if (!approvalRequired && complete) {
     if (input.slots.length === 0) {
       if (hadApprovedPrior) documentEventType = 'assignment_changed';
     } else if (priorOwn.length === 0) {

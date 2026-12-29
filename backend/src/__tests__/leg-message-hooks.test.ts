@@ -320,7 +320,11 @@ function setup(overrides: Record<string, any> = {}) {
     }
     if (s.includes('SELECT id, plate_number, vehicle_type FROM buses')) return Promise.resolve(busRow());
     if (s.includes('SELECT tl.*')) {
-      return Promise.resolve(legRow({ assignment_json: state.legAssignments, ...state.legOverrides }));
+      state.legSelectCount = (state.legSelectCount || 0) + 1;
+      const assignmentJson = state.legSelectCount > 1 && state.legAfterAssignments
+        ? state.legAfterAssignments
+        : state.legAssignments;
+      return Promise.resolve(legRow({ assignment_json: assignmentJson, ...state.legOverrides }));
     }
     if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
     return Promise.resolve(null);
@@ -368,6 +372,13 @@ function setup(overrides: Record<string, any> = {}) {
 
 function notifyCalls() {
   return (notifyLegEvent as jest.Mock).mock.calls;
+}
+
+function withTimeout(promise: Promise<any>, ms = 500): Promise<any> {
+  return Promise.race([
+    promise,
+    new Promise<any>((_, reject) => setTimeout(() => reject(new Error('operation hung on messaging')), ms)),
+  ]);
 }
 
 beforeEach(() => {
@@ -464,13 +475,27 @@ describe('D23 hook — approveAssignment', () => {
       'Failed to send leg document message',
     );
   });
+
+  it('B37 resolves promptly while notifyLegEvent is still pending and still calls it', async () => {
+    routeApproval();
+    (notifyLegEvent as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    const leg = await withTimeout(approveAssignment(TID, 'as-1', APPROVER));
+
+    expect(leg.id).toBe('leg-1');
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+  });
 });
 
 // ─── direct assignment when approval is off / on ───
 
 describe('D23 hook — direct assignment (assignLegSlots / addLegAssignment)', () => {
   it('assignLegSlots with approval off sends assignment_approved for a new assignment', async () => {
-    setup({ approvalRequired: false, legAssignments: [] });
+    setup({
+      approvalRequired: false,
+      legAssignments: [],
+      legAfterAssignments: [priorOwnAssignment({ id: 'as-new', driverId: DRIVER_A })],
+    });
 
     await assignLegSlots(
       TID,
@@ -536,6 +561,54 @@ describe('D23 hook — direct assignment (assignLegSlots / addLegAssignment)', (
     );
 
     expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+
+  it('B37 resolves promptly while notifyLegEvent is still pending and still calls it', async () => {
+    setup({
+      approvalRequired: false,
+      legAssignments: [],
+      legAfterAssignments: [priorOwnAssignment({ id: 'as-new', driverId: DRIVER_A })],
+    });
+    (notifyLegEvent as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    const result = await withTimeout(assignLegSlots(
+      TID,
+      'leg-1',
+      { slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }] } as any,
+      ACTOR,
+    ));
+
+    expect(result.slots).toBe(1);
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('B37 swallows a rejected notifyLegEvent without leaking an unhandled rejection', async () => {
+    setup({
+      approvalRequired: false,
+      legAssignments: [],
+      legAfterAssignments: [priorOwnAssignment({ id: 'as-new', driverId: DRIVER_A })],
+      notifyReject: true,
+    });
+    const onUnhandled = jest.fn();
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const result = await withTimeout(assignLegSlots(
+        TID,
+        'leg-1',
+        { slots: [{ slotIndex: 0, busId: 'bus-1', driverId: DRIVER_A }] } as any,
+        ACTOR,
+      ));
+      expect(result.slots).toBe(1);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ legId: 'leg-1', eventType: 'assignment_approved' }),
+        'Failed to send leg document message',
+      );
+      expect(onUnhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('addLegAssignment with approval off sends assignment_approved for a new assignment', async () => {
@@ -741,6 +814,16 @@ describe('D23 hook — updateLeg', () => {
       expect.objectContaining({ legId: 'leg-1', eventType: 'time_changed' }),
       'Failed to send leg document message',
     );
+  });
+
+  it('B37 resolves promptly while notifyLegEvent is still pending and still calls it', async () => {
+    setup();
+    (notifyLegEvent as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    const leg = await withTimeout(updateLeg(TID, 'leg-1', { departureTime: '11:30' } as any, ACTOR));
+
+    expect(leg.id).toBe('leg-1');
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
   });
 
   it('sends time_changed when luggage, special requests, stops, pax or vehicle requirements change', async () => {
@@ -1135,5 +1218,18 @@ describe('D23 hook — acceptLegChangeRequest', () => {
       expect.objectContaining({ legId: 'leg-1' }),
       'Failed to send leg change-request message',
     );
+  });
+
+  it('B37 resolves promptly while notifyLegEvent is still pending and still calls it', async () => {
+    setup();
+    setupAcceptTx();
+    (notifyLegEvent as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    const accepted = await withTimeout(
+      acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' }),
+    );
+
+    expect(accepted.status).toBe('accepted');
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
   });
 });

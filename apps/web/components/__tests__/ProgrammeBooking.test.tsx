@@ -90,6 +90,151 @@ const AVAILABILITY = {
 };
 
 describe("NewBookingPage programme mode (D11)", () => {
+  async function fillProgrammeForm() {
+    await userEvent.click(screen.getByRole("button", { name: "Programme booking" }));
+    await userEvent.type(screen.getByPlaceholderText("Search customers by name, phone or ID..."), "Ahmed");
+    await waitFor(() => expect(screen.getByText("Ahmed Al-Otaibi")).toBeTruthy());
+    await userEvent.click(screen.getByText("Ahmed Al-Otaibi"));
+    fireEvent.change(screen.getByLabelText("Group name *"), { target: { value: "Al Noor Group" } });
+    fireEvent.change(screen.getByLabelText("Group number"), { target: { value: "G-12" } });
+    fireEvent.change(screen.getByLabelText("Nusuk group number"), { target: { value: "NUS-9" } });
+    fireEvent.change(screen.getByLabelText("Flight no. 1"), { target: { value: "SV123" } });
+    fireEvent.change(screen.getByLabelText("From 1"), { target: { value: "JED" } });
+    fireEvent.change(screen.getByLabelText("To 1"), { target: { value: "MED" } });
+    fireEvent.change(screen.getByLabelText("Date 1"), { target: { value: "2026-12-20" } });
+    fireEvent.change(screen.getByLabelText("Time 1"), { target: { value: "09:30" } });
+    fireEvent.change(screen.getByLabelText("City 1"), { target: { value: "Makkah" } });
+    fireEvent.change(screen.getByLabelText("Hotel 1"), { target: { value: "Hilton" } });
+    fireEvent.change(screen.getByLabelText("Check-in 1"), { target: { value: "2026-12-20" } });
+    fireEvent.change(screen.getByLabelText("Check-out 1"), { target: { value: "2026-12-24" } });
+    fireEvent.change(screen.getByLabelText("No. of pax *"), { target: { value: "40" } });
+    const amountInputs = screen.getAllByPlaceholderText("0.00");
+    fireEvent.change(amountInputs[0], { target: { value: "12000" } });
+  }
+
+  const DUPLICATE = {
+    bookingId: "bk-old",
+    bookingReference: "BK-2026-0005",
+    status: "draft",
+    groupName: "Al Noor Group",
+    groupNo: "G-12",
+    nusukGroupNo: "NUS-9",
+    arrivalFlight: "SV123",
+    arrivalDate: "2026-12-20",
+    tripId: null,
+    tripNumber: null,
+    reasons: ["Same group number", "Same arrival flight on same date"],
+  };
+
+  function mockProgrammeApi(
+    duplicates: any[],
+    opts: { duplicateCheckFails?: boolean } = {},
+  ) {
+    let postCount = 0;
+    mockFetch.mockImplementation((url: string, init?: any) => {
+      const u = String(url);
+      const method = init?.method || "GET";
+      if (u.includes("/operations/trips")) {
+        return Promise.resolve(jsonRes({ success: true, data: [], meta: { page: 1, pageSize: 100, total: 0, totalPages: 1 } }));
+      }
+      if (u.includes("/bookings/customers")) return Promise.resolve(jsonRes({ success: true, data: [CUSTOMER] }));
+      if (u.includes("/bookings/duplicate-check")) {
+        if (opts.duplicateCheckFails) return Promise.reject(new Error("network down"));
+        return Promise.resolve(jsonRes({ success: true, data: { duplicates } }));
+      }
+      if (u.endsWith("/bookings") && method === "POST") {
+        postCount += 1;
+        return Promise.resolve(jsonRes({ success: true, data: { id: "pb1", bookingReference: "BK-2026-0100" } }, 201));
+      }
+      return Promise.resolve(jsonRes({ success: true, data: null }));
+    });
+    return { getPostCount: () => postCount };
+  }
+
+  it("shows a duplicate warning with the existing reference and reasons instead of saving (B35)", async () => {
+    const api = mockProgrammeApi([DUPLICATE]);
+    render(<NewBookingPage />);
+    await fillProgrammeForm();
+
+    await userEvent.click(screen.getByText("Create Booking"));
+
+    expect(await screen.findByText("Possible duplicate booking")).toBeTruthy();
+    expect(screen.getByText("BK-2026-0005")).toBeTruthy();
+    expect(screen.getByText(/Same group number/)).toBeTruthy();
+    expect(screen.getByText(/Same arrival flight on same date/)).toBeTruthy();
+    expect(api.getPostCount()).toBe(0);
+    expect(mockPush).not.toHaveBeenCalled();
+
+    const dupCall = mockFetch.mock.calls.find((c: any[]) => String(c[0]).includes("/bookings/duplicate-check"));
+    expect(dupCall).toBeTruthy();
+    const dupUrl = String(dupCall![0]);
+    expect(dupUrl).toContain("customerId=c1");
+    expect(dupUrl).toContain("groupNo=G-12");
+    expect(dupUrl).toContain("nusukGroupNo=NUS-9");
+    expect(dupUrl).toContain("arrivalFlight=SV123");
+    expect(dupUrl).toContain("arrivalDate=2026-12-20");
+
+    // Cancel dismisses the warning without saving.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Possible duplicate booking")).toBeNull();
+    expect(api.getPostCount()).toBe(0);
+  }, 30000);
+
+  it("links Open existing to the matching booking detail page (B35)", async () => {
+    mockProgrammeApi([DUPLICATE]);
+    render(<NewBookingPage />);
+    await fillProgrammeForm();
+    await userEvent.click(screen.getByText("Create Booking"));
+
+    const link = await screen.findByRole("link", { name: "Open existing" });
+    expect(link).toHaveAttribute("href", "/dashboard/bookings/bk-old");
+  }, 30000);
+
+  it("Create anyway bypasses the warning and saves the booking (B35)", async () => {
+    const api = mockProgrammeApi([DUPLICATE]);
+    render(<NewBookingPage />);
+    await fillProgrammeForm();
+    await userEvent.click(screen.getByText("Create Booking"));
+    await screen.findByText("Possible duplicate booking");
+
+    await userEvent.click(screen.getByRole("button", { name: "Create anyway" }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard/bookings/pb1"));
+    expect(api.getPostCount()).toBe(1);
+    const duplicateCalls = mockFetch.mock.calls.filter((c: any[]) => String(c[0]).includes("/bookings/duplicate-check"));
+    expect(duplicateCalls).toHaveLength(1);
+    const postCall = mockFetch.mock.calls.find(
+      (c: any[]) => String(c[0]).endsWith("/bookings") && c[1]?.method === "POST",
+    );
+    expect(postCall).toBeTruthy();
+    const body = JSON.parse((postCall as any[])[1].body);
+    expect(body.booking_type).toBe("programme");
+    expect(body.group_no).toBe("G-12");
+  }, 30000);
+
+  it("posts directly when duplicate-check returns no matches (B35)", async () => {
+    const api = mockProgrammeApi([]);
+    render(<NewBookingPage />);
+    await fillProgrammeForm();
+    await userEvent.click(screen.getByText("Create Booking"));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard/bookings/pb1"));
+    expect(api.getPostCount()).toBe(1);
+    expect(screen.queryByText("Possible duplicate booking")).toBeNull();
+    expect(mockFetch.mock.calls.some((c: any[]) => String(c[0]).includes("/bookings/duplicate-check"))).toBe(true);
+  }, 30000);
+
+  it("does not block saving when the duplicate-check request fails (B35)", async () => {
+    const api = mockProgrammeApi([], { duplicateCheckFails: true });
+    render(<NewBookingPage />);
+    await fillProgrammeForm();
+    await userEvent.click(screen.getByText("Create Booking"));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard/bookings/pb1"));
+    expect(api.getPostCount()).toBe(1);
+    expect(screen.queryByText("Possible duplicate booking")).toBeNull();
+  }, 30000);
+
   it("posts a booking_type=programme booking with group, flights, hotels and vehicles", async () => {
     mockFetch.mockImplementation((url: string, init?: any) => {
       const u = String(url);

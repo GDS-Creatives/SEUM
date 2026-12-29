@@ -365,6 +365,8 @@ export const bulkLegAssignmentSchema = z.object({
   changeReason: z.string().trim().max(500).optional(),
   /** D21: optional reason recorded with auto-detected driver turn skips. */
   turnSkipReason: z.string().trim().max(500).optional(),
+  /** B34: board drag/drop can save a partial multi-vehicle assignment. */
+  allowPartial: z.boolean().optional(),
 });
 export type BulkLegAssignmentInput = z.infer<typeof bulkLegAssignmentSchema>;
 

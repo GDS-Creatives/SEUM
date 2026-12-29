@@ -394,6 +394,36 @@ export interface CommunicationLogEntry {
   createdAt: string;
 }
 
+export interface DuplicateBookingMatch {
+  bookingId: string;
+  bookingReference: string;
+  status: string;
+  groupName: string | null;
+  groupNo: string | null;
+  nusukGroupNo: string | null;
+  arrivalFlight: string | null;
+  arrivalDate: string | null;
+  tripId: string | null;
+  tripNumber: string | null;
+  reasons: string[];
+}
+
+export interface DuplicateCheckParams {
+  customerId: string;
+  groupNo?: string;
+  nusukGroupNo?: string;
+  arrivalFlight?: string;
+  arrivalDate?: string;
+  excludeBookingId?: string;
+}
+
+export interface ImportDuplicateRow {
+  row: number;
+  bookingId: string;
+  bookingReference: string;
+  reasons: string[];
+}
+
 export interface ImportResult {
   success: boolean;
   totalRows: number;
@@ -401,6 +431,7 @@ export interface ImportResult {
   errors: { row: number; column: string; field: string; message: string; value: any }[];
   created?: { bookingReference: string; row: number; customerName: string }[];
   createdCount?: number;
+  duplicates?: ImportDuplicateRow[];
 }
 
 export const bookingService = {
@@ -437,6 +468,19 @@ export const bookingService = {
     programme_json?: Record<string, unknown> | null;
     language?: 'en' | 'ar';
   }) => request<Booking>("/bookings", { method: "POST", body }),
+  duplicateCheck: async (params: DuplicateCheckParams): Promise<DuplicateBookingMatch[]> => {
+    const qs = new URLSearchParams();
+    if (params.customerId) qs.set("customerId", params.customerId);
+    if (params.groupNo) qs.set("groupNo", params.groupNo);
+    if (params.nusukGroupNo) qs.set("nusukGroupNo", params.nusukGroupNo);
+    if (params.arrivalFlight) qs.set("arrivalFlight", params.arrivalFlight);
+    if (params.arrivalDate) qs.set("arrivalDate", params.arrivalDate);
+    if (params.excludeBookingId) qs.set("excludeBookingId", params.excludeBookingId);
+    const data = await request<{ duplicates?: DuplicateBookingMatch[] } | null>(
+      `/bookings/duplicate-check?${qs.toString()}`,
+    );
+    return Array.isArray(data?.duplicates) ? data!.duplicates : [];
+  },
   update: (id: string, body: Record<string, unknown>) =>
     request<Booking>(`/bookings/${id}`, { method: "PATCH", body }),
   submit: (id: string) => request<Booking>(`/bookings/${id}/submit`, { method: "POST" }),

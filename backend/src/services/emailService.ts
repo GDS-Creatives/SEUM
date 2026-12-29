@@ -7,6 +7,12 @@ export interface EmailAction {
   url: string;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
 export interface SeumEmailOptions {
   to: string;
   subject: string;
@@ -15,6 +21,13 @@ export interface SeumEmailOptions {
   bodyHtml: string;
   action?: EmailAction;
   note?: string;
+  attachments?: EmailAttachment[];
+}
+
+export interface EmailDeliveryResult {
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
 }
 
 const PRIMARY = '#1d4ed8';
@@ -113,26 +126,53 @@ function getTransport(): nodemailer.Transporter | null {
   return transport;
 }
 
+const SMTP_NOT_CONFIGURED =
+  'SMTP credentials not configured (SMTP_USER / SMTP_PASS missing on server)';
+
+function providerError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const e = err as { response?: unknown; message?: unknown };
+    if (typeof e.response === 'string' && e.response.trim()) return e.response.trim();
+    if (typeof e.message === 'string' && e.message.trim()) return e.message.trim();
+  }
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  return 'Email delivery failed';
+}
+
 /**
- * Send a SEUM-themed email. Failures are logged and swallowed so notification
- * sends never break the underlying operation.
+ * Send a SEUM-themed email and report exactly why it failed (missing SMTP
+ * credentials, provider response, ...). Never throws.
  */
-export async function sendEmail(opts: SeumEmailOptions): Promise<boolean> {
+export async function sendEmailDetailed(opts: SeumEmailOptions): Promise<EmailDeliveryResult> {
   const t = getTransport();
-  if (!t) return false;
+  if (!t) return { ok: false, skipped: true, error: SMTP_NOT_CONFIGURED };
   try {
     await t.sendMail({
       from: config.smtp.from,
       to: opts.to,
       subject: opts.subject,
       html: renderSeumEmail(opts),
+      attachments: opts.attachments?.map((a) => ({
+        filename: a.filename,
+        content: a.content,
+        contentType: a.contentType,
+      })),
     });
     logger.info({ to: opts.to, subject: opts.subject }, 'Email sent');
-    return true;
+    return { ok: true };
   } catch (err) {
-    logger.error({ err, to: opts.to, subject: opts.subject }, 'Failed to send email');
-    return false;
+    const error = providerError(err);
+    logger.error({ err, error, to: opts.to, subject: opts.subject }, 'Failed to send email');
+    return { ok: false, error };
   }
+}
+
+/**
+ * Send a SEUM-themed email. Failures are logged and swallowed so notification
+ * sends never break the underlying operation.
+ */
+export async function sendEmail(opts: SeumEmailOptions): Promise<boolean> {
+  return (await sendEmailDetailed(opts)).ok;
 }
 
 /** Convenience wrapper for fire-and-forget sends that never throw. */

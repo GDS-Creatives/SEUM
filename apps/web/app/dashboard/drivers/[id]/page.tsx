@@ -178,6 +178,7 @@ export default function DriverProfilePage() {
           <div className={styles.infoCard}>
             <h3>{t("drivers.profile.secEmployment")}</h3>
             <div className={styles.infoRow}><span>{t("drivers.profile.fEmpCode")}</span><span>{driver.employeeCode || "—"}</span></div>
+            <div className={styles.infoRow}><span>{t("drivers.profile.fBaseCity")}</span><span>{driver.baseCity || "—"}</span></div>
             <div className={styles.infoRow}><span>{t("drivers.profile.fHireDate")}</span><span>{driver.hireDate ? formatDate(driver.hireDate, lang) : "—"}</span></div>
             <div className={styles.infoRow}><span>{t("drivers.profile.fStatus")}</span><span style={{ color: STATUS_COLORS[driver.status] || "#6b7280", fontWeight: 600 }}>{driver.status?.replace("_", " ") || "—"}</span></div>
           </div>

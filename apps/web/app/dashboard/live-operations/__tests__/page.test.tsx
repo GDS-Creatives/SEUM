@@ -9,10 +9,10 @@ import { liveOpsAr, liveOpsEn } from "@/lib/i18n/dict.liveOps";
 Object.assign(dictionaries.en, liveOpsEn);
 Object.assign(dictionaries.ar, liveOpsAr);
 
-const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 
 vi.mock("@/services/api", () => ({
-  api: { get: mocks.get },
+  api: { get: mocks.get, post: mocks.post },
 }));
 
 const ownVehicle = {
@@ -249,6 +249,7 @@ function payload(overrides: Record<string, any> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.get.mockResolvedValue(payload());
+  mocks.post.mockResolvedValue({ closed: 1, legIds: ["leg-4"] });
 });
 
 afterEach(() => {
@@ -445,5 +446,78 @@ describe("D25 LiveOperationsPage", () => {
     expect(screen.getByRole("heading", { name: "Running now" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Late (not started)" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Not closed (earlier days)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Close all old legs/ })).toBeNull();
+  });
+
+  it("closes old legs in bulk with the selected date and reason, reloads and shows the notice", async () => {
+    mocks.get
+      .mockResolvedValueOnce(payload())
+      .mockResolvedValueOnce(
+        payload({
+          date: "2026-12-20",
+          notClosed: [row({ ...notClosedRow, legId: "leg-4" })],
+        }),
+      )
+      .mockResolvedValueOnce(
+        payload({
+          date: "2026-12-20",
+          summary: { runningNow: 0, late: 1, next2h: 0, unassigned: 1, notClosed: 0 },
+          notClosed: [],
+        }),
+      );
+
+    render(<LiveOperationsPage />);
+    await screen.findByText("TR-2026-0020-L1");
+
+    fireEvent.change(screen.getByLabelText("Date"), { target: { value: "2026-12-20" } });
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith("/live-operations?date=2026-12-20"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Close all old legs (1)" }));
+
+    const reasonInput = screen.getByLabelText("Reason");
+    expect(reasonInput).toHaveValue("Old unclosed legs closed in bulk");
+    expect(screen.getByText(/Close all old unclosed legs before 2026-12-20/)).toBeInTheDocument();
+
+    // Cancel hides the inline confirmation without posting.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Reason")).toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+
+    // Reopen, edit the reason and confirm.
+    fireEvent.click(screen.getByRole("button", { name: "Close all old legs (1)" }));
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "  Archived old trips  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));
+
+    await waitFor(() =>
+      expect(mocks.post).toHaveBeenCalledWith("/live-operations/close-legs", {
+        olderThanDate: "2026-12-20",
+        reason: "Archived old trips",
+      }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent("Closed old legs: 1");
+    await waitFor(() =>
+      expect(screen.queryByText("TR-2026-0020-L1")).toBeNull(),
+    );
+    expect(mocks.get.mock.calls[mocks.get.mock.calls.length - 1][0]).toBe(
+      "/live-operations?date=2026-12-20",
+    );
+    expect(screen.getByText("No earlier legs are left open.")).toBeInTheDocument();
+  });
+
+  it("shows an error and keeps the confirmation open when closing old legs fails", async () => {
+    mocks.get.mockResolvedValueOnce(payload());
+    mocks.post.mockRejectedValueOnce(new Error("Forbidden"));
+
+    render(<LiveOperationsPage />);
+    await screen.findByText("TR-2026-0020-L1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close all old legs (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));
+
+    expect(await screen.findByText("Could not close old legs. Forbidden")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm close" })).toBeInTheDocument();
+    expect(screen.getByText("TR-2026-0020-L1")).toBeInTheDocument();
   });
 });

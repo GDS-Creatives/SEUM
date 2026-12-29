@@ -320,6 +320,90 @@ describe('updateTrip D23 document hooks', () => {
     expect(mockNotifyLegEvent).not.toHaveBeenCalled();
   });
 
+  it('B32: syncs trips.scheduled_date/scheduled_start_time from the earliest leg after apply', async () => {
+    routeUpdateTripDb(makeExistingLegs());
+
+    await updateTrip(
+      TID,
+      TRIP_ID,
+      {
+        legs: [
+          {
+            id: 'leg-1',
+            origin: 'Jeddah',
+            destination: 'Makkah',
+            legDate: '2026-12-20',
+            departureTime: '11:00',
+            arrivalTime: '13:00',
+            routeType: 'transfer',
+            status: 'scheduled',
+          },
+          {
+            id: 'leg-2',
+            origin: 'Makkah',
+            destination: 'Madinah',
+            legDate: '2026-12-21',
+            departureTime: '09:00',
+            arrivalTime: '12:00',
+            routeType: 'transfer',
+            status: 'scheduled',
+          },
+        ],
+        confirmLegTimeChanges: true,
+      } as any,
+      ACTOR,
+    );
+
+    const scheduleSync = mockQuery.mock.calls.find(
+      ([sql]) => String(sql).includes('UPDATE trips t') && String(sql).includes('scheduled_start_time'),
+    );
+    expect(scheduleSync).toBeDefined();
+    expect(String(scheduleSync![0])).toContain('ORDER BY l.leg_date ASC');
+    expect(scheduleSync![1]).toEqual([TRIP_ID, TID]);
+  });
+
+  it('B37: resolves promptly while notifyLegEvent is still pending and calls it detached', async () => {
+    routeUpdateTripDb(makeExistingLegs());
+    mockNotifyLegEvent.mockImplementationOnce(() => new Promise(() => {}));
+
+    const result = await Promise.race([
+      updateTrip(
+        TID,
+        TRIP_ID,
+        {
+          legs: [
+            {
+              id: 'leg-1',
+              origin: 'Jeddah',
+              destination: 'Makkah',
+              legDate: '2026-12-20',
+              departureTime: '09:30',
+              arrivalTime: '11:30',
+              routeType: 'transfer',
+              status: 'scheduled',
+            },
+            {
+              id: 'leg-2',
+              origin: 'Makkah',
+              destination: 'Madinah',
+              legDate: '2026-12-21',
+              departureTime: '09:00',
+              arrivalTime: '12:00',
+              routeType: 'transfer',
+              status: 'scheduled',
+            },
+          ],
+          confirmLegTimeChanges: true,
+        } as any,
+        ACTOR,
+      ),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('updateTrip hung on messaging')), 500)),
+    ]);
+
+    expect((result as any).id).toBe(TRIP_ID);
+    expect(mockNotifyLegEvent).toHaveBeenCalledTimes(1);
+  });
+
   it('still saves the trip when notifyLegEvent throws', async () => {
     routeUpdateTripDb(makeExistingLegs());
     mockNotifyLegEvent.mockRejectedValueOnce(new Error('messaging down'));

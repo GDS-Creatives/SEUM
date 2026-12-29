@@ -35,6 +35,17 @@ export const liveOpsEn: Record<string, string> = {
   "liveOps.emptyUnassigned": "All legs on this date have a vehicle assigned.",
   "liveOps.emptyNotClosed": "No earlier legs are left open.",
 
+  "liveOps.closeOld": "Close all old legs ({n})",
+  "liveOps.closeOldConfirm":
+    "Close all old unclosed legs before {date}? This cancels them and frees their buses and drivers.",
+  "liveOps.closeReasonLabel": "Reason",
+  "liveOps.closeReasonDefault": "Old unclosed legs closed in bulk",
+  "liveOps.closeConfirm": "Confirm close",
+  "liveOps.closeCancel": "Cancel",
+  "liveOps.closing": "Closing...",
+  "liveOps.closedNotice": "Closed old legs: {n}",
+  "liveOps.closeFailed": "Could not close old legs.",
+
   "liveOps.late": "Late",
   "liveOps.min": "min",
   "liveOps.notClosed": "Not closed",
@@ -102,6 +113,17 @@ export const liveOpsAr: Record<string, string> = {
   "liveOps.emptyNext": "لا توجد مراحل تبدأ خلال الساعتين القادمتين.",
   "liveOps.emptyUnassigned": "جميع مراحل هذا التاريخ لديها حافلة معيّنة.",
   "liveOps.emptyNotClosed": "لا توجد مراحل سابقة ما زالت مفتوحة.",
+
+  "liveOps.closeOld": "إغلاق جميع المراحل القديمة ({n})",
+  "liveOps.closeOldConfirm":
+    "إغلاق جميع المراحل القديمة غير المغلقة قبل {date}؟ سيؤدي ذلك إلى إلغائها وتحرير حافلاتها وسائقيها.",
+  "liveOps.closeReasonLabel": "السبب",
+  "liveOps.closeReasonDefault": "تم إغلاق المراحل القديمة غير المغلقة بشكل جماعي",
+  "liveOps.closeConfirm": "تأكيد الإغلاق",
+  "liveOps.closeCancel": "إلغاء",
+  "liveOps.closing": "جارٍ الإغلاق...",
+  "liveOps.closedNotice": "تم إغلاق المراحل القديمة: {n}",
+  "liveOps.closeFailed": "تعذّر إغلاق المراحل القديمة.",
 
   "liveOps.late": "متأخرة",
   "liveOps.min": "دقيقة",

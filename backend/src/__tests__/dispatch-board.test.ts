@@ -85,6 +85,7 @@ function busRow(over: Record<string, any> = {}) {
     status: 'active',
     default_driver_id: 'user-driver-1',
     readiness_status: 'ready',
+    has_expired_docs: false,
     ...over,
   };
 }
@@ -96,6 +97,8 @@ function driverRow(over: Record<string, any> = {}) {
     driver_id: 'drv-1',
     base_city: 'Jeddah',
     driver_status: 'active',
+    license_expiry: null,
+    medical_fitness_expiry: null,
     ...over,
   };
 }
@@ -294,6 +297,7 @@ describe('D19 dispatch board structure', () => {
       onLeave: false,
       leave: null,
       available: false,
+      unavailableReason: 'Assigned to another leg',
     });
     expect(driver.blocks).toHaveLength(1);
     expect(driver.blocks[0]).toMatchObject({
@@ -621,6 +625,7 @@ describe('D19 dispatch board driver leave', () => {
     const onLeave = board.drivers.find((d) => d.id === 'user-driver-1')!;
     expect(onLeave.onLeave).toBe(true);
     expect(onLeave.available).toBe(false);
+    expect(onLeave.unavailableReason).toBe('On leave');
     expect(onLeave.leave).toEqual({
       id: 'leave-1',
       startDate: '2026-12-28',
@@ -639,6 +644,7 @@ describe('D19 dispatch board driver leave', () => {
     expect(free.onLeave).toBe(false);
     expect(free.leave).toBeNull();
     expect(free.available).toBe(true);
+    expect(free.unavailableReason).toBeNull();
     expect(free.blocks).toEqual([]);
 
     expect(board.stats.totalDrivers).toBe(2);
@@ -844,10 +850,124 @@ describe('D19 dispatch board nearest days, validation and tenant scoping', () =>
     expect(driversCall.params).toEqual([TID]);
     expect(driversCall.sql).toContain("r.name = 'driver'");
     expect(driversCall.sql).toContain('u.is_active = true');
+    expect(driversCall.sql).toContain('d.license_expiry');
+    expect(driversCall.sql).toContain('d.medical_fitness_expiry');
+    expect(driversCall.sql).toContain('d.status AS driver_status');
 
     const busesCall = calls.find((c) => c.sql.includes('FROM buses b'))!;
-    expect(busesCall.params).toEqual([TID]);
+    expect(busesCall.params).toEqual([TID, DATE]);
     expect(busesCall.sql).toContain('b.is_active = true');
+    expect(busesCall.sql).toContain('FROM bus_documents d');
+    expect(busesCall.sql).toContain('d.expiry_date < $2');
+    expect(busesCall.sql).toContain("d.status = 'approved'");
+    expect(busesCall.sql).toContain('AS has_expired_docs');
+  });
+});
+
+describe('B36 dispatch board availability (expired documents, driver licences and partial legs)', () => {
+  it('marks buses with expired approved documents unavailable and excludes them from free vehicles', async () => {
+    installDb({
+      buses: [
+        busRow({ id: 'bus-1', plate_number: 'BUS-101', has_expired_docs: false }),
+        busRow({ id: 'bus-2', plate_number: 'BUS-202', has_expired_docs: true }),
+      ],
+    });
+
+    const board = await getDispatchBoard(TID, { date: DATE, now: NOW });
+
+    const validBus = board.buses.find((b) => b.id === 'bus-1')!;
+    expect(validBus.hasExpiredDocs).toBe(false);
+    expect(validBus.available).toBe(true);
+
+    const expiredBus = board.buses.find((b) => b.id === 'bus-2')!;
+    expect(expiredBus.hasExpiredDocs).toBe(true);
+    expect(expiredBus.available).toBe(false);
+
+    expect(board.stats.totalVehicles).toBe(2);
+    expect(board.stats.freeVehicles).toBe(1);
+
+    const busesCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM buses b'));
+    expect(busesCall?.[1]).toEqual([TID, DATE]);
+  });
+
+  it('marks drivers with expired licence/medical or inactive status unavailable and excludes them from free drivers', async () => {
+    installDb({
+      drivers: [
+        driverRow({
+          id: 'user-driver-licence', name: 'Ahmed Farouk', driver_id: 'drv-af',
+          license_expiry: '2026-09-19', medical_fitness_expiry: '2026-03-14',
+        }),
+        driverRow({
+          id: 'user-driver-medical', name: 'Medical Expired', driver_id: 'drv-me',
+          license_expiry: '2027-06-01', medical_fitness_expiry: '2026-12-28',
+        }),
+        driverRow({
+          id: 'user-driver-inactive', name: 'Inactive Driver', driver_id: 'drv-in',
+          driver_status: 'suspended',
+        }),
+        driverRow({
+          id: 'user-driver-valid', name: 'Mohammed Ali', driver_id: 'drv-ma',
+          license_expiry: '2027-05-01', medical_fitness_expiry: DATE,
+        }),
+      ],
+    });
+
+    const board = await getDispatchBoard(TID, { date: DATE, now: NOW });
+
+    const expiredLicence = board.drivers.find((d) => d.id === 'user-driver-licence')!;
+    expect(expiredLicence.available).toBe(false);
+    expect(expiredLicence.unavailableReason).toBe('Licence expired on 2026-09-19');
+
+    const expiredMedical = board.drivers.find((d) => d.id === 'user-driver-medical')!;
+    expect(expiredMedical.available).toBe(false);
+    expect(expiredMedical.unavailableReason).toBe('Medical fitness expired on 2026-12-28');
+
+    const inactive = board.drivers.find((d) => d.id === 'user-driver-inactive')!;
+    expect(inactive.available).toBe(false);
+    expect(inactive.unavailableReason).toBe('Driver is not active (suspended)');
+
+    // Expiry equal to the selected day is still valid.
+    const valid = board.drivers.find((d) => d.id === 'user-driver-valid')!;
+    expect(valid.available).toBe(true);
+    expect(valid.unavailableReason).toBeNull();
+
+    expect(board.stats.totalDrivers).toBe(4);
+    expect(board.stats.freeDrivers).toBe(1);
+  });
+
+  it('includes partly assigned multi-vehicle legs in unassignedLegs while keeping D22 counters', async () => {
+    installDb({
+      legs: [
+        legRow({ id: 'leg-zero', leg_code: 'TR-2-S1', required_vehicle_count: 2, departure_time: '09:00:00', arrival_time: '10:00:00' }),
+        legRow({ id: 'leg-part', leg_code: 'TR-2-S2', required_vehicle_count: 2, departure_time: '11:00:00', arrival_time: '12:00:00' }),
+        legRow({ id: 'leg-full', leg_code: 'TR-2-S3', required_vehicle_count: 1, departure_time: '13:00:00', arrival_time: '14:00:00' }),
+      ],
+      assignments: [
+        asgRow({ id: 'as-part', trip_leg_id: 'leg-part', bus_id: 'bus-1', driver_id: 'user-driver-1' }),
+        asgRow({
+          id: 'as-full', trip_leg_id: 'leg-full', bus_id: 'bus-2', driver_id: 'user-driver-2',
+          bus_plate_number: 'BUS-202', driver_name: 'Saeed',
+        }),
+      ],
+      buses: [
+        busRow({ id: 'bus-1', plate_number: 'BUS-101' }),
+        busRow({ id: 'bus-2', plate_number: 'BUS-202' }),
+        busRow({ id: 'bus-3', plate_number: 'BUS-303' }),
+      ],
+      drivers: [
+        driverRow({ id: 'user-driver-1', name: 'Ahmed Ali', driver_id: 'drv-1' }),
+        driverRow({ id: 'user-driver-2', name: 'Saeed', driver_id: 'drv-2' }),
+        driverRow({ id: 'user-driver-3', name: 'Free Driver', driver_id: 'drv-3' }),
+      ],
+    });
+
+    const board = await getDispatchBoard(TID, { date: DATE, now: NOW });
+
+    expect(board.unassignedLegs.map((l) => l.legId)).toEqual(['leg-zero', 'leg-part']);
+    const partly = board.unassignedLegs.find((l) => l.legId === 'leg-part')!;
+    expect(partly.assignments).toHaveLength(1);
+    expect(partly.requiredVehicles).toBe(2);
+    expect(board.counters).toMatchObject({ all: 3, unassigned: 1, partly: 1 });
   });
 });
 

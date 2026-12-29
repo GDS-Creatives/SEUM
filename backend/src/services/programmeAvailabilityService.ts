@@ -318,8 +318,14 @@ function statusFromEval(result: EvalResult): LegAvailabilityStatus {
   return 'not_available';
 }
 
+function plural(count: number, singular: string, pluralForm: string): string {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
 function shortageReason(leg: AvailabilityLegInput, result: EvalResult): string {
-  return `Only ${result.vehiclesAvailable} of ${result.required} vehicles and ${result.driversAvailable} of ${result.required} drivers are free on ${formatWhen(isoDay(leg.legDate), leg.departureTime)}`;
+  const vehicles = plural(result.vehiclesAvailable, 'vehicle', 'vehicles');
+  const drivers = plural(result.driversAvailable, 'driver', 'drivers');
+  return `${vehicles} free (${result.required} needed), ${drivers} free (${result.required} needed) on ${formatWhen(isoDay(leg.legDate), leg.departureTime)}`;
 }
 
 // ─── evaluation ───

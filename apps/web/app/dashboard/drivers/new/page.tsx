@@ -33,7 +33,7 @@ export default function NewDriverPage() {
   const [photoPreview, setPhotoPreview] = useState("");
   const [documents, setDocuments] = useState<DocDraft[]>([]);
   const [form, setForm] = useState({
-    email: "", password: "", name: "", employeeCode: "",
+    email: "", password: "", name: "", employeeCode: "", baseCity: "",
     licenseNumber: "", licenseExpiry: "", licenseCategory: "",
     passportNumber: "", nationality: "", dateOfBirth: "",
     hireDate: new Date().toISOString().slice(0, 10),
@@ -214,6 +214,10 @@ export default function NewDriverPage() {
         <div className={styles.section}>
           <h2 className={styles.sectionTitle}>{t("drivers.new.secEmployment")}</h2>
           <div className={styles.grid}>
+            <div className={styles.field}>
+              <label>{t("drivers.profile.fBaseCity")}</label>
+              <input value={form.baseCity} onChange={(e) => update("baseCity", e.target.value)} placeholder={t("drivers.new.phBaseCity")} maxLength={120} />
+            </div>
             <div className={styles.field}>
               <label>{t("drivers.profile.fHireDate")}</label>
               <input type="date" value={form.hireDate} onChange={(e) => update("hireDate", e.target.value)} />

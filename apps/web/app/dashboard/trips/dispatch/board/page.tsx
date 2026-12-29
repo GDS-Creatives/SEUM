@@ -18,6 +18,8 @@ import {
   type DispatchBoardData,
   type DispatchBoardDriver,
   type DispatchBoardLeg,
+  type DriverTurnOrder,
+  type TurnOrderDriver,
 } from "@/services/dispatchBoard";
 import styles from "./page.module.css";
 
@@ -26,6 +28,21 @@ const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 type DragPayload =
   | { kind: "leg"; legId: string }
   | { kind: "proposal"; legId: string; assignmentId: string; fromBusId: string };
+
+interface AssignSlotsResponse {
+  leg?: {
+    assignments?: any[];
+    requiredVehicles?: number;
+    requiredVehicleCount?: number;
+  } | null;
+  warnings?: any[];
+  slots?: number;
+}
+
+function assignmentIsActive(a: any): boolean {
+  const status = a?.approvalStatus || a?.approval_status || "approved";
+  return status !== "rejected" && status !== "withdrawn";
+}
 
 const STATUS_BLOCK_CLASS: Record<string, string> = {
   scheduled: styles.statusScheduled,
@@ -45,10 +62,7 @@ function typesMatch(a?: string | null, b?: string | null): boolean {
 }
 
 function legActiveAssignments(leg: DispatchBoardLeg): DispatchBoardAssignment[] {
-  return (leg.assignments || []).filter((a) => {
-    const status = a.approvalStatus || "approved";
-    return status !== "rejected" && status !== "withdrawn";
-  });
+  return (leg.assignments || []).filter(assignmentIsActive);
 }
 
 function TimelineBoardContent() {
@@ -69,9 +83,11 @@ function TimelineBoardContent() {
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const requestSeq = useRef(0);
+  const turnOrderCache = useRef<Map<string, TurnOrderDriver[]>>(new Map());
 
   const loadBoard = useCallback(async (targetDate: string, showSpinner = true) => {
     const seq = ++requestSeq.current;
+    turnOrderCache.current.clear();
     if (showSpinner) setLoading(true);
     try {
       const data = await api.get<DispatchBoardData>(`/dispatch-board?date=${encodeURIComponent(targetDate)}`);
@@ -228,6 +244,9 @@ function TimelineBoardContent() {
     if (maintenanceBlock || bus.readinessStatus === "in_maintenance" || bus.status === "maintenance") {
       return t("dispatchBoard.refusedBusMaintenance").replace("{bus}", bus.plateNumber);
     }
+    if (bus.hasExpiredDocs) {
+      return t("dispatchBoard.refusedBusExpiredDocs").replace("{bus}", bus.plateNumber);
+    }
     return t("dispatchBoard.refusedBusNotReady")
       .replace("{bus}", bus.plateNumber)
       .replace("{status}", bus.readinessStatus || bus.status || "—");
@@ -236,6 +255,11 @@ function TimelineBoardContent() {
   function driverUnavailableReason(driver: DispatchBoardDriver): string {
     if (driver.onLeave) {
       return t("dispatchBoard.refusedDriverOnLeave").replace("{driver}", driver.name);
+    }
+    if (driver.unavailableReason && driver.unavailableReason.trim()) {
+      return t("dispatchBoard.refusedDriverUnavailable")
+        .replace("{driver}", driver.name)
+        .replace("{reason}", driver.unavailableReason);
     }
     const block = driver.blocks.find((b) => b.kind === "leg" || b.kind === "conflict");
     return t("dispatchBoard.refusedDriverBusy")
@@ -252,13 +276,41 @@ function TimelineBoardContent() {
     return ids;
   }
 
-  function pickFreeDriver(preferredId: string | null | undefined, exclude: Set<string>): DispatchBoardDriver | null {
-    const pool = drivers.filter((d) => d.available && !d.onLeave && !exclude.has(d.id));
-    if (preferredId) {
-      const preferred = pool.find((d) => d.id === preferredId);
-      if (preferred) return preferred;
+  async function fetchTurnOrderDrivers(legId: string): Promise<TurnOrderDriver[] | null> {
+    const cached = turnOrderCache.current.get(legId);
+    if (cached) return cached;
+    try {
+      const data = await api.get<DriverTurnOrder>(
+        `/operations/legs/${encodeURIComponent(legId)}/driver-turn-order`,
+      );
+      if (data && Array.isArray(data.drivers)) {
+        turnOrderCache.current.set(legId, data.drivers);
+        return data.drivers;
+      }
+      return null;
+    } catch {
+      // Turn order is authoritative when available; fall back to board drivers otherwise.
+      return null;
     }
-    return pool[0] || null;
+  }
+
+  async function pickDriverForBus(
+    leg: DispatchBoardLeg,
+    exclude: Set<string>,
+  ): Promise<{ id: string; name: string } | null> {
+    const order = await fetchTurnOrderDrivers(leg.legId);
+    if (order) {
+      const candidate = order
+        .filter((d) => d && d.available === true && typeof d.driverId === "string" && d.driverId.length > 0)
+        .slice()
+        .sort((a, b) => (a.turnPosition ?? Number.MAX_SAFE_INTEGER) - (b.turnPosition ?? Number.MAX_SAFE_INTEGER))
+        .find((d) => !exclude.has(d.driverId));
+      return candidate ? { id: candidate.driverId, name: candidate.name || "Driver" } : null;
+    }
+    const fallback = drivers.find(
+      (d) => d.available && !d.onLeave && !d.unavailableReason && !exclude.has(d.id),
+    );
+    return fallback ? { id: fallback.id, name: fallback.name } : null;
   }
 
   function pickFreeBusForLeg(leg: DispatchBoardLeg, driverId: string, excludeBusIds: Set<string>): DispatchBoardBus | null {
@@ -281,8 +333,24 @@ function TimelineBoardContent() {
     return { slots };
   }
 
-  function newAssignmentsFromResponse(res: { leg?: { assignments?: any[] } } | null | undefined): any[] {
+  function newAssignmentsFromResponse(res: AssignSlotsResponse | null | undefined): any[] {
     return Array.isArray(res?.leg?.assignments) ? (res!.leg!.assignments as any[]) : [];
+  }
+
+  function summarizeAssignResponse(
+    leg: DispatchBoardLeg,
+    res: AssignSlotsResponse | null | undefined,
+  ): { returned: any[]; assigned: number; required: number; partial: boolean } {
+    const returned = newAssignmentsFromResponse(res);
+    const active = returned.filter(assignmentIsActive);
+    const responseLeg = res?.leg;
+    const hasResponseAssignments = Array.isArray(responseLeg?.assignments);
+    const rawRequired = Number(
+      responseLeg?.requiredVehicles ?? responseLeg?.requiredVehicleCount ?? leg.requiredVehicles ?? 1,
+    );
+    const required = Number.isFinite(rawRequired) && rawRequired >= 1 ? Math.floor(rawRequired) : 1;
+    const assigned = hasResponseAssignments ? active.length : returned.length;
+    return { returned, assigned, required, partial: hasResponseAssignments && assigned < required };
   }
 
   function isProposedAssignment(a: any): boolean {
@@ -317,7 +385,7 @@ function TimelineBoardContent() {
         refuse(t("dispatchBoard.refusedDuplicateBus").replace("{bus}", bus.plateNumber));
         return;
       }
-      const driver = pickFreeDriver(bus.defaultDriverId || null, usedDriverIds(leg));
+      const driver = await pickDriverForBus(leg, usedDriverIds(leg));
       if (!driver) {
         refuse(t("dispatchBoard.refusedNoFreeDriver").replace("{bus}", bus.plateNumber));
         return;
@@ -327,18 +395,26 @@ function TimelineBoardContent() {
         refuse(built.error || t("dispatchBoard.assignFailed"));
         return;
       }
-      const res = await api.post<{ leg?: { assignments?: any[] } }>(
+      const res = await api.post<AssignSlotsResponse>(
         `/operations/trip-legs/${encodeURIComponent(legId)}/assign-slots`,
-        { slots: built.slots },
+        { slots: built.slots, allowPartial: true },
       );
-      const returned = newAssignmentsFromResponse(res);
-      const created = returned.find((a) => a.busId === bus.id) || returned[returned.length - 1];
+      const summary = summarizeAssignResponse(leg, res);
+      const created = summary.returned.find((a) => a.busId === bus.id) || summary.returned[summary.returned.length - 1];
       const code = leg.legCode || leg.legId;
-      succeed(
-        isProposedAssignment(created)
-          ? t("dispatchBoard.proposedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber)
-          : t("dispatchBoard.assignedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber),
-      );
+      if (summary.partial) {
+        info(
+          t("dispatchBoard.partialSaved")
+            .replace("{assigned}", String(summary.assigned))
+            .replace("{required}", String(summary.required)),
+        );
+      } else {
+        succeed(
+          isProposedAssignment(created)
+            ? t("dispatchBoard.proposedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber)
+            : t("dispatchBoard.assignedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber),
+        );
+      }
     } catch (err) {
       refuse(err instanceof Error && err.message ? err.message : t("dispatchBoard.assignFailed"));
     } finally {
@@ -375,20 +451,28 @@ function TimelineBoardContent() {
         refuse(built.error || t("dispatchBoard.assignFailed"));
         return;
       }
-      const res = await api.post<{ leg?: { assignments?: any[] } }>(
+      const res = await api.post<AssignSlotsResponse>(
         `/operations/trip-legs/${encodeURIComponent(legId)}/assign-slots`,
-        { slots: built.slots },
+        { slots: built.slots, allowPartial: true },
       );
-      const returned = newAssignmentsFromResponse(res);
-      const created = returned.find((a) => a.busId === bus.id && a.driverId === driver.id)
-        || returned.find((a) => a.busId === bus.id)
-        || returned[returned.length - 1];
+      const summary = summarizeAssignResponse(leg, res);
+      const created = summary.returned.find((a) => a.busId === bus.id && a.driverId === driver.id)
+        || summary.returned.find((a) => a.busId === bus.id)
+        || summary.returned[summary.returned.length - 1];
       const code = leg.legCode || leg.legId;
-      succeed(
-        isProposedAssignment(created)
-          ? t("dispatchBoard.proposedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber)
-          : t("dispatchBoard.assignedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber),
-      );
+      if (summary.partial) {
+        info(
+          t("dispatchBoard.partialSaved")
+            .replace("{assigned}", String(summary.assigned))
+            .replace("{required}", String(summary.required)),
+        );
+      } else {
+        succeed(
+          isProposedAssignment(created)
+            ? t("dispatchBoard.proposedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber)
+            : t("dispatchBoard.assignedResult").replace("{leg}", code).replace("{bus}", bus.plateNumber),
+        );
+      }
     } catch (err) {
       refuse(err instanceof Error && err.message ? err.message : t("dispatchBoard.assignFailed"));
     } finally {
@@ -663,6 +747,8 @@ function TimelineBoardContent() {
               {unassigned.map((leg) => {
                 const isDragging = drag?.kind === "leg" && drag.legId === leg.legId;
                 const timeLabel = `${leg.departureTime ? leg.departureTime.slice(0, 5) : "—"}${leg.arrivalTime ? `–${leg.arrivalTime.slice(0, 5)}` : ""}`;
+                const activeCount = legActiveAssignments(leg).length;
+                const isPartial = activeCount > 0 && activeCount < leg.requiredVehicles;
                 return (
                   <div
                     key={leg.legId}
@@ -698,6 +784,16 @@ function TimelineBoardContent() {
                         <span>{t("dispatchBoard.agentLabel").replace("{agent}", leg.agentName)}</span>
                       )}
                     </div>
+                    {isPartial && (
+                      <div
+                        className={styles.cardProgress}
+                        data-partial-progress={`${activeCount}/${leg.requiredVehicles}`}
+                      >
+                        {t("dispatchBoard.partialProgress")
+                          .replace("{assigned}", String(activeCount))
+                          .replace("{required}", String(leg.requiredVehicles))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -749,7 +845,8 @@ function TimelineBoardContent() {
                         {bus.vehicleType && <span className={styles.cardBadge}>{bus.vehicleType}</span>}
                         {hasLegBlock && <span className={styles.cardBadge}>{t("dispatchBoard.busy")}</span>}
                         {hasMaintenance && <span className={styles.cardBadge}>{t("dispatchBoard.maintenance")}</span>}
-                        {!bus.available && !hasLegBlock && !hasMaintenance && (
+                        {bus.hasExpiredDocs && <span className={styles.cardBadge}>{t("dispatchBoard.expiredDocs")}</span>}
+                        {!bus.available && !hasLegBlock && !hasMaintenance && !bus.hasExpiredDocs && (
                           <span className={styles.cardBadge}>{t("dispatchBoard.notReady")}</span>
                         )}
                       </div>
@@ -775,12 +872,18 @@ function TimelineBoardContent() {
 
               {drivers.map((driver) => {
                 const key = `driver:${driver.id}`;
+                const hasLegBlock = driver.blocks.some((b) => b.kind === "leg" || b.kind === "conflict");
+                const showUnavailableBadge = !driver.available
+                  && !!driver.unavailableReason
+                  && !driver.onLeave
+                  && !hasLegBlock;
                 return (
                   <div
                     key={key}
                     className={`${styles.row} ${styles.driverRow} ${dragOver === key ? styles.rowDropActive : ""}`}
                     data-driver-row={driver.id}
                     data-available={driver.available ? "true" : "false"}
+                    data-unavailable-reason={driver.unavailableReason || undefined}
                     onDragOver={(e) => handleRowDragOver(e, key)}
                     onDragLeave={() => handleRowDragLeave(key)}
                     onDrop={(e) => { void handleDriverDrop(e, driver); }}
@@ -793,6 +896,11 @@ function TimelineBoardContent() {
                       <div className={styles.labelMeta}>
                         {driver.baseCity && <span>{driver.baseCity}</span>}
                         {driver.onLeave && <span className={styles.cardBadge}>{t("dispatchBoard.onLeave")}</span>}
+                        {showUnavailableBadge && (
+                          <span className={styles.cardBadge} title={driver.unavailableReason || undefined}>
+                            {t("dispatchBoard.unavailable")}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className={styles.track}>

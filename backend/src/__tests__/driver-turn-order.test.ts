@@ -178,6 +178,26 @@ describe('D21 driver turn order — ordering', () => {
     expect(order.drivers.map((d: any) => d.turnPosition)).toEqual([1, 2, 3]);
   });
 
+  it('returns the user phone and never falls back to the email address in the phone field', async () => {
+    const drivers = [
+      turnDriver('d1', 'Phone Driver', 'Jeddah', { phone: '+966511111111', email: 'phone-driver@example.com' }),
+      turnDriver('d2', 'Email Only Driver', 'Jeddah', { phone: null, email: 'email-only@example.com' }),
+    ];
+    setupTurn({ drivers });
+
+    const order = await getDriverTurnOrder(TID, LEG_ID);
+    expect(driverById(order, 'd1').phone).toBe('+966511111111');
+    expect(driverById(order, 'd2').phone).toBeNull();
+    expect(order.drivers.every((d: any) => d.phone !== d.email)).toBe(true);
+    expect(order.drivers.every((d: any) => !String(d.phone || '').includes('@'))).toBe(true);
+
+    const driversSql = String(
+      mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM users u') && String(sql).includes('JOIN user_roles ur'))?.[0],
+    );
+    expect(driversSql).toContain('u.phone');
+    expect(driversSql).toContain('d.base_city');
+  });
+
   it('matches the pickup city against base_city substrings and pickup_point', async () => {
     const drivers = [
       turnDriver('d1', 'Jeddah City Driver', 'Jeddah'),

@@ -13,6 +13,7 @@ interface DriverRow {
   passport_number: string | null; nationality: string | null; date_of_birth: string | null;
   hire_date: string | null; emergency_contact_name: string | null; emergency_contact_phone: string | null;
   blood_type: string | null; medical_fitness_expiry: string | null; photo_url: string | null;
+  base_city: string | null;
   status: string; created_at: string; updated_at: string; deleted_at: string | null;
 }
 
@@ -31,7 +32,7 @@ function mapDriver(row: DriverRow) {
     dateOfBirth: row.date_of_birth, hireDate: row.hire_date,
     emergencyContactName: row.emergency_contact_name, emergencyContactPhone: row.emergency_contact_phone,
     bloodType: row.blood_type, medicalFitnessExpiry: row.medical_fitness_expiry,
-    photoUrl: row.photo_url, status: row.status,
+    photoUrl: row.photo_url, baseCity: row.base_city ?? null, status: row.status,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -80,14 +81,16 @@ export async function createDriver(tenantId: string, createdBy: string, input: C
   const row = await queryOne<DriverRow>(
     `INSERT INTO drivers (id, tenant_id, user_id, employee_code, license_number, license_expiry,
       license_category, passport_number, nationality, date_of_birth, hire_date,
-      emergency_contact_name, emergency_contact_phone, blood_type, medical_fitness_expiry, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+      emergency_contact_name, emergency_contact_phone, blood_type, medical_fitness_expiry,
+      base_city, status)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      RETURNING *`,
     [driverId, tenantId, userId, input.employeeCode || null, input.licenseNumber || null,
      input.licenseExpiry || null, input.licenseCategory || null, input.passportNumber || null,
      input.nationality || null, input.dateOfBirth || null, input.hireDate || null,
      input.emergencyContactName || null, input.emergencyContactPhone || null,
-     input.bloodType || null, input.medicalFitnessExpiry || null, input.status]
+     input.bloodType || null, input.medicalFitnessExpiry || null,
+     input.baseCity && input.baseCity.trim() ? input.baseCity.trim() : null, input.status]
   );
 
   return { ...mapDriver(row!), name: input.name, email: input.email };
@@ -188,8 +191,12 @@ export async function updateDriver(tenantId: string, driverId: string, input: Up
   const setValues: any[] = [];
   let setIdx = 1;
 
+  const baseCityValue = input.baseCity === undefined
+    ? undefined
+    : (typeof input.baseCity === 'string' && input.baseCity.trim() ? input.baseCity.trim() : null);
+
   // Map camelCase input fields to snake_case DB columns.
-  const updateMap: Record<string, string | undefined> = {
+  const updateMap: Record<string, string | undefined | null> = {
     employee_code: input.employeeCode, license_number: input.licenseNumber,
     license_expiry: input.licenseExpiry, license_category: input.licenseCategory,
     passport_number: input.passportNumber, nationality: input.nationality,
@@ -197,6 +204,7 @@ export async function updateDriver(tenantId: string, driverId: string, input: Up
     emergency_contact_name: input.emergencyContactName,
     emergency_contact_phone: input.emergencyContactPhone,
     blood_type: input.bloodType, medical_fitness_expiry: input.medicalFitnessExpiry,
+    base_city: baseCityValue,
     status: input.status,
   };
 
