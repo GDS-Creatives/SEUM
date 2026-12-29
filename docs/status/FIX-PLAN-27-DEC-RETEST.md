@@ -1,7 +1,7 @@
 # 27 December client re-test — code fix plan
 
 Source: `SEUM-Trips-Retest-27-Dec-2026.pdf` (14 pages — re-test of the 21 Dec report + missing functionality).
-Baseline: `main` at `8ab47b7` (the Dec 23 build the client tested). Fix commits: `7ddf712`..`33c296f`.
+Baseline: `main` at `8ab47b7` (the Dec 23 build the client tested). Bug-fix commits: `7ddf712`..`33c296f`. Missing-functionality feature commits: `9b5c94a`..`41926d3` (see `FEATURES-27-DEC-2026.md`).
 
 ## Verification convention
 
@@ -32,9 +32,9 @@ A fresh-context review of the full diff flagged 2 major + several minor items; a
 - B31: per-recipient dedupe, message uses effective pickup time; `POST /notifications` hardened.
 - Waitlist trip filter no longer limited to bookable trips; notification links reject backslashes; `tripId` URL-encoded.
 
-## 2. Missing functionality — NEW SCOPE, not built in this pass
+## 2. Missing functionality — built 29 Dec 2026 (D9, D11–D29)
 
-The client's 27 Dec report adds 24 items as missing features to be built (separate scope/estimate from the bug fixes above):
+The client's 27 Dec report listed 24 items as missing features (separate scope/estimate from the bug fixes above). **All of them are now built at code level** — implementation details, endpoints, review follow-up and verification are in `docs/status/FEATURES-27-DEC-2026.md`. Summary of scope:
 
 | Group | Items |
 |---|---|
@@ -62,3 +62,13 @@ Note: test data changed by the client on 27 Dec — TR-2026-0035-S5 assigned STU
 - Configured-DB read-only smoke for the B31 alert SQL passed (5 overdue unassigned legs, 2 recipients, 0 notified so far).
 - `graphify update .` run.
 - **Live deployment + UAT on `test.seumerp.com` still pending** (not deployed yet; nothing above is claimed live).
+
+## 5. Final verification after 27 Dec features + review fixes (`41926d3`)
+
+- **Backend:** 112 suites, **1445/1445** tests passed.
+- **Web:** 56 files, **477/477** tests passed.
+- Both `tsc --noEmit` pass; `i18n:check` passes (176 files, 5,486 calls, all keys EN+AR); web production build passes.
+- Phase 25 migration (`migrate:phase25`) applied idempotently to the configured DB (10 new tables + additive columns/indexes + `vehicle` role).
+- Fresh-context review of the feature diff found 15 issues (double-confirm race, stale change-request merge, role-scoped document access, dual-driver receipts, vehicle-check photo ownership, agent-request approval race, programStatus bypass, multi-critical clear, programme availability overlay, assignment removal reason/history, offline expense idempotency, second-driver revalidation at approval, explicit leg-field clearing, cancelled-trip board filter, import numbering lock) — all fixed in `41926d3` with tests.
+- Real-browser smoke on local production build (Company Admin): New Booking programme toggle, New Trip template picker, Dispatch free stats + Timeline board link, Timeline board grid + empty-day nearest-day button, Live Operations counts, Daily Vehicle Check, Users Agent role, Fleet Vehicles + new nav items; no page network errors beyond favicon 404.
+- **Live deployment + UAT on `test.seumerp.com` still pending** — nothing in this document is claimed live.
