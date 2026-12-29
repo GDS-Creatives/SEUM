@@ -2,7 +2,7 @@
 
 Source: `SEUM-Trips-Retest-27-Dec-2026.pdf` section 2 ("Missing functionality to be added") + D9 agent portal.
 Baseline: `main` at `6aeb22d` (27 Dec bug batch). Feature work: `9b5c94a`..`41926d3`.
-Verification convention: **code-complete** = implementation + automated tests at current HEAD + full regression + both `tsc --noEmit` + `i18n:check` + web production build. **Live verified** is separate — the build is **not deployed** to `test.seumerp.com` (no SSH credentials on this machine; client test server still runs the previous build).
+Verification convention: **code-complete** = implementation + automated tests at current HEAD + full regression + both `tsc --noEmit` + `i18n:check` + web production build. **Live:** the build was deployed to `test.seumerp.com` / `api.seumerp.com` on **29 December 2026** at commit `0484111` (full detail + live smoke evidence below in "Deployment"); client UAT / real-device checks remain for the client.
 
 ## Commits
 
@@ -70,4 +70,15 @@ double-confirm race (advisory lock pinned to one DB client + guarded link + orph
 - **Partner single assignment** (`partnerService.addPartnerLegAssignment`) does not validate single partner vehicles against a leg's mixed `vehicle_requirements`; mixed requirements are enforced on own-fleet bulk/slot assignment and counted when partner rows exist.
 - **D26 Live Trips fallback** (use last position age for distance/time left and fall back to schedule after 5 minutes) is exposed by the API (`ageSeconds`, positions endpoint) and shown on the vehicle screen/live operations; the existing Live Trips map page itself was not rewritten in this pass.
 - **D16 "agent PDF" import** is not implemented — programme import accepts Excel/CSV rows (with flights/hotels cells); an agent PDF upload format was not added.
-- **Live deployment** to `test.seumerp.com` is still pending (no SSH credentials on this machine); nothing here should be described as live until verified there.
+
+## Deployment — 29 December 2026 (`test.seumerp.com`, `api.seumerp.com`)
+
+- **Server:** `/var/www/seum`, PM2 apps `seum-backend` (port 4000) and `seum-frontend` (port 3000), Nginx + HTTPS. Previously on `8ab47b7` (23 Dec build); local server edits to `apps/web/ecosystem.config.js` / `package-lock.json` and `backend/uploads/` files were preserved.
+- **Update:** `git fetch origin main && git merge --ff-only origin/main` → `0484111`; `npm run build:shared`, `npm run build:all` (backend `tsc` + Next.js production build) succeeded.
+- **Migrations:** ran `npm run migrate:phase22`, `migrate:phase23`, `migrate:phase24`, `migrate:phase25` in `/var/www/seum/backend` — all four completed successfully (idempotent; DB is the same Supabase project `db.fpunzxcocyyybpcswyqr.supabase.co`).
+- **Restart:** `pm2 restart seum-backend seum-frontend --update-env` — both online; startup logs show the new "Driver receipt alert job scheduled (every 15 minutes)" alongside the existing jobs.
+- **Live verification:**
+  - DB schema: 10/10 new tables present, all new columns present, `vehicle` role exists, 4 new unique indexes present.
+  - Public HTTPS: anonymous calls to the new API routes (`/live-operations`, `/dispatch-board`, `/vehicle-checks/checklist`, `/trip-templates`, `/vehicle/positions`, `/agent-requests`, `/operations/assignments/approvals`) return **401** (routes live, auth enforced); new web pages (`/dashboard/live-operations`, `/dashboard/vehicle-check`, `/dashboard/agent-requests`, `/dashboard/trips/dispatch/board`, `/dashboard/vehicle`) return **200**; reported receipt `/uploads/7611ab3f…` remains **401** anonymous.
+  - Authenticated smoke (demo Company Admin via localhost cookies): login success with `assignmentApprove` + `bookingsApprove` capabilities; `/live-operations` 200 → `{ runningNow: 1, late: 53, next2h: 0, unassigned: 0, notClosed: 50 }`; `/dispatch-board` 200 → counters 0 for 29 Dec, free vehicles 6/6; `/trip-templates` 200 → 3 built-in templates; `/vehicle-checks`, `/agent-requests`, `/operations/assignments/approvals`, `/operations/change-requests`, `/bookings` all 200.
+- **Not claimed:** client UAT and real-device checks (vehicle tablet screen, driver phone GPS, airplane-mode offline queue, dual-driver overnight leg) are still for the client to confirm on the live build.

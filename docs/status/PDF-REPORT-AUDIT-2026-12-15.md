@@ -101,7 +101,7 @@ Source: `phase2pdfs/SEUM-Trips-Retest-15-Dec-2026.pdf`. All rows below are **fix
 
 ## Addendum — 27 Dec 2026 re-test: missing functionality built (29 Dec 2026)
 
-The 27 Dec 2026 re-test added a missing-functionality list (D9, D11–D29). All of it is now built at code level and verified at `41926d3`: backend **1445/1445** (112 suites), web **477/477** (56 files), both `tsc --noEmit`, `i18n:check` (5,486 calls) and web production build pass; phase 25 migration applied idempotently to the configured DB; 15 fresh-context review findings fixed before final verification. Details per item: `docs/status/FEATURES-27-DEC-2026.md`; client test guide: `docs/client/CLIENT-PROGRESS-2026-12-29.md`. **Not deployed to `test.seumerp.com` yet.**
+The 27 Dec 2026 re-test added a missing-functionality list (D9, D11–D29). All of it is now built at code level and verified at `41926d3`: backend **1445/1445** (112 suites), web **477/477** (56 files), both `tsc --noEmit`, `i18n:check` (5,486 calls) and web production build pass; phase 25 migration applied idempotently to the configured DB; 15 fresh-context review findings fixed before final verification. Details per item: `docs/status/FEATURES-27-DEC-2026.md`; client test guide: `docs/client/CLIENT-PROGRESS-2026-12-29.md`; deployment record: `docs/status/DEPLOY-2026-12-29.md`. **Deployed to `test.seumerp.com` on 29 Dec 2026 at `0484111`** with migrations phase22–phase25 applied; live smoke passed; client UAT/real-device checks pending.
 
 ## Bottom line
 

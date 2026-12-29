@@ -2,9 +2,9 @@
 
 **Date:** 29 December 2026  
 **Scope:** The missing-functionality list in section 2 of the 27 December 2026 re-test (D11–D29) and the D9 agent portal item. The defects raised in the same report (B11, B25–B31) were fixed in the previous update and are included in the same build.
-**Status:** All items below are **built**. The updated build is ready to verify on `test.seumerp.com` once it is deployed. Nothing in this document should be read as "already live" until you confirm it on the updated build.
+**Status:** All items below are **built and deployed** to `test.seumerp.com` on **29 December 2026**. Use the steps below to verify each item on the updated build.
 
-> **Note:** The 27 December re-test was carried out on the previous live build. Everything below is complete and awaiting verification on the updated build at `test.seumerp.com`.
+> **Note:** The 27 December re-test was carried out on the previous live build. The updated build is now live on `test.seumerp.com` — please run through the checks below and report anything that differs.
 
 ---
 
@@ -166,6 +166,6 @@ Users → Add/Edit user now offers **Agent**; pick the agent company the login b
 
 ## 6. Still needs a live check
 
-- **Deployment itself:** none of the items above should be treated as live until the updated build is deployed and verified on `test.seumerp.com`.
-- **Real phone/tablet checks:** the Vehicle passenger screen on a 16:9 tablet (D24), GPS position from a real phone (D26), airplane-mode offline queue (D29) and a dual-driver overnight leg (D20/D27) are best confirmed on real devices after deployment.
+- **Deployment:** completed on 29 December 2026 — the updated build is live on `test.seumerp.com`; the items above are ready to verify there.
+- **Real phone/tablet checks:** the Vehicle passenger screen on a 16:9 tablet (D24), GPS position from a real phone (D26), airplane-mode offline queue (D29) and a dual-driver overnight leg (D20/D27) are best confirmed on real devices.
 - **ZATCA/Fatoora live onboarding** and **WhatsApp/SMS live sending** still require client credentials/providers.
