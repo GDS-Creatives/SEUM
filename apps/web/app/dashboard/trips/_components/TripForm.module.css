@@ -54,6 +54,44 @@
 .fldHotel input { width: 100%; box-sizing: border-box; }
 .fldDate, .fldTime { width: 120px; flex-shrink: 0; }
 .fldDate input, .fldTime input { width: 100%; box-sizing: border-box; }
+.fldTerminal { width: 96px; flex-shrink: 0; }
+.fldTerminal input { width: 100%; box-sizing: border-box; }
+.fldPax { width: 90px; flex-shrink: 0; }
+.fldPax input { width: 100%; box-sizing: border-box; }
+
+/* D14 template picker */
+.templateRow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.templateRow select, .templateRow input { padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text); font-size: 12px; }
+.templateRow select { flex: 1; min-width: 220px; }
+.templateNote { margin-top: 8px; font-size: 12px; color: var(--color-primary); font-weight: 600; }
+.inlineError { margin-top: 8px; font-size: 12px; color: #b91c1c; }
+.conflictRow { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.conflictRow button { background: transparent; border: 1px solid currentColor; border-radius: 6px; color: inherit; font-size: 11px; font-weight: 600; cursor: pointer; padding: 3px 8px; }
+
+/* D15 leg detail editor */
+.legCard { border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 10px; margin-bottom: 10px; background: var(--color-surface); }
+.legDetails { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--color-border); display: flex; flex-direction: column; gap: 10px; }
+.legDetailGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.subBlock { display: flex; flex-direction: column; gap: 6px; }
+.subHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.subHead strong { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--color-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.stopRow, .reqRow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.stopRow input, .reqRow select, .reqRow input { padding: 6px 8px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text); font-size: 12px; }
+.stopRow input { flex: 1; min-width: 110px; }
+.reqRow select { min-width: 110px; }
+.reqRow input { width: 72px; }
+.iconBtn { width: 26px; height: 26px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.iconBtn:disabled { opacity: 0.3; cursor: not-allowed; }
+.reqBadge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 9999px; background: #eff6ff; color: #1d4ed8; white-space: nowrap; }
+
+/* D16 duplicate warning */
+.duplicateWarning { margin-top: 12px; border: 1px solid #f59e0b; background: #fffbeb; border-radius: 8px; padding: 12px; font-size: 12px; }
+.duplicateHead { display: flex; align-items: center; gap: 6px; font-weight: 700; color: #92400e; margin-bottom: 4px; }
+.duplicateText { margin: 0 0 8px; color: #78350f; }
+.duplicateList { margin: 0 0 10px; padding-inline-start: 18px; color: #78350f; }
+.duplicateList li { margin-bottom: 4px; }
+.duplicateLink { color: #1d4ed8; font-weight: 600; text-decoration: underline; }
+.duplicateActions { display: flex; gap: 8px; justify-content: flex-end; }
 
 @media (max-width: 720px) {
   .formGrid { grid-template-columns: 1fr; }

@@ -77,6 +77,7 @@ interface LegAssignModalProps {
     routeType: string | null;
     vehicleType: string | null;
     requiredVehicleCount: number | null;
+    vehicleRequirements?: Array<{ vehicleType: string; count: number }> | null;
     passengerCount: number;
     origin: string;
     destination: string;
@@ -106,7 +107,34 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const [suggestionText, setSuggestionText] = useState("");
   const [error, setError] = useState("");
 
-  const requiredSlots = Math.max(1, Number(leg.requiredVehicleCount || 1));
+  const requirements = (leg.vehicleRequirements || [])
+    .filter((r) => r && r.vehicleType && Number(r.count) > 0)
+    .map((r) => ({ vehicleType: r.vehicleType, count: Number(r.count) }));
+  const hasRequirements = requirements.length > 0;
+  const requiredSlots = hasRequirements
+    ? requirements.reduce((sum, r) => sum + r.count, 0)
+    : Math.max(1, Number(leg.requiredVehicleCount || 1));
+  // Align required types with existing assignments (e.g. a preserved B30
+  // partner Hiace occupies the Hiace slot, leaving the Bus slot for own fleet).
+  const slotTypes: string[] = (() => {
+    if (!hasRequirements) return [];
+    const remaining = requirements.flatMap((r) => Array.from({ length: r.count }, () => r.vehicleType));
+    const existing = leg.assignments || [];
+    const count = Math.max(requiredSlots, existing.length);
+    const result: string[] = new Array(count).fill("");
+    for (let i = 0; i < count; i++) {
+      const a: any = existing[i];
+      if (!a) continue;
+      const type = a.vehicleType || a.vehicle_type || null;
+      if (!type) continue;
+      const idx = remaining.findIndex((r) => typesMatch(r, type));
+      if (idx >= 0) result[i] = remaining.splice(idx, 1)[0] || "";
+    }
+    for (let i = 0; i < count; i++) {
+      if (!result[i]) result[i] = remaining.shift() || "";
+    }
+    return result;
+  })();
   // B13/B30: partial assignments (fewer filled slots than required vehicles)
   // need an override reason, whether the missing slot is empty or was removed.
   // B30: partner (rented) vehicle rows count as filled slots.
@@ -309,7 +337,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     const w: string[] = [];
     const s = slots[slotIndex];
     if (isPartnerSlot(s) && s.partner) {
-      const reqType = leg.vehicleType || s.partner.vehicleType;
+      const reqType = slotTypes[slotIndex] || leg.vehicleType || s.partner.vehicleType;
       if (reqType && s.partner.vehicleType && !typesMatch(reqType, s.partner.vehicleType)) {
         w.push(
           interpolate(t("trips.dispatch.warnVehicleTypeMismatch"), {
@@ -338,7 +366,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     }
 
     if (bus && driver) {
-      const reqType = leg.vehicleType || bus.vehicleType;
+      const reqType = slotTypes[slotIndex] || leg.vehicleType || bus.vehicleType;
       if (reqType && bus.vehicleType && !typesMatch(reqType, bus.vehicleType)) {
         w.push(
           interpolate(t("trips.dispatch.warnVehicleTypeMismatch"), {
@@ -407,7 +435,91 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
     return busBlocked(bus) || driverBlocked(driver);
   });
 
+  async function handleSuggestMixed() {
+    setSuggestLoading(true);
+    setSuggestionText("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const chosen: Array<{ id: string; vehicleType: string }> = [];
+      for (const req of requirements) {
+        const params = new URLSearchParams({
+          pax: String(leg.passengerCount || 0),
+          legDate: leg.legDate,
+          excludeLegId: leg.id,
+          vehicleType: req.vehicleType,
+        });
+        if (leg.departureTime) params.set("departureTime", leg.departureTime);
+        if (leg.arrivalTime) params.set("arrivalTime", leg.arrivalTime);
+        const res = await fetch(`${API}/operations/trips/suggest-vehicles?${params}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = await res.json().catch(() => ({ success: false }));
+        const data = json?.success ? (json.data || {}) : {};
+        const pickedIds = new Set(chosen.map((c) => c.id));
+        const candidates: any[] = [
+          ...(Array.isArray(data.suggestedSet) ? data.suggestedSet : []),
+          ...(Array.isArray(data.suggestedVehicles) ? data.suggestedVehicles : []),
+        ];
+        const matching = candidates.filter((b: any) => {
+          const type = b?.vehicleType || b?.vehicle_type || "";
+          return b?.id && !pickedIds.has(b.id) && type && typesMatch(req.vehicleType, type);
+        });
+        // Fallback to the available fleet list when suggestions are thin.
+        for (const b of buses) {
+          if (matching.length >= req.count) break;
+          if (!b.id || pickedIds.has(b.id) || busBlocked(b) || matching.some((m: any) => m.id === b.id)) continue;
+          if (typesMatch(req.vehicleType, b.vehicleType || "")) {
+            matching.push({ id: b.id, vehicleType: b.vehicleType });
+          }
+        }
+        for (let c = 0; c < req.count; c++) {
+          const pick = matching[c];
+          if (pick) chosen.push({ id: pick.id, vehicleType: req.vehicleType });
+        }
+      }
+
+      if (chosen.length === 0) {
+        setSuggestionText(t("trips.dispatch.noVehicleSuggestion"));
+        return;
+      }
+
+      const next = slots.map((s) => ({ ...s }));
+      for (const pick of chosen) {
+        if (next.some((s) => !isPartnerSlot(s) && s.busId === pick.id)) continue;
+        let idx = next.findIndex((s, i) => !isPartnerSlot(s) && !s.busId && (!slotTypes[i] || typesMatch(slotTypes[i], pick.vehicleType)));
+        if (idx < 0) idx = next.findIndex((s) => !isPartnerSlot(s) && !s.busId);
+        if (idx < 0) {
+          next.push({ busId: null, driverId: null });
+          idx = next.length - 1;
+        }
+        next[idx] = { ...next[idx], busId: pick.id };
+      }
+      setSlots(next);
+      const filled = next.filter((s) => isPartnerSlot(s) || !!s.busId).length;
+      const summary = requirements.map((r) => `${r.count} ${r.vehicleType}`).join(" + ");
+      if (filled < requiredSlots) {
+        setSuggestionText(
+          interpolate(t("trips.dispatch.suggestedShortfall"), {
+            required: requiredSlots,
+            filled,
+            pax: Number(leg.passengerCount || 0),
+          }),
+        );
+      } else {
+        setSuggestionText(t("tripDetails.suggestedMixed").replace("{{summary}}", summary));
+      }
+    } catch {
+      setSuggestionText(t("trips.dispatch.networkError"));
+    } finally {
+      setSuggestLoading(false);
+    }
+  }
+
   async function handleSuggestVehicles() {
+    if (hasRequirements) {
+      await handleSuggestMixed();
+      return;
+    }
     setSuggestLoading(true);
     setSuggestionText("");
     try {
@@ -642,6 +754,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                   <div className={styles.slotHeader}>
                     <span className={styles.slotTitle}>
                       {interpolate(t("trips.dispatch.slot"), { n: i + 1 })}
+                      {slotTypes[i] ? ` — ${slotTypes[i]}` : ""}
                       {slot.partner && (
                         <span
                           style={{
@@ -713,7 +826,15 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                         className={styles.select}
                       >
                         <option value="">{t("trips.dispatch.selectBus")}</option>
-                        {buses.map((b) => {
+                        {[...buses]
+                          .sort((a, b) => {
+                            const wanted = slotTypes[i] || leg.vehicleType || "";
+                            if (!wanted) return 0;
+                            const am = typesMatch(wanted, a.vehicleType || "") && !!a.vehicleType ? 1 : 0;
+                            const bm = typesMatch(wanted, b.vehicleType || "") && !!b.vehicleType ? 1 : 0;
+                            return bm - am;
+                          })
+                          .map((b) => {
                           const label = busStatusLabel(b);
                           return (
                             <option key={b.id} value={b.id} disabled={busBlocked(b)}>

@@ -1,0 +1,166 @@
+/**
+ * D14/D15/D16 — programme templates, full leg details, save checks + import.
+ * Keys are namespaced `tripDetails.*` and registered by the orchestrator.
+ */
+
+export const tripDetailsEn: Record<string, string> = {
+  // Template picker (New/Edit trip)
+  "tripDetails.templateTitle": "Programme Template",
+  "tripDetails.templateSelect": "Choose a template",
+  "tripDetails.templatePlaceholder": "Select a programme template",
+  "tripDetails.builtIn": "Built-in",
+  "tripDetails.templateStartDate": "Programme start date",
+  "tripDetails.buildLegs": "Build legs from template",
+  "tripDetails.rebuildLegs": "Rebuild legs",
+  "tripDetails.templateBuilding": "Building legs...",
+  "tripDetails.templateChoose": "Choose a template first",
+  "tripDetails.templateBuildFailed": "Could not build legs from the template",
+  "tripDetails.templateBuilt": "Template built {{count}} leg(s).",
+  "tripDetails.templateBuiltKept": "Template built {{count}} leg(s); kept {{kept}} hand-edited leg(s).",
+
+  // Flights + leg details
+  "tripDetails.terminal": "Terminal",
+  "tripDetails.flightPax": "Pax",
+  "tripDetails.arrivalTime": "Arrival time",
+  "tripDetails.nusukNo": "Nusuk No",
+  "tripDetails.nusukNoPh": "e.g. NSK-12345",
+  "tripDetails.paxPlanned": "Pax planned",
+  "tripDetails.luggage": "Luggage",
+  "tripDetails.luggagePh": "e.g. 1 suitcase + hand luggage per passenger",
+  "tripDetails.specialRequests": "Special requests",
+  "tripDetails.specialRequestsPh": "e.g. wheelchair, front seats, extra stop",
+  "tripDetails.flightTerminal": "Flight terminal",
+  "tripDetails.pickupPoint": "Pickup point",
+  "tripDetails.pickupPointPh": "e.g. Hotel main entrance",
+  "tripDetails.pickupMapLink": "Pickup map link",
+  "tripDetails.pickupMapLinkPh": "https://maps.google.com/...",
+  "tripDetails.openMap": "Open map",
+  "tripDetails.stops": "Stops in order",
+  "tripDetails.addStop": "Add stop",
+  "tripDetails.stopName": "Stop name",
+  "tripDetails.stopAddress": "Address",
+  "tripDetails.stopTime": "Time",
+  "tripDetails.stopNotes": "Notes",
+  "tripDetails.moveStopUp": "Move stop up",
+  "tripDetails.moveStopDown": "Move stop down",
+  "tripDetails.removeStop": "Remove stop",
+  "tripDetails.vehicleRequirements": "Vehicle requirements",
+  "tripDetails.addVehicle": "Add vehicle",
+  "tripDetails.vehicleType": "Vehicle type",
+  "tripDetails.vehicleCount": "Count",
+  "tripDetails.removeVehicle": "Remove vehicle",
+
+  // Save checks
+  "tripDetails.duplicateTitle": "Possible duplicate trip",
+  "tripDetails.duplicateDesc": "This agent already has a trip with the same group number, Nusuk number or arrival flight and date. Open the existing trip or continue anyway.",
+  "tripDetails.continueAnyway": "Continue anyway",
+  "tripDetails.conflictReloadHint": "Another user saved changes after you loaded this trip. Reload before saving again.",
+  "tripDetails.reloadTrip": "Reload trip",
+  "tripDetails.checkBeforeConfirm": "Check before confirming",
+  "tripDetails.checking": "Checking...",
+  "tripDetails.confirmCheckTitle": "Confirm check",
+  "tripDetails.confirmCheckOk": "All legs look complete and correctly ordered.",
+  "tripDetails.confirmCheckIssues": "Fix these items before confirming:",
+  "tripDetails.confirmCheckFailed": "Could not run the confirm check",
+
+  // Save as template (Trip detail)
+  "tripDetails.saveAsTemplate": "Save as template",
+  "tripDetails.templateName": "Template name",
+  "tripDetails.templateDescription": "Description (optional)",
+  "tripDetails.templateNameRequired": "Enter a template name",
+  "tripDetails.templateSaved": "Saved as template \"{{name}}\".",
+  "tripDetails.saveTemplateFailed": "Could not save the template",
+
+  // Assignment modal
+  "tripDetails.suggestedMixed": "Suggested vehicles: {{summary}}",
+
+  // Programme import
+  "tripDetails.importProgrammeTitle": "Programme import (one row = one programme)",
+  "tripDetails.importProgrammeCols": "Columns: Group Name, Group No, Nusuk No, Supervisor, Supervisor Phone, Agent, Flights, Hotels, Pax, Vehicle Type, Vehicle Count, Date, Notes.",
+  "tripDetails.importFlightsExample": "Flights: SV123 2026-12-20 14:30 Jeddah Makkah arrival T1 pax:30; SV456 2026-12-26 18:00 Jeddah Cairo departure T1",
+  "tripDetails.importHotelsExample": "Hotels: Makkah|Hilton|2026-12-20|2026-12-23; Madinah|Anwar|2026-12-23|2026-12-26",
+  "tripDetails.importDuplicatesTitle": "Possible duplicate programmes",
+  "tripDetails.importDuplicatesDesc": "These rows match existing trips for the same agent. Review them or import anyway.",
+  "tripDetails.importAnyway": "Import anyway",
+};
+
+export const tripDetailsAr: Record<string, string> = {
+  // Template picker
+  "tripDetails.templateTitle": "قالب البرنامج",
+  "tripDetails.templateSelect": "اختر قالباً",
+  "tripDetails.templatePlaceholder": "اختر قالب برنامج",
+  "tripDetails.builtIn": "جاهز",
+  "tripDetails.templateStartDate": "تاريخ بداية البرنامج",
+  "tripDetails.buildLegs": "إنشاء المراحل من القالب",
+  "tripDetails.rebuildLegs": "إعادة إنشاء المراحل",
+  "tripDetails.templateBuilding": "جارٍ إنشاء المراحل...",
+  "tripDetails.templateChoose": "اختر قالباً أولاً",
+  "tripDetails.templateBuildFailed": "تعذّر إنشاء المراحل من القالب",
+  "tripDetails.templateBuilt": "تم إنشاء {{count}} مرحلة من القالب.",
+  "tripDetails.templateBuiltKept": "تم إنشاء {{count}} مرحلة من القالب، مع الإبقاء على {{kept}} مرحلة معدّلة يدوياً.",
+
+  // Flights + leg details
+  "tripDetails.terminal": "الصالة",
+  "tripDetails.flightPax": "عدد الركاب",
+  "tripDetails.arrivalTime": "وقت الوصول",
+  "tripDetails.nusukNo": "رقم نسك",
+  "tripDetails.nusukNoPh": "مثال: NSK-12345",
+  "tripDetails.paxPlanned": "الركاب المخطط لهم",
+  "tripDetails.luggage": "الأمتعة",
+  "tripDetails.luggagePh": "مثال: حقيبة واحدة + أمتعة يدوية لكل راكب",
+  "tripDetails.specialRequests": "طلبات خاصة",
+  "tripDetails.specialRequestsPh": "مثال: كرسي متحرك، مقاعد أمامية، محطة إضافية",
+  "tripDetails.flightTerminal": "صالة الطيران",
+  "tripDetails.pickupPoint": "نقطة الانطلاق",
+  "tripDetails.pickupPointPh": "مثال: المدخل الرئيسي للفندق",
+  "tripDetails.pickupMapLink": "رابط موقع الانطلاق",
+  "tripDetails.pickupMapLinkPh": "https://maps.google.com/...",
+  "tripDetails.openMap": "فتح الخريطة",
+  "tripDetails.stops": "المحطات بالترتيب",
+  "tripDetails.addStop": "إضافة محطة",
+  "tripDetails.stopName": "اسم المحطة",
+  "tripDetails.stopAddress": "العنوان",
+  "tripDetails.stopTime": "الوقت",
+  "tripDetails.stopNotes": "ملاحظات",
+  "tripDetails.moveStopUp": "تحريك المحطة لأعلى",
+  "tripDetails.moveStopDown": "تحريك المحطة لأسفل",
+  "tripDetails.removeStop": "حذف المحطة",
+  "tripDetails.vehicleRequirements": "احتياج المركبات",
+  "tripDetails.addVehicle": "إضافة مركبة",
+  "tripDetails.vehicleType": "نوع المركبة",
+  "tripDetails.vehicleCount": "العدد",
+  "tripDetails.removeVehicle": "حذف المركبة",
+
+  // Save checks
+  "tripDetails.duplicateTitle": "رحلة محتملة مكررة",
+  "tripDetails.duplicateDesc": "لدى هذا الوكيل رحلة بنفس رقم المجموعة أو رقم نسك أو رحلة الوصول وتاريخها. افتح الرحلة الحالية أو تابع الحفظ.",
+  "tripDetails.continueAnyway": "المتابعة على أي حال",
+  "tripDetails.conflictReloadHint": "قام مستخدم آخر بحفظ تغييرات بعد فتحك لهذه الرحلة. أعد التحميل قبل الحفظ مرة أخرى.",
+  "tripDetails.reloadTrip": "إعادة تحميل الرحلة",
+  "tripDetails.checkBeforeConfirm": "التحقق قبل التأكيد",
+  "tripDetails.checking": "جارٍ التحقق...",
+  "tripDetails.confirmCheckTitle": "فحص التأكيد",
+  "tripDetails.confirmCheckOk": "جميع المراحل مكتملة ومرتبة بشكل صحيح.",
+  "tripDetails.confirmCheckIssues": "أكمل هذه النواقص قبل التأكيد:",
+  "tripDetails.confirmCheckFailed": "تعذّر تنفيذ فحص التأكيد",
+
+  // Save as template
+  "tripDetails.saveAsTemplate": "حفظ كقالب",
+  "tripDetails.templateName": "اسم القالب",
+  "tripDetails.templateDescription": "الوصف (اختياري)",
+  "tripDetails.templateNameRequired": "أدخل اسم القالب",
+  "tripDetails.templateSaved": "تم الحفظ كقالب \"{{name}}\".",
+  "tripDetails.saveTemplateFailed": "تعذّر حفظ القالب",
+
+  // Assignment modal
+  "tripDetails.suggestedMixed": "المركبات المقترحة: {{summary}}",
+
+  // Programme import
+  "tripDetails.importProgrammeTitle": "استيراد البرامج (كل صف = برنامج واحد)",
+  "tripDetails.importProgrammeCols": "الأعمدة: اسم المجموعة، رقم المجموعة، رقم نسك، المشرف، جوال المشرف، الوكيل، الرحلات الجوية، الفنادق، عدد الركاب، نوع المركبة، عدد المركبات، التاريخ، ملاحظات.",
+  "tripDetails.importFlightsExample": "الرحلات الجوية: SV123 2026-12-20 14:30 Jeddah Makkah arrival T1 pax:30; SV456 2026-12-26 18:00 Jeddah Cairo departure T1",
+  "tripDetails.importHotelsExample": "الفنادق: Makkah|Hilton|2026-12-20|2026-12-23; Madinah|Anwar|2026-12-23|2026-12-26",
+  "tripDetails.importDuplicatesTitle": "برامج محتملة مكررة",
+  "tripDetails.importDuplicatesDesc": "هذه الصفوف تطابق رحلات حالية لنفس الوكيل. راجعها أو تابع الاستيراد.",
+  "tripDetails.importAnyway": "الاستيراد على أي حال",
+};

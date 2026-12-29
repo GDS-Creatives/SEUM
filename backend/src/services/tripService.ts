@@ -13,7 +13,8 @@ import { createAuditLog } from '../middleware/audit';
 import type { StatusActor } from './tripLegWorkflowService';
 import * as rateCardService from './rateCardService';
 import { routeTypeForLeg, pricingLegType, resolvePlaceCity, splitVat } from '@seum/shared';
-import { parseJsonArray, recalcTripAutoLegs, applyLegTimestamps, toLegDrafts, type TripLegDraftWithId } from './tripAutoLegService';
+import { parseJsonArray, normalizeStops, normalizeVehicleRequirements, recalcTripAutoLegs, applyLegTimestamps, toLegDrafts, type TripLegDraftWithId } from './tripAutoLegService';
+import { assertTripCanBeConfirmed } from './tripSaveCheckService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
 // Default usable seat capacities per vehicle type (minus 1 guide seat on Bus/Coaster for assignment)
@@ -60,6 +61,8 @@ export async function syncVehicleRequirementsForTrip(
 
   // A leg-only vehicle type (locally hired minibus) is preserved, but pax and
   // the required count always follow the trip manifest (B4, 13 Dec report).
+  // D15: a leg with explicit mixed vehicle requirements (e.g. 1 Bus + 1 Hiace)
+  // keeps its own required count/type/pax; trip-level sync must not flatten it.
   await query(
     `UPDATE trip_legs
         SET pax_planned = $3,
@@ -67,7 +70,8 @@ export async function syncVehicleRequirementsForTrip(
             required_vehicle_count = $5,
             updated_at = NOW()
       WHERE trip_id = $1 AND tenant_id = $2
-        AND status NOT IN ('completed', 'cancelled')`,
+        AND status NOT IN ('completed', 'cancelled')
+        AND (vehicle_requirements IS NULL OR jsonb_typeof(vehicle_requirements) <> 'array' OR jsonb_array_length(vehicle_requirements) = 0)`,
     [tripId, tenantId, trip.no_of_pax, trip.vehicle_type, count]
   );
 }
@@ -92,6 +96,9 @@ interface TripRow {
   nationality: string | null; agent: string | null; group_no: string | null;
   no_of_pax: number | null; selling_price: number | null; unpriced: boolean;
   closing_status: string | null;
+  program_status?: string | null;
+  booking_id?: string | null;
+  updated_by?: string | null;
   nusuk_info: any; groups: any; flights: any; hotels: any;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
@@ -117,6 +124,14 @@ interface TripLegRow {
   flight_airline?: string | null;
   landing_time?: string | Date | null;
   pickup_at?: string | Date | null;
+  luggage?: string | null;
+  special_requests?: string | null;
+  stops?: any;
+  pickup_point?: string | null;
+  pickup_map_link?: string | null;
+  flight_terminal?: string | null;
+  vehicle_requirements?: any;
+  edited_manually?: boolean;
 }
 
 /** Next trip number TR-YYYY-NNNN per tenant (mirrors invoice numbering). */
@@ -168,6 +183,17 @@ function mapLeg(
     flightAirline: row.flight_airline || null,
     landingTime: row.landing_time || null,
     pickupAt: row.pickup_at || null,
+    luggage: row.luggage ?? null,
+    specialRequests: row.special_requests ?? null,
+    stops: normalizeStops(row.stops),
+    pickupPoint: row.pickup_point ?? null,
+    pickupMapLink: row.pickup_map_link ?? null,
+    flightTerminal: row.flight_terminal ?? null,
+    vehicleRequirements: (() => {
+      const reqs = normalizeVehicleRequirements(row.vehicle_requirements);
+      return reqs.length > 0 ? reqs : null;
+    })(),
+    editedManually: Boolean(row.edited_manually),
     startedAt: row.started_at || null,
     completedAt: row.completed_at || null,
     assignments: [] as any[],
@@ -329,24 +355,32 @@ export async function createTrip(tenantId: string, userId: string, input: Create
 
     if (legsToInsert.length > 0) {
       for (let i = 0; i < legsToInsert.length; i++) {
-        const leg = legsToInsert[i];
-        const legVehicleType = leg.vehicleType ?? (input.vehicleType || null);
+        const leg: any = legsToInsert[i];
+        const reqs = normalizeVehicleRequirements(leg.vehicleRequirements);
+        const legVehicleType = reqs.length > 0 ? reqs[0].vehicleType : (leg.vehicleType ?? (input.vehicleType || null));
         const legPax = leg.paxPlanned ?? (leg as any).passengerCount ?? effNoOfPax;
-        const legVehiclesRequired = leg.requiredVehicleCount ?? vehiclesRequired ?? requiredVehiclesForPax(legPax, legVehicleType);
+        const legVehiclesRequired = reqs.length > 0
+          ? reqs.reduce((sum, r) => sum + r.count, 0)
+          : (leg.requiredVehicleCount ?? vehiclesRequired ?? requiredVehiclesForPax(legPax, legVehicleType));
+        const stops = normalizeStops(leg.stops);
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
             leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
             status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig, pax_planned,
-            pickup_at, landing_time)
+            pickup_at, landing_time, luggage, special_requests, stops, pickup_point, pickup_map_link,
+            flight_terminal, vehicle_requirements, edited_manually)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                   $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+                   $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)`,
           [uuid(), tenantId, tripId, i + 1, `${tripNumber}-S${i + 1}`, leg.origin, leg.destination,
            leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
            leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
            leg.status || 'scheduled', legVehiclesRequired,
            legVehicleType, leg.source || 'manual',
            leg.srcId || null, leg.autoKey || null, leg.autoSig || null, legPax,
-           leg.pickupAt || null, leg.landingTime || null]
+           leg.pickupAt || null, leg.landingTime || null,
+           leg.luggage ?? null, leg.specialRequests ?? null, JSON.stringify(stops),
+           leg.pickupPoint ?? null, leg.pickupMapLink ?? null, leg.flightTerminal ?? null,
+           reqs.length > 0 ? JSON.stringify(reqs) : null, Boolean(leg.editedManually)]
         );
       }
     }
@@ -773,12 +807,14 @@ export async function getTripById(tenantId: string, tripId: string) {
   const row = await queryOne<any>(
      `SELECT t.*, r.name AS route_name, r.origin, r.destination,
             b.plate_number, u.name AS driver_name,
+            u2.name AS updated_by_name,
             c.id AS agent_id, c.name AS agent_name, c.company_name AS agent_company_name,
             c.phone AS agent_phone, c.email AS agent_email
      FROM trips t
      LEFT JOIN routes r ON r.id = t.route_id
      LEFT JOIN buses b ON b.id = t.bus_id
      LEFT JOIN users u ON u.id = t.driver_id
+     LEFT JOIN users u2 ON u2.id = t.updated_by
      LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
      WHERE t.id = $1 AND t.tenant_id = $2 AND t.deleted_at IS NULL`,
     [tripId, tenantId]
@@ -848,6 +884,9 @@ export async function getTripById(tenantId: string, tripId: string) {
     notes: row.notes, rejectionReason: row.rejection_reason,
     driverConfirmationStatus: row.driver_confirmation_status,
     createdBy: row.created_by, approvedBy: row.approved_by,
+    updatedBy: row.updated_by || null,
+    updatedByName: row.updated_by_name || null,
+    programStatus: row.program_status || null,
     ...mapManifest(row),
     ...mapAgent(row),
     createdAt: row.created_at, updatedAt: row.updated_at,
@@ -1052,6 +1091,17 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
             after,
           });
         }
+        const reqs = normalizeVehicleRequirements(leg.vehicleRequirements ?? leg.vehicle_requirements);
+        const hasReqs = (leg.vehicleRequirements !== undefined && leg.vehicleRequirements !== null)
+          || (leg.vehicle_requirements !== undefined && leg.vehicle_requirements !== null);
+        const effVehicleType = reqs.length > 0 ? reqs[0].vehicleType : legVehicleType;
+        const effVehiclesRequired = reqs.length > 0
+          ? reqs.reduce((sum, r) => sum + r.count, 0)
+          : legVehiclesRequired;
+        const stopsJson = leg.stops !== undefined && leg.stops !== null ? JSON.stringify(normalizeStops(leg.stops)) : null;
+        const reqsJson = hasReqs
+          ? (reqs.length > 0 ? JSON.stringify(reqs) : JSON.stringify([]))
+          : null;
         await client.query(
           `UPDATE trip_legs
               SET leg_no = $1, leg_code = COALESCE(leg_code, $2), origin = $3, destination = $4, leg_date = $5,
@@ -1065,15 +1115,32 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
                   pax_planned = COALESCE($18, pax_planned),
                   pickup_at = COALESCE($19, pickup_at),
                   landing_time = COALESCE($20, landing_time),
-                  updated_at = NOW()
-            WHERE id = $21`,
+                  updated_at = NOW(),
+                  luggage = COALESCE($22, luggage),
+                  special_requests = COALESCE($23, special_requests),
+                  stops = COALESCE($24::jsonb, stops),
+                  pickup_point = COALESCE($25, pickup_point),
+                  pickup_map_link = COALESCE($26, pickup_map_link),
+                  flight_terminal = COALESCE($27, flight_terminal),
+                  vehicle_requirements = COALESCE($28::jsonb, vehicle_requirements),
+                  edited_manually = (edited_manually OR $29::boolean)
+            WHERE id = $21 AND $30::uuid = id`,
           [i + 1, match.leg_code || `${parentNo}-S${i + 1}`, leg.origin, leg.destination, leg.legDate,
            leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
            leg.routeType || null, leg.notes || null,
-           leg.status || null, legVehiclesRequired,
-           legVehicleType, leg.source || null, leg.srcId || null,
+           leg.status || null, effVehiclesRequired,
+           effVehicleType, leg.source || null, leg.srcId || null,
            leg.autoKey || null, leg.autoSig || null, legPax,
-           leg.pickupAt || null, leg.landingTime || null, match.id]
+           leg.pickupAt || null, leg.landingTime || null, match.id,
+           leg.luggage !== undefined ? leg.luggage : null,
+           leg.specialRequests !== undefined ? leg.specialRequests : null,
+           stopsJson,
+           leg.pickupPoint !== undefined ? leg.pickupPoint : null,
+           leg.pickupMapLink !== undefined ? leg.pickupMapLink : null,
+           leg.flightTerminal !== undefined ? leg.flightTerminal : null,
+           reqsJson,
+           Boolean(leg.editedManually),
+           match.id]
         );
         // D27: a time change asks the driver to confirm receipt again.
         if (before.legDate !== after.legDate || before.departureTime !== after.departureTime) {
@@ -1085,20 +1152,31 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
         }
       } else {
         const newLegCode = `${parentNo}-S${nextCodeNo++}`;
+        const reqs = normalizeVehicleRequirements(leg.vehicleRequirements ?? leg.vehicle_requirements);
+        const effVehicleType = reqs.length > 0 ? reqs[0].vehicleType : legVehicleType;
+        const effVehiclesRequired = reqs.length > 0
+          ? reqs.reduce((sum, r) => sum + r.count, 0)
+          : legVehiclesRequired;
         await client.query(
           `INSERT INTO trip_legs (id, tenant_id, trip_id, leg_no, leg_code, origin, destination,
             leg_date, departure_time, arrival_time, overnight_flag, route_type, notes,
             status, required_vehicle_count, vehicle_type, source, src_id, auto_key, auto_sig, pax_planned,
-            pickup_at, landing_time)
+            pickup_at, landing_time, luggage, special_requests, stops, pickup_point, pickup_map_link,
+            flight_terminal, vehicle_requirements, edited_manually)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                   $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+                   $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+                   $24, $25, $26, $27, $28, $29, $30, $31)`,
           [uuid(), tenantId, tripId, i + 1, newLegCode, leg.origin, leg.destination,
            leg.legDate, leg.departureTime || null, leg.arrivalTime || null,
            leg.overnightFlag ?? false, (leg.routeType || null) as any, leg.notes || null,
-           leg.status || 'scheduled', legVehiclesRequired,
-           legVehicleType, leg.source || 'manual',
+           leg.status || 'scheduled', effVehiclesRequired,
+           effVehicleType, leg.source || 'manual',
            leg.srcId || null, leg.autoKey || null, leg.autoSig || null, legPax,
-           leg.pickupAt || null, leg.landingTime || null]
+           leg.pickupAt || null, leg.landingTime || null,
+           leg.luggage ?? null, leg.specialRequests ?? null,
+           JSON.stringify(normalizeStops(leg.stops)),
+           leg.pickupPoint ?? null, leg.pickupMapLink ?? null, leg.flightTerminal ?? null,
+           reqs.length > 0 ? JSON.stringify(reqs) : null, Boolean(leg.editedManually)]
         );
       }
     }
@@ -1173,7 +1251,7 @@ export async function updateTrip(
   actor?: { userId?: string | null; roles?: string[] }
 ) {
   const existing = await queryOne<TripRow>(
-    'SELECT id, status, closing_status, vehicle_type, flights, hotels FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
+    'SELECT id, status, closing_status, vehicle_type, flights, hotels, updated_at, updated_by, program_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
     [tripId, tenantId]
   );
   if (!existing) throw new NotFoundError('Trip not found');
@@ -1181,6 +1259,32 @@ export async function updateTrip(
   if (existing.status === 'completed' || existing.status === 'cancelled') {
     throw new ConflictError(`Cannot edit a ${existing.status} trip`);
   }
+
+  // D16: optimistic concurrency — refuse a stale save and name who changed it.
+  const expectedUpdatedAt = (input as any).expectedUpdatedAt;
+  delete (input as any).expectedUpdatedAt;
+  if ((input as any).program_status !== undefined && (input as any).programStatus === undefined) {
+    (input as any).programStatus = (input as any).program_status;
+  }
+  delete (input as any).program_status;
+  if (expectedUpdatedAt && existing.updated_at) {
+    const expectedMs = new Date(expectedUpdatedAt).getTime();
+    const actualMs = new Date(existing.updated_at).getTime();
+    if (Number.isFinite(expectedMs) && Number.isFinite(actualMs) && Math.abs(actualMs - expectedMs) > 1000) {
+      let changedBy: string | null = null;
+      if (existing.updated_by) {
+        const user = await queryOne<{ name: string | null }>(
+          'SELECT name FROM users WHERE id = $1 AND tenant_id = $2',
+          [existing.updated_by, tenantId],
+        );
+        changedBy = user?.name || null;
+      }
+      throw new ConflictError(
+        `This trip was changed by ${changedBy || 'another user'} at ${new Date(existing.updated_at).toISOString()}. Reload the trip before saving.`,
+      );
+    }
+  }
+  const confirmRequested = (input as any).programStatus === 'confirmed';
 
   // Prevent reassignment to a non-ready bus
   const newBusId = (input as any).busId;
@@ -1223,6 +1327,7 @@ export async function updateTrip(
     nationality: 'nationality', agent: 'agent', groupNo: 'group_no',
     noOfPax: 'no_of_pax', sellingPrice: 'selling_price',
     nusukInfo: 'nusuk_info', groups: 'groups',
+    programStatus: 'program_status',
   };
   const fields: string[] = [];
   const params: any[] = [];
@@ -1339,12 +1444,21 @@ export async function updateTrip(
     }
   }
 
-  if (fields.length === 0) {
+  // D16: confirming a programme requires every leg detail + valid ordering.
+  if (confirmRequested) {
+    await assertTripCanBeConfirmed(tenantId, tripId);
+  }
+
+  if (fields.length === 0 && !actor?.userId) {
     const tripData = await getTripById(tenantId, tripId);
     const withInvoiceSync = { ...tripData, invoiceSync: undefined as TripInvoiceSyncResult | undefined };
     return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
   }
 
+  if (actor?.userId) {
+    fields.push(`updated_by = $${idx++}`);
+    params.push(actor.userId);
+  }
   fields.push('updated_at = NOW()');
   params.push(tripId, tenantId);
   await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
@@ -1812,6 +1926,10 @@ export async function setProgramStatus(
       409,
       `Cannot move program status from "${existing.program_status}" to "${input.targetStatus}"`,
     );
+  }
+
+  if (input.targetStatus === 'confirmed') {
+    await assertTripCanBeConfirmed(tenantId, tripId);
   }
 
   await query(

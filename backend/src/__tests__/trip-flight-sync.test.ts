@@ -547,7 +547,7 @@ describe('updateTrip — server-side leg recalculation', () => {
     });
     mockQueryOne.mockImplementation(async (sql: string) => {
       const text = String(sql);
-      if (text.includes('SELECT id, status, closing_status, vehicle_type, flights, hotels FROM trips')) {
+      if (text.includes('SELECT id, status, closing_status, vehicle_type, flights, hotels')) {
         return oldTripRow;
       }
       if (text.includes('SELECT trip_number, no_of_pax, vehicle_type FROM trips')) {

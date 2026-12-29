@@ -15,6 +15,13 @@ interface TripImportError {
   value: any;
 }
 
+interface TripImportDuplicate {
+  row: number;
+  reasons: string[];
+  existingTripId: string | null;
+  existingTripNumber: string | null;
+}
+
 interface TripImportResult {
   success: boolean;
   totalRows: number;
@@ -22,6 +29,8 @@ interface TripImportResult {
   errors: TripImportError[];
   created?: { row: number; tripNumber: string; tripId: string; title: string }[];
   createdCount?: number;
+  createdTrips?: { tripId: string; tripNumber: string; groupNo: string | null }[];
+  duplicates?: TripImportDuplicate[];
 }
 
 export default function TripImportPage() {
@@ -66,7 +75,7 @@ export default function TripImportPage() {
     setError("");
     if (!f) { setFile(null); return; }
     const name = f.name.toLowerCase();
-    if (!name.endsWith(".xlsx") && !name.endsWith(".xls")) {
+    if (!name.endsWith(".xlsx") && !name.endsWith(".xls") && !name.endsWith(".csv")) {
       setError(t("trips.import.errXlsxOnly"));
       setFile(null);
       return;
@@ -86,16 +95,17 @@ export default function TripImportPage() {
     onFileChosen(f);
   }
 
-  async function handleUpload() {
+  async function handleUpload(allowDuplicates = false) {
     if (!file) { setError(t("trips.import.errChooseFile")); return; }
     setUploading(true);
     setError("");
-    setResult(null);
+    if (!allowDuplicates) setResult(null);
     try {
       const token = localStorage.getItem("seum_access_token");
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(`${API}/operations/trips/import`, {
+      const url = `${API}/trip-planning/import-programme${allowDuplicates ? "?allowDuplicates=true" : ""}`;
+      const res = await fetch(url, {
         method: "POST",
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: form,
@@ -154,6 +164,12 @@ export default function TripImportPage() {
               <li><strong>{t("trips.import.colNationality")}</strong> — {t("trips.import.colNationalityDesc")}</li>
               <li><strong>{t("trips.import.colAgent")}</strong> — {t("trips.import.colAgentDesc")}</li>
             </ul>
+            <div style={{ marginTop: 10, padding: 10, background: "#f0fdf4", borderRadius: 8, fontSize: 11, lineHeight: 1.5 }}>
+              <strong>{t("tripDetails.importProgrammeTitle")}</strong>
+              <div style={{ marginTop: 4 }}>{t("tripDetails.importProgrammeCols")}</div>
+              <div style={{ marginTop: 4 }}><code>{t("tripDetails.importFlightsExample")}</code></div>
+              <div><code>{t("tripDetails.importHotelsExample")}</code></div>
+            </div>
           </div>
           <button className={styles.primaryBtn} onClick={handleDownload} disabled={downloading}>
             <Download size={15} /> {downloading ? t("trips.import.downloading") : t("trips.import.downloadTpl")}
@@ -178,14 +194,14 @@ export default function TripImportPage() {
             <input
               ref={inputRef}
               type="file"
-              accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
               onChange={(e) => onFileChosen(e.target.files?.[0] || null)}
               className={styles.hiddenInput}
             />
           </div>
 
           <div className={styles.uploadActions}>
-            <button className={styles.primaryBtn} onClick={handleUpload} disabled={!file || uploading}>
+            <button className={styles.primaryBtn} onClick={() => handleUpload(false)} disabled={!file || uploading}>
               <Upload size={15} /> {uploading ? t("trips.import.importing") : file ? `${t("trips.import.importBtn")} ${file.name}` : t("trips.import.importBtn")}
             </button>
             {file && <button className={styles.secondaryBtn} onClick={clearAll} disabled={uploading}><X size={14} /> {t("trips.import.clear")}</button>}
@@ -199,10 +215,32 @@ export default function TripImportPage() {
               <p className={styles.failText}>{formatNumber(result.totalRows, lang)} {t("trips.import.failChecked")} · {formatNumber(result.errors.length, lang)} {t("trips.import.failErrorsIn")} {formatNumber(new Set(result.errors.map(e => e.row)).size, lang)} {t("trips.import.failRows")} · {formatNumber(result.validRows, lang)} {t("trips.import.failValid")}</p>
             </div>
           )}
-          {result && result.success && (
+          {result && result.success && !(result.duplicates && result.duplicates.length > 0 && !result.createdCount) && (
             <div className={styles.successBox}>
               <div className={styles.successHead}><CheckCircle2 size={16} /> {t("trips.import.successPrefix")} {formatNumber(result.createdCount, lang)} {t("trips.import.successSuffix")}</div>
               <p className={styles.successText}>{formatNumber(result.totalRows, lang)} {t("trips.import.successRows")}<Link href="/dashboard/trips">{t("trips.import.successTripsLink")}</Link> {t("trips.import.successQueue")}</p>
+            </div>
+          )}
+          {result && result.duplicates && result.duplicates.length > 0 && (
+            <div className={styles.validationFail} role="alert">
+              <div className={styles.failHead}><AlertTriangle size={14} /> {t("tripDetails.importDuplicatesTitle")}</div>
+              <p className={styles.failText}>{t("tripDetails.importDuplicatesDesc")}</p>
+              <ul style={{ margin: "6px 0 10px", paddingInlineStart: 18, fontSize: 12 }}>
+                {result.duplicates.map((d, i) => (
+                  <li key={i} style={{ marginBottom: 4 }}>
+                    #{d.row}{" — "}
+                    {d.existingTripId ? (
+                      <Link href={`/dashboard/trips/${d.existingTripId}`} style={{ color: "#1d4ed8", textDecoration: "underline", fontWeight: 600 }}>
+                        {d.existingTripNumber || d.existingTripId}
+                      </Link>
+                    ) : null}
+                    {d.reasons?.length ? ` · ${d.reasons.join("; ")}` : ""}
+                  </li>
+                ))}
+              </ul>
+              <button className={styles.primaryBtn} onClick={() => handleUpload(true)} disabled={uploading}>
+                <Upload size={14} /> {t("tripDetails.importAnyway")}
+              </button>
             </div>
           )}
         </section>
@@ -239,7 +277,7 @@ export default function TripImportPage() {
         </section>
       )}
 
-      {result && result.success && result.created && result.created.length > 0 && (
+      {result && result.success && ((result.created && result.created.length > 0) || (result.createdTrips && result.createdTrips.length > 0)) && (
         <section className={styles.card}>
           <h2 className={styles.cardTitle}><CheckCircle2 size={14} /> {t("trips.import.createdTitle")}</h2>
           <p className={styles.cardSub}>{t("trips.import.createdSub")}</p>
@@ -254,11 +292,11 @@ export default function TripImportPage() {
                 </tr>
               </thead>
               <tbody>
-                {result.created.map((c) => (
+                {(result.created || []).map((c) => (
                   <tr key={c.tripId}>
                     <td className={styles.mono}>#{c.row}</td>
                     <td className={styles.mono}>{c.tripNumber}</td>
-                    <td>{c.title || "—"}</td>
+                    <td>{c.title || (result.createdTrips || []).find((ct) => ct.tripId === c.tripId)?.groupNo || "—"}</td>
                     <td><Link href={`/dashboard/trips/${c.tripId}`} className={styles.linkBtn}>{t("trips.import.viewTrip")}</Link></td>
                   </tr>
                 ))}

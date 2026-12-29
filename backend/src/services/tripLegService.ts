@@ -22,7 +22,7 @@ import {
 } from './tripLegWorkflowService';
 import { getTripSettings, resolveExitBuffer } from './companySettingsService';
 import { estimateTravelMinutes, getTravelTimesBatch, lookupTravelTime } from './locationTravelTimeService';
-import { parseJsonArray } from './tripAutoLegService';
+import { normalizeStops, normalizeVehicleRequirements, parseJsonArray } from './tripAutoLegService';
 import type {
   BulkLegAssignmentInput,
   BulkTripAssignInput,
@@ -90,6 +90,14 @@ interface LegRow {
   flight_number: string | null;
   flight_airline: string | null;
   landing_time: string | null;
+  luggage?: string | null;
+  special_requests?: string | null;
+  stops?: any;
+  pickup_point?: string | null;
+  pickup_map_link?: string | null;
+  flight_terminal?: string | null;
+  vehicle_requirements?: any;
+  edited_manually?: boolean;
 }
 
 interface AssignmentRow {
@@ -156,6 +164,107 @@ function vehicleTypeMatches(required: string | null | undefined, actual: string 
   const b = normalizeVehicleType(actual);
   if (!a || !b) return true;
   return a === b || a.includes(b) || b.includes(a);
+}
+
+// ─── D15: mixed per-leg vehicle requirements (e.g. 1 Bus + 1 Hiace) ───
+
+export interface LegVehicleRequirement {
+  vehicleType: string;
+  count: number;
+}
+
+/** Requirements on a leg row; empty array means "no explicit requirement". */
+export function legVehicleRequirements(leg: { vehicle_requirements?: any } | null | undefined): LegVehicleRequirement[] {
+  return normalizeVehicleRequirements(leg?.vehicle_requirements);
+}
+
+/** Human label, e.g. "1 Bus + 1 Hiace". */
+export function formatVehicleRequirementSummary(reqs: LegVehicleRequirement[]): string {
+  return reqs.map((r) => `${r.count} ${r.vehicleType}`).join(' + ');
+}
+
+function summarizeVehicleTypes(types: Array<string | null | undefined>): string {
+  const grouped = new Map<string, { label: string; count: number }>();
+  for (const type of types) {
+    const key = normalizeVehicleType(type) || '__unknown__';
+    const label = String(type || '').trim() || 'Unknown';
+    const existing = grouped.get(key);
+    if (existing) existing.count += 1;
+    else grouped.set(key, { label, count: 1 });
+  }
+  if (grouped.size === 0) return 'none';
+  return Array.from(grouped.values()).map((g) => `${g.count} ${g.label}`).join(' + ');
+}
+
+/** Active assignments (own bus + partner vehicle) reduced to their vehicle types. */
+function assignmentVehicleTypes(rows: any[]): Array<string | null | undefined> {
+  return (rows || [])
+    .filter((a) => {
+      const status = a?.approvalStatus ?? a?.approval_status ?? 'approved';
+      return status !== 'rejected' && status !== 'withdrawn';
+    })
+    .map((a) => a?.vehicleType ?? a?.vehicle_type ?? null);
+}
+
+/**
+ * Full-set rule (assign-slots): the active vehicles must match the required
+ * multiset exactly (case-insensitive), e.g. {Bus:1, Hiace:1}.
+ */
+export function assertVehicleRequirementMultiset(
+  reqs: LegVehicleRequirement[],
+  actualTypes: Array<string | null | undefined>,
+): void {
+  const required = new Map<string, number>();
+  for (const req of reqs) {
+    const key = normalizeVehicleType(req.vehicleType);
+    if (!key) continue;
+    required.set(key, (required.get(key) || 0) + req.count);
+  }
+  const actual = new Map<string, number>();
+  for (const type of actualTypes) {
+    const key = normalizeVehicleType(type) || '__unknown__';
+    actual.set(key, (actual.get(key) || 0) + 1);
+  }
+  let matches = required.size === actual.size;
+  if (matches) {
+    for (const [key, count] of required) {
+      if ((actual.get(key) || 0) !== count) { matches = false; break; }
+    }
+  }
+  if (!matches) {
+    throw new ValidationError([{
+      field: 'vehicleRequirements',
+      message: `This leg needs exactly ${formatVehicleRequirementSummary(reqs)}. Assigned: ${summarizeVehicleTypes(actualTypes)}`,
+    }]);
+  }
+}
+
+/**
+ * Single-row rule (add/update one assignment): the vehicle type must be
+ * required and must not exceed its required count. Partial fills are allowed.
+ */
+export function assertVehicleRequirementAllowsOne(
+  reqs: LegVehicleRequirement[],
+  existingTypes: Array<string | null | undefined>,
+  newVehicleType: string | null | undefined,
+): void {
+  const key = normalizeVehicleType(newVehicleType);
+  const required = reqs.find((r) => normalizeVehicleType(r.vehicleType) === key);
+  if (!required) {
+    throw new ValidationError([{
+      field: 'vehicleRequirements',
+      message: `This leg needs exactly ${formatVehicleRequirementSummary(reqs)}. ${String(newVehicleType || 'This vehicle')} is not required.`,
+    }]);
+  }
+  const existingCount = existingTypes
+    .filter((t) => normalizeVehicleType(t) === key)
+    .length;
+  if (existingCount >= required.count) {
+    throw new ValidationError([{
+      field: 'vehicleRequirements',
+      message: `This leg needs exactly ${formatVehicleRequirementSummary(reqs)}. ${required.vehicleType} is already assigned ${existingCount} of ${required.count}.`,
+    }]);
+  }
 }
 
 export function licenseStatus(expiry: string | null | undefined): {
@@ -500,6 +609,18 @@ function mapLeg(row: LegRow) {
     flightNumber: row.flight_number,
     flightAirline: row.flight_airline,
     landingTime: row.landing_time,
+    // D15: full leg details
+    luggage: row.luggage ?? null,
+    specialRequests: row.special_requests ?? null,
+    stops: normalizeStops(row.stops),
+    pickupPoint: row.pickup_point ?? null,
+    pickupMapLink: row.pickup_map_link ?? null,
+    flightTerminal: row.flight_terminal ?? null,
+    vehicleRequirements: (() => {
+      const reqs = normalizeVehicleRequirements(row.vehicle_requirements);
+      return reqs.length > 0 ? reqs : null;
+    })(),
+    editedManually: Boolean(row.edited_manually),
     requiredVehicleCount: row.required_vehicle_count ?? row.trip_vehicles_required ?? row.trip_vehicle_count ?? null,
     vehicleType: row.vehicle_type || row.trip_vehicle_type || null,
     source: row.source,
@@ -702,18 +823,45 @@ export async function updateLeg(tenantId: string, legId: string, input: UpdateTr
     flightNumber: 'flight_number',
     flightAirline: 'flight_airline',
     landingTime: 'landing_time',
+    paxPlanned: 'pax_planned',
+    luggage: 'luggage',
+    specialRequests: 'special_requests',
+    pickupPoint: 'pickup_point',
+    pickupMapLink: 'pickup_map_link',
+    flightTerminal: 'flight_terminal',
   };
   const fields: string[] = [];
   const values: any[] = [];
   let idx = 1;
+  const incomingReqs = (input as any).vehicleRequirements !== undefined
+    ? normalizeVehicleRequirements((input as any).vehicleRequirements)
+    : null;
+  const reqsOverrideVehicle = Boolean(incomingReqs && incomingReqs.length > 0);
   for (const [key, col] of Object.entries(fieldMap)) {
+    if (reqsOverrideVehicle && (key === 'vehicleType' || key === 'requiredVehicleCount')) continue;
     if ((input as any)[key] !== undefined) {
       fields.push(`${col} = $${idx++}`);
       values.push((input as any)[key]);
     }
   }
+  if ((input as any).stops !== undefined) {
+    fields.push(`stops = $${idx++}::jsonb`);
+    values.push(JSON.stringify(normalizeStops((input as any).stops)));
+  }
+  if (incomingReqs !== null) {
+    if (incomingReqs.length > 0) {
+      fields.push(`vehicle_requirements = $${idx++}::jsonb`);
+      values.push(JSON.stringify(incomingReqs));
+      fields.push(`vehicle_type = $${idx++}`);
+      values.push(incomingReqs[0].vehicleType);
+      fields.push(`required_vehicle_count = $${idx++}`);
+      values.push(incomingReqs.reduce((sum, r) => sum + r.count, 0));
+    } else {
+      fields.push('vehicle_requirements = NULL');
+    }
+  }
   if (fields.length > 0) {
-    fields.push('updated_at = NOW()');
+    fields.push('edited_manually = TRUE', 'updated_at = NOW()');
     values.push(legId, tenantId);
     await query(
       `UPDATE trip_legs SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1}`,
@@ -1153,7 +1301,7 @@ export async function updateLegFlight(
   }
 
   if (fields.length > 0) {
-    fields.push('updated_at = NOW()');
+    fields.push('edited_manually = TRUE', 'updated_at = NOW()');
     values.push(legId, tenantId);
     await query(
       `UPDATE trip_legs SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1}`,
@@ -2337,7 +2485,11 @@ export async function addLegAssignment(
 
   // Check if adding another vehicle would exceed vehicles_required
   const currentAssignments = (leg.assignment_json || []);
-  if (currentAssignments.length >= (leg.trip_vehicles_required || 1)) {
+  const reqs = legVehicleRequirements(leg);
+  if (reqs.length > 0) {
+    // D15: mixed requirements — type must be required and under its count.
+    assertVehicleRequirementAllowsOne(reqs, assignmentVehicleTypes(currentAssignments), bus.vehicle_type);
+  } else if (currentAssignments.length >= (leg.trip_vehicles_required || 1)) {
     throw new ConflictError(`This leg already has ${currentAssignments.length} of ${leg.trip_vehicles_required} vehicle(s) assigned`);
   }
 
@@ -2420,14 +2572,16 @@ export async function assignLegSlots(
   const partnerAssignments = (leg.assignment_json || [])
     .map(mapAssignment)
     .filter((a) => a.isPartner);
+  const partnerAssignmentTypes = partnerAssignments.map((a) => a.vehicleType);
   const partnerCapacity = partnerAssignments.reduce(
     (sum, a) => sum + Number(a.capacitySeated || 0),
     0,
   );
   const totalVehicles = input.slots.length + partnerAssignments.length;
+  const reqs = legVehicleRequirements(leg);
 
   const required = Number(leg.required_vehicle_count ?? leg.trip_vehicles_required ?? 1);
-  if (totalVehicles < required && !input.overrideReason) {
+  if (reqs.length === 0 && totalVehicles < required && !input.overrideReason) {
     throw new ConflictError(
       `${totalVehicles} of ${required} slots filled — assign every required vehicle or provide an override reason`,
     );
@@ -2505,8 +2659,16 @@ export async function assignLegSlots(
     }
   }
 
+  // D15: explicit mixed vehicle requirements must match exactly (own + partner).
+  if (reqs.length > 0) {
+    assertVehicleRequirementMultiset(reqs, [
+      ...buses.map((b: any) => b.vehicle_type),
+      ...partnerAssignmentTypes,
+    ]);
+  }
+
   // More vehicles than the leg needs are refused unless an override reason is given.
-  if (totalVehicles > required && !input.overrideReason) {
+  if (reqs.length === 0 && totalVehicles > required && !input.overrideReason) {
     throw new ConflictError(
       `This leg needs ${required} vehicle(s) but ${totalVehicles} were selected — remove the extra slot or provide an override reason`,
     );
@@ -2780,7 +2942,17 @@ export async function assignTripLegsBulk(
   const legs = await query<any>(
     `SELECT tl.id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
             tl.origin_location_id, tl.destination_location_id, tl.status,
-            tl.pax_planned, tl.required_vehicle_count,
+            tl.pax_planned, tl.required_vehicle_count, tl.vehicle_requirements,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'vehicleType', COALESCE(b.vehicle_type, pv.vehicle_type),
+                'approvalStatus', COALESCE(a2.approval_status, 'approved')
+              ))
+                FROM trip_leg_assignments a2
+                LEFT JOIN buses b ON b.id = a2.bus_id
+                LEFT JOIN partner_vehicles pv ON pv.id = a2.partner_vehicle_id AND pv.tenant_id = a2.tenant_id
+               WHERE a2.trip_leg_id = tl.id AND a2.tenant_id = tl.tenant_id
+            ), '[]'::json) AS existing_assignments,
             t.closing_status AS trip_closing_status
        FROM trip_legs tl
        JOIN trips t ON t.id = tl.trip_id
@@ -2798,7 +2970,7 @@ export async function assignTripLegsBulk(
 
   // Validate bus exists and is active.
   const bus = await queryOne<any>(
-    'SELECT id, plate_number, capacity_seated FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
+    'SELECT id, plate_number, capacity_seated, vehicle_type FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
     [input.busId, tenantId],
   );
   if (!bus) throw new NotFoundError('Bus not found or inactive');
@@ -2868,7 +3040,27 @@ export async function assignTripLegsBulk(
     // Bulk assign fills exactly one slot per leg. Multi-vehicle legs need a
     // dispatcher decision per slot instead of a silent partial assignment.
     const required = Math.max(1, Number(leg.required_vehicle_count ?? 1) || 1);
-    if (required > 1) {
+    const reqs = legVehicleRequirements(leg);
+    if (reqs.length > 0) {
+      const reqTotal = reqs.reduce((sum, r) => sum + r.count, 0);
+      if (reqTotal > 1) {
+        results.push({
+          legId: leg.id,
+          legCode: leg.leg_code,
+          status: 'needs_decision',
+          reason: `Leg needs ${reqTotal} vehicles — assign its slots individually`,
+        });
+        continue;
+      }
+      // D15: single-vehicle requirement — this bus must satisfy the exact multiset.
+      const existing = parseJsonArray(leg.existing_assignments)
+        .filter((a: any) => {
+          const st = a?.approvalStatus ?? a?.approval_status ?? 'approved';
+          return st !== 'rejected' && st !== 'withdrawn';
+        })
+        .map((a: any) => a?.vehicleType ?? a?.vehicle_type ?? null);
+      assertVehicleRequirementMultiset(reqs, [...existing, bus.vehicle_type]);
+    } else if (required > 1) {
       results.push({
         legId: leg.id,
         legCode: leg.leg_code,
@@ -3112,10 +3304,15 @@ export async function updateLegAssignment(
 
   if (input.busId !== undefined) {
     const bus = await queryOne<any>(
-      'SELECT id, plate_number FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
+      'SELECT id, plate_number, vehicle_type FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
       [busId, tenantId],
     );
     if (!bus) throw new NotFoundError('Bus not found');
+    const reqs = legVehicleRequirements(leg);
+    if (reqs.length > 0) {
+      const others = (leg.assignment_json || []).filter((a: any) => a.id !== assignmentId);
+      assertVehicleRequirementAllowsOne(reqs, assignmentVehicleTypes(others), bus.vehicle_type);
+    }
     const duplicate = await queryOne<any>(
       `SELECT id FROM trip_leg_assignments
         WHERE trip_leg_id = $1 AND bus_id = $2 AND id <> $3

@@ -28,6 +28,14 @@ export interface TripLegDraftWithId extends TripLegDraft {
   pickupAt?: string | null;
   /** Computed flight landing timestamp (UTC ISO) for arrival flight legs. */
   landingTime?: string | null;
+  luggage?: string | null;
+  specialRequests?: string | null;
+  stops?: any[] | null;
+  pickupPoint?: string | null;
+  pickupMapLink?: string | null;
+  flightTerminal?: string | null;
+  vehicleRequirements?: any[] | null;
+  editedManually?: boolean;
 }
 
 /** Parse a JSONB array column that pg may return as text or already parsed. */
@@ -42,6 +50,45 @@ export function parseJsonArray(value: unknown): any[] {
     }
   }
   return [];
+}
+
+/** D15: trim ordered stops and drop blank rows. */
+export function normalizeStops(value: unknown): Array<{ name: string; address?: string; notes?: string; time?: string }> {
+  const rows = parseJsonArray(value);
+  const out: Array<{ name: string; address?: string; notes?: string; time?: string }> = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const name = String((row as any).name ?? (row as any).stopName ?? '').trim();
+    if (!name) continue;
+    const stop: { name: string; address?: string; notes?: string; time?: string } = { name: name.slice(0, 255) };
+    const address = String((row as any).address ?? '').trim();
+    const notes = String((row as any).notes ?? '').trim();
+    const time = String((row as any).time ?? '').trim();
+    if (address) stop.address = address.slice(0, 500);
+    if (notes) stop.notes = notes.slice(0, 500);
+    if (time) stop.time = time.slice(0, 20);
+    out.push(stop);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/** D15: normalise mixed vehicle requirements, merging duplicate types. */
+export function normalizeVehicleRequirements(value: unknown): Array<{ vehicleType: string; count: number }> {
+  const rows = parseJsonArray(value);
+  const merged = new Map<string, { vehicleType: string; count: number }>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const vehicleType = String((row as any).vehicleType ?? (row as any).vehicle_type ?? '').trim();
+    const count = Math.floor(Number((row as any).count ?? 0));
+    if (!vehicleType || !Number.isFinite(count) || count < 1) continue;
+    const key = vehicleType.toLowerCase();
+    const existing = merged.get(key);
+    if (existing) existing.count += count;
+    else merged.set(key, { vehicleType: vehicleType.slice(0, 50), count: Math.min(count, 50) });
+    if (merged.size >= 10) break;
+  }
+  return Array.from(merged.values());
 }
 
 /** Map DB rows or API leg payloads into shared leg drafts. */
@@ -68,6 +115,16 @@ export function toLegDrafts(rows: any[]): TripLegDraftWithId[] {
     paxPlanned: row.paxPlanned ?? row.pax_planned ?? null,
     pickupAt: row.pickupAt ?? row.pickup_at ?? undefined,
     landingTime: row.landingTime ?? row.landing_time ?? undefined,
+    luggage: row.luggage ?? null,
+    specialRequests: row.specialRequests ?? row.special_requests ?? null,
+    stops: row.stops ?? null,
+    pickupPoint: row.pickupPoint ?? row.pickup_point ?? null,
+    pickupMapLink: row.pickupMapLink ?? row.pickup_map_link ?? null,
+    flightTerminal: row.flightTerminal ?? row.flight_terminal ?? null,
+    vehicleRequirements: row.vehicleRequirements !== undefined
+      ? row.vehicleRequirements
+      : (row.vehicle_requirements !== undefined ? row.vehicle_requirements : undefined),
+    editedManually: row.editedManually ?? row.edited_manually ?? false,
   }));
 }
 

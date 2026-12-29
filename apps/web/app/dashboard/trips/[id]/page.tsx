@@ -152,6 +152,69 @@ export default function TripDetailPage() {
   const [flightError, setFlightError] = useState("");
   const [flightWarnings, setFlightWarnings] = useState<any[]>([]);
   const [invoiceSyncNotice, setInvoiceSyncNotice] = useState<TripInvoiceSyncFlash | null>(null);
+  // D14/D16: save as template + confirm checks
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [templateDescription, setTemplateDescription] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateSavedNote, setTemplateSavedNote] = useState("");
+  const [templateError, setTemplateError] = useState("");
+  const [confirmCheck, setConfirmCheck] = useState<null | { ok: boolean; issues: any[] }>(null);
+  const [checkingConfirm, setCheckingConfirm] = useState(false);
+  const [confirmCheckError, setConfirmCheckError] = useState("");
+
+  async function runConfirmCheck() {
+    setCheckingConfirm(true);
+    setConfirmCheckError("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/trip-planning/trips/${id}/confirm-check`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setConfirmCheckError(json.error?.message || json.message || t("tripDetails.confirmCheckFailed"));
+        return;
+      }
+      const data = json.data || {};
+      setConfirmCheck({ ok: !!data.ok, issues: Array.isArray(data.issues) ? data.issues : [] });
+    } catch {
+      setConfirmCheckError(t("tripDetails.confirmCheckFailed"));
+    } finally {
+      setCheckingConfirm(false);
+    }
+  }
+
+  async function saveAsTemplate() {
+    if (!templateName.trim()) {
+      setTemplateError(t("tripDetails.templateNameRequired"));
+      return;
+    }
+    setSavingTemplate(true);
+    setTemplateError("");
+    setTemplateSavedNote("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/trip-templates/from-trip/${trip?.id || id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: templateName.trim(), description: templateDescription.trim() || undefined }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setTemplateError(json.error?.message || json.message || t("tripDetails.saveTemplateFailed"));
+        return;
+      }
+      setTemplateSavedNote(t("tripDetails.templateSaved").replace("{{name}}", json.data?.name || templateName.trim()));
+      setShowSaveTemplate(false);
+      setTemplateName("");
+      setTemplateDescription("");
+    } catch {
+      setTemplateError(t("tripDetails.saveTemplateFailed"));
+    } finally {
+      setSavingTemplate(false);
+    }
+  }
 
   async function fetchTrip() {
     setLoading(true);
@@ -456,6 +519,16 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
               <Pencil size={13} /> {t("trips.detail.editTrip")}
             </Link>
           )}
+          <button type="button" className={styles.editBtn} onClick={runConfirmCheck} disabled={checkingConfirm}>
+            <ClipboardList size={13} /> {checkingConfirm ? t("tripDetails.checking") : t("tripDetails.checkBeforeConfirm")}
+          </button>
+          <button
+            type="button"
+            className={styles.manifestBtn}
+            onClick={() => { setShowSaveTemplate((v) => !v); setTemplateError(""); }}
+          >
+            <FileText size={13} /> {t("tripDetails.saveAsTemplate")}
+          </button>
           {trip.tripType === "round" && (
             <button className={styles.manifestBtn} onClick={() => setShowManifest(true)}>
               <Printer size={13} /> {t("trips.detail.printManifest")}
@@ -481,6 +554,69 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           </span>
         </div>
       </div>
+
+      {templateSavedNote && (
+        <div className={styles.scheduleWarning} role="status">
+          <div className={styles.scheduleWarningTitle}>
+            <CheckCircle size={14} /> {templateSavedNote}
+          </div>
+        </div>
+      )}
+
+      {showSaveTemplate && (
+        <div className={styles.card} style={{ marginBottom: 12 }}>
+          <h3 className={styles.cardTitle}><FileText size={14} /> {t("tripDetails.saveAsTemplate")}</h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <input
+              aria-label={t("tripDetails.templateName")}
+              placeholder={t("tripDetails.templateName")}
+              value={templateName}
+              onChange={(e) => setTemplateName(e.target.value)}
+            />
+            <input
+              aria-label={t("tripDetails.templateDescription")}
+              placeholder={t("tripDetails.templateDescription")}
+              value={templateDescription}
+              onChange={(e) => setTemplateDescription(e.target.value)}
+            />
+            {templateError && <div role="alert" style={{ color: "#b91c1c", fontSize: 12 }}>{templateError}</div>}
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className={styles.cancelBtn} onClick={() => setShowSaveTemplate(false)} disabled={savingTemplate}>
+                {t("common.cancel")}
+              </button>
+              <button type="button" className={styles.actionBtn} onClick={saveAsTemplate} disabled={savingTemplate}>
+                {savingTemplate ? t("common.saving") : t("common.save")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(confirmCheck || confirmCheckError) && (
+        <div className={styles.card} style={{ marginBottom: 12 }} role="status">
+          <h3 className={styles.cardTitle}><ClipboardList size={14} /> {t("tripDetails.confirmCheckTitle")}</h3>
+          {confirmCheckError && <div role="alert" style={{ color: "#b91c1c", fontSize: 12 }}>{confirmCheckError}</div>}
+          {confirmCheck && confirmCheck.ok && (
+            <div style={{ color: "#047857", fontSize: 12, fontWeight: 600 }}>
+              <CheckCircle size={13} style={{ verticalAlign: "-2px", marginInlineEnd: 4 }} />
+              {t("tripDetails.confirmCheckOk")}
+            </div>
+          )}
+          {confirmCheck && !confirmCheck.ok && (
+            <>
+              <p style={{ fontSize: 12, color: "#92400e", margin: "0 0 6px" }}>{t("tripDetails.confirmCheckIssues")}</p>
+              <ul style={{ margin: 0, paddingInlineStart: 18, fontSize: 12 }}>
+                {confirmCheck.issues.map((issue: any, i: number) => (
+                  <li key={i}>
+                    {issue.legCode ? <strong>{issue.legCode}: </strong> : null}
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
 
       {trip.legs && trip.legs.length > 0 && trip.progress && (
         <div className={styles.progressRow}>
@@ -608,6 +744,56 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                           {leg.paxActual != null ? ` · ${t("trips.detail.paxActual")}: ${leg.paxActual}` : ""}
                         </span>
                       </div>
+                      {(() => {
+                        const reqs = Array.isArray(leg.vehicleRequirements) ? leg.vehicleRequirements : [];
+                        const stops = Array.isArray(leg.stops) ? leg.stops : [];
+                        const reqText = reqs.map((r: any) => `${r.count} ${r.vehicleType}`).join(" + ");
+                        const hasExtras = reqText || leg.luggage || leg.specialRequests || leg.flightTerminal
+                          || leg.pickupPoint || leg.pickupMapLink || stops.length > 0;
+                        if (!hasExtras) return null;
+                        return (
+                          <div style={{ marginTop: 6, fontSize: 11, color: "var(--color-text-secondary)", display: "flex", flexDirection: "column", gap: 3 }}>
+                            {reqText && (
+                              <div><strong>{t("tripDetails.vehicleRequirements")}:</strong> {reqText}</div>
+                            )}
+                            {leg.flightTerminal && (
+                              <div><strong>{t("tripDetails.flightTerminal")}:</strong> {leg.flightTerminal}</div>
+                            )}
+                            {leg.luggage && (
+                              <div><strong>{t("tripDetails.luggage")}:</strong> {leg.luggage}</div>
+                            )}
+                            {leg.specialRequests && (
+                              <div><strong>{t("tripDetails.specialRequests")}:</strong> {leg.specialRequests}</div>
+                            )}
+                            {leg.pickupPoint && (
+                              <div><strong>{t("tripDetails.pickupPoint")}:</strong> {leg.pickupPoint}</div>
+                            )}
+                            {leg.pickupMapLink && (
+                              <div>
+                                <strong>{t("tripDetails.pickupMapLink")}:</strong>{" "}
+                                <a href={leg.pickupMapLink} target="_blank" rel="noreferrer" style={{ color: "var(--color-primary)", textDecoration: "underline" }}>
+                                  {t("tripDetails.openMap")}
+                                </a>
+                              </div>
+                            )}
+                            {stops.length > 0 && (
+                              <div>
+                                <strong>{t("tripDetails.stops")}:</strong>
+                                <ol style={{ margin: "2px 0 0", paddingInlineStart: 18 }}>
+                                  {stops.map((s: any, si: number) => (
+                                    <li key={si}>
+                                      {s.name}
+                                      {s.time ? ` · ${s.time}` : ""}
+                                      {s.address ? ` · ${s.address}` : ""}
+                                      {s.notes ? ` — ${s.notes}` : ""}
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {canModify && (legRouteType(leg) === "arrival" || legRouteType(leg) === "departure") && (
                         <div className={styles.legFlightBlock}>
                           {flightEditLegId !== leg.id ? (

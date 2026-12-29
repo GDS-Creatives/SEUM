@@ -17,11 +17,24 @@ export function normalizeSource(value: unknown): LegSource {
   return value === "auto" || value === "flight" || value === "hotel" ? "auto" : "manual";
 }
 
+export interface LegStopDraft {
+  name: string;
+  address?: string;
+  notes?: string;
+  time?: string;
+}
+
+export interface VehicleRequirementDraft {
+  vehicleType: string;
+  count: number;
+}
+
 export interface TripLegDraft {
   origin: string;
   destination: string;
   legDate: string;
   departureTime: string;
+  arrivalTime?: string | null;
   overnight?: boolean;
   routeType?: string;
   source?: LegSource;
@@ -31,6 +44,20 @@ export interface TripLegDraft {
   srcId?: string;
   /** Core generated content (origin|destination|date) when the leg was last generated. */
   autoSig?: string;
+  // D15: full per-leg details
+  paxPlanned?: number | null;
+  luggage?: string | null;
+  specialRequests?: string | null;
+  stops?: LegStopDraft[] | null;
+  pickupPoint?: string | null;
+  pickupMapLink?: string | null;
+  flightTerminal?: string | null;
+  vehicleRequirements?: VehicleRequirementDraft[] | null;
+  editedManually?: boolean;
+  notes?: string | null;
+  vehicleType?: string | null;
+  requiredVehicleCount?: number | null;
+  id?: string;
 }
 
 export interface LegCity {
@@ -47,6 +74,8 @@ export interface FlightRow {
   date?: string;
   time?: string;
   flightType?: string;
+  terminal?: string;
+  pax?: number;
 }
 
 export interface HotelRow {
@@ -190,20 +219,24 @@ export function computeLegs(
   for (const f of fl) {
     const srcId = `flight:${f._key || legKey("flight", f.flightNo, f.date, f.from, f.to)}`;
     const autoKey = legKey("flight", f.flightType, f.flightNo, f.date, f.from, f.to);
+    const flightExtras: Partial<TripLegDraft> = {
+      flightTerminal: f.terminal ? String(f.terminal).trim() || null : null,
+      paxPlanned: f.pax != null && `${f.pax}` !== "" && !Number.isNaN(Number(f.pax)) ? Number(f.pax) : undefined,
+    };
     if (f.flightType === "arrival") {
       // Arrival: arrival airport → first hotel (buffer after landing from settings)
       const buffer = arrivalBufferMinutes(iataOf(f.to, cities), options);
       const arrived = shiftDateTime(f.date, f.time, buffer);
-      legs.push(stamp({ origin: f.to, destination: firstHotelName || firstCity, legDate: arrived.date, departureTime: arrived.time, routeType: "arrival", source: "auto", hotel: firstHotel?.hotel || "", autoKey }, srcId));
+      legs.push(stamp({ origin: f.to, destination: firstHotelName || firstCity, legDate: arrived.date, departureTime: arrived.time, routeType: "arrival", source: "auto", hotel: firstHotel?.hotel || "", autoKey, ...flightExtras }, srcId));
     } else if (f.flightType === "departure") {
       // Departure: last hotel → departure airport (4 h international / 2 h domestic, plus drive time when configured)
       const fromIata = iataOf(f.from, cities);
       const toIata = iataOf(f.to, cities);
       const buffer = departureBufferMinutes(fromIata, toIata, options) + Math.max(0, options.departureTravelMin || 0);
       const departure = shiftDateTime(f.date, f.time, -buffer);
-      legs.push(stamp({ origin: lastHotelName || lastCity, destination: iataOf(f.from, cities), legDate: departure.date, departureTime: departure.time, routeType: "departure", source: "auto", hotel: lastHotel?.hotel || "", autoKey }, srcId));
+      legs.push(stamp({ origin: lastHotelName || lastCity, destination: iataOf(f.from, cities), legDate: departure.date, departureTime: departure.time, routeType: "departure", source: "auto", hotel: lastHotel?.hotel || "", autoKey, ...flightExtras }, srcId));
     } else {
-      legs.push(stamp({ origin: f.from, destination: f.to, legDate: f.date, departureTime: f.time, routeType: f.from === f.to ? "intracity" : "intercity", source: "auto", hotel: "", autoKey }, srcId));
+      legs.push(stamp({ origin: f.from, destination: f.to, legDate: f.date, departureTime: f.time, routeType: f.from === f.to ? "intracity" : "intercity", source: "auto", hotel: "", autoKey, ...flightExtras }, srcId));
     }
   }
   for (let i = 0; i < ho.length; i++) {

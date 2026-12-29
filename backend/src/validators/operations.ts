@@ -69,6 +69,18 @@ const flightDateTimeSchema = z.string().trim().refine(isValidFlightDateTime, {
   message: 'Flight time must be an ISO date-time (e.g. 2026-12-20T14:30 or 2026-12-20T14:30:00+03:00)',
 });
 
+export const legStopSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  address: z.string().max(500).optional(),
+  notes: z.string().max(500).optional(),
+  time: z.string().max(20).optional(),
+});
+
+export const vehicleRequirementSchema = z.object({
+  vehicleType: z.string().trim().min(1).max(50),
+  count: z.number().int().min(1).max(50),
+});
+
 export const tripLegSchema = z.object({
   origin: z.string().min(1, 'Leg origin is required').max(255),
   destination: z.string().min(1, 'Leg destination is required').max(255),
@@ -78,6 +90,16 @@ export const tripLegSchema = z.object({
   overnightFlag: z.boolean().optional(),
   routeType: z.enum(TRIP_LEG_ROUTE_TYPES).optional(),
   notes: z.string().max(500).optional(),
+  // D15: full leg details (optional so older clients keep working)
+  paxPlanned: z.number().int().min(0).max(100000).nullable().optional(),
+  luggage: z.string().max(1000).nullable().optional(),
+  specialRequests: z.string().max(2000).nullable().optional(),
+  stops: z.array(legStopSchema).max(20).nullable().optional(),
+  pickupPoint: z.string().max(255).nullable().optional(),
+  pickupMapLink: z.string().max(1000).nullable().optional(),
+  flightTerminal: z.string().max(50).nullable().optional(),
+  vehicleRequirements: z.array(vehicleRequirementSchema).max(10).nullable().optional(),
+  editedManually: z.boolean().optional(),
   // Leg-level dispatch metadata (optional so older clients keep working)
   status: z.enum(TRIP_LEG_STATUSES).optional(),
   requiredVehicleCount: z.number().int().min(0).max(100).nullable().optional(),
@@ -98,6 +120,8 @@ export const flightSchema = z.object({
   date: z.string().regex(DATE_REGEX).optional(),
   time: z.string().regex(TIME_REGEX).optional(),
   flightType: z.enum(['arrival', 'departure']).optional(),
+  terminal: z.string().max(50).optional(),
+  pax: z.number().int().min(0).max(100000).optional(),
 });
 
 export const hotelSchema = z.object({
@@ -158,6 +182,10 @@ export const updateTripSchema = createTripSchemaBase.partial().omit({ routeId: t
   sellingPrice: z.number().min(0).nullable().optional(),
   /** B17(1): required after reviewing server-previewed leg time changes. */
   confirmLegTimeChanges: z.boolean().optional(),
+  /** D16: optimistic concurrency token (trip.updatedAt loaded by the editor). */
+  expectedUpdatedAt: z.string().optional(),
+  /** Optional programme status change saved with the trip (confirmed runs check). */
+  programStatus: z.enum(['draft', 'quoted', 'confirmed', 'in_progress', 'completed', 'closed', 'cancelled']).optional(),
 }).refine(
   v => v.tripType !== 'round' || (v.legs !== undefined && v.legs.length >= 2),
   { message: 'Round trips require at least 2 legs (stops with dates)', path: ['legs'] }
@@ -211,7 +239,43 @@ export const updateTripLegSchema = z.object({
   flightNumber: z.string().max(50).nullable().optional(),
   flightAirline: z.string().max(100).nullable().optional(),
   landingTime: flightDateTimeSchema.nullable().optional(),
+  // D15: full leg details (editable per leg)
+  paxPlanned: z.number().int().min(0).max(100000).nullable().optional(),
+  luggage: z.string().max(1000).nullable().optional(),
+  specialRequests: z.string().max(2000).nullable().optional(),
+  stops: z.array(legStopSchema).max(20).nullable().optional(),
+  pickupPoint: z.string().max(255).nullable().optional(),
+  pickupMapLink: z.string().max(1000).nullable().optional(),
+  flightTerminal: z.string().max(50).nullable().optional(),
+  vehicleRequirements: z.array(vehicleRequirementSchema).max(10).nullable().optional(),
 });
+
+// ─── D14: trip templates ───
+export const createTripTemplateSchema = z.object({
+  name: z.string().trim().min(1, 'Template name is required').max(200),
+  description: z.string().max(1000).optional(),
+  tripType: z.string().max(50).optional(),
+  payload: z.record(z.unknown()).default({}),
+});
+
+export const buildTripTemplateSchema = z.object({
+  startDate: z.string().regex(DATE_REGEX, 'Start date must be YYYY-MM-DD'),
+  flights: z.array(z.any()).optional(),
+  hotels: z.array(z.any()).optional(),
+  noOfPax: z.number().int().positive().max(100000).optional(),
+  vehicleType: z.string().max(100).optional(),
+  vehicleCount: z.number().int().positive().max(100).optional(),
+  currentLegs: z.array(z.any()).optional(),
+});
+
+export const saveTripAsTemplateSchema = z.object({
+  name: z.string().trim().min(1, 'Template name is required').max(200),
+  description: z.string().max(1000).optional(),
+});
+
+export type CreateTripTemplateInput = z.infer<typeof createTripTemplateSchema>;
+export type BuildTripTemplateInput = z.infer<typeof buildTripTemplateSchema>;
+export type SaveTripAsTemplateInput = z.infer<typeof saveTripAsTemplateSchema>;
 
 /** D5: dispatch flight-time update. Arrival legs take `landingTime`, departure legs take `flightTime`. */
 export const updateLegFlightSchema = z.object({

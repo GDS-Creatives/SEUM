@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer, RefreshCw } from "lucide-react";
+import { ArrowLeft, Save, Plus, Trash2, Users, Plane, Hotel, FileDown, Printer, RefreshCw, LayoutTemplate, ArrowUp, ArrowDown, MapPin, AlertTriangle } from "lucide-react";
 import Link from "next/link";
 import { useLanguage, localeOf, formatCurrency } from "@/lib/i18n";
 import { COUNTRIES, countryLabel } from "@/lib/countries";
@@ -30,7 +30,7 @@ const FLIGHT_TYPES = [
 ] as const;
 
 function emptyFlight() {
-  return { _key: newRowKey(), flightNo: "", airline: "", from: "", to: "", date: "", time: "", flightType: "" };
+  return { _key: newRowKey(), flightNo: "", airline: "", from: "", to: "", date: "", time: "", flightType: "", terminal: "", pax: "" };
 }
 
 function emptyGroup() {
@@ -39,6 +39,79 @@ function emptyGroup() {
 
 function emptyHotel() {
   return { _key: newRowKey(), city: "", hotel: "", from: "", to: "" };
+}
+
+/** D15: full per-leg form draft (mixed vehicle requirements, stops, extras). */
+function emptyLegForm(defaults?: { vehicleType?: string; vehicleCount?: string }) {
+  return {
+    ...emptyLeg(),
+    arrivalTime: "",
+    paxPlanned: "",
+    luggage: "",
+    specialRequests: "",
+    stops: [] as Array<{ name: string; address: string; notes: string; time: string }>,
+    pickupPoint: "",
+    pickupMapLink: "",
+    flightTerminal: "",
+    vehicleRequirements: [
+      {
+        vehicleType: defaults?.vehicleType || "Bus",
+        count: defaults?.vehicleCount ? String(defaults.vehicleCount) : "1",
+      },
+    ],
+  } as any;
+}
+
+function stopFromApi(s: any) {
+  return {
+    name: s?.name || "",
+    address: s?.address || "",
+    notes: s?.notes || "",
+    time: s?.time || "",
+  };
+}
+
+function legFromApi(l: any, tripDefaults?: { vehicleType?: string; vehicleCount?: any }) {
+  const reqs = Array.isArray(l.vehicleRequirements) && l.vehicleRequirements.length > 0
+    ? l.vehicleRequirements.map((r: any) => ({
+        vehicleType: r.vehicleType || "Bus",
+        count: String(r.count ?? 1),
+      }))
+    : [{
+        vehicleType: l.vehicleType || tripDefaults?.vehicleType || "Bus",
+        count: String(l.requiredVehicleCount ?? tripDefaults?.vehicleCount ?? 1),
+      }];
+  return {
+    id: l.id || l.legId || undefined,
+    origin: l.origin || "",
+    destination: l.destination || "",
+    legDate: (l.legDate || "").slice(0, 10),
+    departureTime: hhmm(l.departureTime),
+    arrivalTime: hhmm(l.arrivalTime),
+    overnight: !!l.overnightFlag,
+    routeType: l.routeType || "",
+    source: normalizeSource(l.source),
+    hotel: l.hotel || "",
+    srcId: l.srcId || null,
+    autoKey: l.autoKey || null,
+    autoSig: l.autoSig || null,
+    paxPlanned: l.paxPlanned != null ? String(l.paxPlanned) : (l.passengerCount != null ? String(l.passengerCount) : ""),
+    luggage: l.luggage || "",
+    specialRequests: l.specialRequests || "",
+    stops: (Array.isArray(l.stops) ? l.stops : []).map(stopFromApi),
+    pickupPoint: l.pickupPoint || "",
+    pickupMapLink: l.pickupMapLink || "",
+    flightTerminal: l.flightTerminal || "",
+    vehicleRequirements: reqs,
+    editedManually: !!(l.editedManually || l.edited_manually),
+  };
+}
+
+function reqSummary(reqs: any[]): string {
+  return (reqs || [])
+    .filter((r: any) => r && r.vehicleType && Number(r.count) > 0)
+    .map((r: any) => `${Number(r.count)} ${r.vehicleType}`)
+    .join(" + ");
 }
 
 function hhmm(t: any) {
@@ -64,6 +137,7 @@ function formFromTrip(trip: any) {
     : (trip.groupNo || trip.noOfPax != null
       ? [{ groupNo: trip.groupNo || "", noOfPax: trip.noOfPax ?? "" }]
       : [emptyGroup()]);
+  const tripDefaults = { vehicleType: trip.vehicleType || "", vehicleCount: trip.vehicleCount };
   return {
     notes: trip.notes || "",
     tripTitle: trip.tripTitle || "",
@@ -74,29 +148,20 @@ function formFromTrip(trip: any) {
     nationality: COUNTRIES.some(c => c.en === (trip.nationality || "")) ? trip.nationality : "",
     agent: trip.agent || trip.agentCompanyName || trip.agentName || "",
     agentId: trip.agentId || null,
+    nusukGroupNo: trip.nusukInfo?.groupNo || trip.nusukInfo?.nusukGroupNo || "",
     sellingPrice: trip.sellingPrice != null ? String(trip.sellingPrice) : "",
     groups: mappedGroups.map((g: any) => ({ groupNo: g.groupNo, noOfPax: g.noOfPax !== "" && g.noOfPax != null ? String(g.noOfPax) : "" })),
     legs: legs.length
-      ? legs.map((l: any) => ({
-          origin: l.origin || "",
-          destination: l.destination || "",
-          legDate: (l.legDate || "").slice(0, 10),
-          departureTime: hhmm(l.departureTime),
-          overnight: !!l.overnightFlag,
-          routeType: l.routeType || "",
-          source: normalizeSource(l.source),
-          hotel: l.hotel || "",
-          srcId: l.srcId || null,
-          autoKey: l.autoKey || null,
-          autoSig: l.autoSig || null,
-        }))
-      : [emptyLeg()],
+      ? legs.map((l: any) => legFromApi(l, tripDefaults))
+      : [emptyLegForm(tripDefaults)],
     flights: flights.map((f: any) => ({
       _key: f._key || newRowKey(),
       flightNo: f.flightNo || "", airline: f.airline || "",
       from: f.from || "", to: f.to || "",
       date: (f.date || "").slice(0, 10), time: hhmm(f.time),
       flightType: f.flightType || "",
+      terminal: f.terminal || "",
+      pax: f.pax != null ? String(f.pax) : "",
     })),
     hotels: hotels.map((h: any) => ({
       _key: h._key || newRowKey(),
@@ -126,6 +191,19 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [priceError, setPriceError] = useState("");
+  // D14/D15/D16: templates, mixed requirements, duplicate warning, edit conflict
+  const [templates, setTemplates] = useState<any[]>([]);
+  const [selectedTemplate, setSelectedTemplate] = useState("");
+  const [templateStartDate, setTemplateStartDate] = useState(() => {
+    try { return new Date().toISOString().slice(0, 10); } catch { return "2026-12-20"; }
+  });
+  const [templateNote, setTemplateNote] = useState("");
+  const [templateError, setTemplateError] = useState("");
+  const [buildingTemplate, setBuildingTemplate] = useState(false);
+  const [duplicateWarning, setDuplicateWarning] = useState<null | { duplicates: any[] }>(null);
+  const [pendingBody, setPendingBody] = useState<any>(null);
+  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<string | null>(null);
+  const [conflictError, setConflictError] = useState("");
   // B17(1): server-previewed leg time changes awaiting user confirmation.
   const [timeChangePrompt, setTimeChangePrompt] = useState<null | { body: any; changes: any[] }>(null);
   const [priceSuggestion, setPriceSuggestion] = useState<
@@ -157,10 +235,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     groupLeader: "", groupLeaderNo: "",
     nationality: "",
     agent: "", agentId: null,
+    nusukGroupNo: "",
     sellingPrice: "",
     groups: [emptyGroup()],
     legs: [],
-    flights: [], hotels: [],
+    flights: [emptyFlight()], hotels: [emptyHotel()],
   });
 
   useEffect(() => {
@@ -211,8 +290,15 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         .then(r => r.json())
         .catch(() => ({ success: false }));
 
+      const templatesPromise = fetch(`${API}/trip-templates`, { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .catch(() => ({ success: false }));
+
       try {
-        const [agentsRes, tripRes, settingsRes] = await Promise.all([agentsPromise, tripPromise, settingsPromise]);
+        const [agentsRes, tripRes, settingsRes, templatesRes] = await Promise.all([agentsPromise, tripPromise, settingsPromise, templatesPromise]);
+        if (templatesRes?.success && Array.isArray(templatesRes.data)) {
+          setTemplates(templatesRes.data);
+        }
         if (settingsRes?.success && settingsRes.data?.trip?.exitBufferMin) {
           setArrivalBuffers(settingsRes.data.trip.exitBufferMin);
         }
@@ -238,6 +324,7 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             const mapped = formFromTrip(trip);
             setForm(mapped);
             setAgentSearch(mapped.agent);
+            setLoadedUpdatedAt(trip.updatedAt || null);
             setLocked(trip.status === "completed" || trip.status === "cancelled");
           } else {
             setError(t("trips.edit.loadFailed"));
@@ -281,8 +368,190 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
   function setLeg(idx: number, key: string, value: any) {
     setForm((f: any) => ({
       ...f,
-      legs: f.legs.map((l: any, i: number) => i === idx ? { ...l, [key]: value, source: "manual" } : l),
+      legs: f.legs.map((l: any, i: number) => i === idx ? { ...l, [key]: value, source: "manual", editedManually: true } : l),
     }));
+  }
+
+  function updateLegRaw(idx: number, updater: (leg: any) => any) {
+    setForm((f: any) => ({
+      ...f,
+      legs: f.legs.map((l: any, i: number) => i === idx ? { ...updater(l), source: "manual", editedManually: true } : l),
+    }));
+  }
+
+  function addLegStop(legIdx: number) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      stops: [...(l.stops || []), { name: "", address: "", notes: "", time: "" }],
+    }));
+  }
+
+  function setLegStop(legIdx: number, stopIdx: number, key: string, value: string) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      stops: (l.stops || []).map((s: any, i: number) => i === stopIdx ? { ...s, [key]: value } : s),
+    }));
+  }
+
+  function removeLegStop(legIdx: number, stopIdx: number) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      stops: (l.stops || []).filter((_: any, i: number) => i !== stopIdx),
+    }));
+  }
+
+  function moveLegStop(legIdx: number, stopIdx: number, dir: -1 | 1) {
+    updateLegRaw(legIdx, (l) => {
+      const stops = [...(l.stops || [])];
+      const target = stopIdx + dir;
+      if (target < 0 || target >= stops.length) return l;
+      const tmp = stops[stopIdx];
+      stops[stopIdx] = stops[target];
+      stops[target] = tmp;
+      return { ...l, stops };
+    });
+  }
+
+  function addLegRequirement(legIdx: number) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      vehicleRequirements: [...(l.vehicleRequirements || []), { vehicleType: "Bus", count: "1" }],
+    }));
+  }
+
+  function setLegRequirement(legIdx: number, reqIdx: number, key: string, value: string) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      vehicleRequirements: (l.vehicleRequirements || []).map((r: any, i: number) => i === reqIdx ? { ...r, [key]: value } : r),
+    }));
+  }
+
+  function removeLegRequirement(legIdx: number, reqIdx: number) {
+    updateLegRaw(legIdx, (l) => ({
+      ...l,
+      vehicleRequirements: (l.vehicleRequirements || []).filter((_: any, i: number) => i !== reqIdx),
+    }));
+  }
+
+  function payloadFlights() {
+    return (form.flights || [])
+      .filter((x: any) => x.flightNo || x.airline || x.from || x.to)
+      .map((x: any) => ({
+        _key: x._key || undefined,
+        flightNo: x.flightNo || "",
+        airline: x.airline || "",
+        from: x.from || "",
+        to: x.to || "",
+        date: x.date || "",
+        time: x.time || "",
+        flightType: x.flightType || undefined,
+        terminal: x.terminal || undefined,
+        pax: x.pax !== "" && x.pax != null ? Number(x.pax) : undefined,
+      }));
+  }
+
+  function payloadHotels() {
+    return (form.hotels || [])
+      .filter((x: any) => x.hotel || x.city)
+      .map((x: any) => ({ _key: x._key || undefined, city: x.city, hotel: x.hotel, from: x.from, to: x.to }));
+  }
+
+  async function buildFromTemplate() {
+    if (!selectedTemplate) {
+      setTemplateError(t("tripDetails.templateChoose"));
+      return;
+    }
+    setBuildingTemplate(true);
+    setTemplateError("");
+    setTemplateNote("");
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const groupPax = (form.groups || []).reduce(
+        (sum: number, g: any) => sum + (Number(g.noOfPax) || 0),
+        0,
+      );
+      const res = await fetch(`${API}/trip-templates/${encodeURIComponent(selectedTemplate)}/build`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          startDate: templateStartDate || new Date().toISOString().slice(0, 10),
+          flights: payloadFlights().filter((f: any) => f.date),
+          hotels: payloadHotels().filter((h: any) => h.from),
+          noOfPax: groupPax > 0 ? groupPax : undefined,
+          vehicleType: form.vehicleType || undefined,
+          vehicleCount: form.vehicleCount ? Number(form.vehicleCount) : undefined,
+          currentLegs: form.legs || [],
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setTemplateError(json.error?.message || json.message || t("tripDetails.templateBuildFailed"));
+        return;
+      }
+      const data = json.data || {};
+      const defaults = { vehicleType: form.vehicleType, vehicleCount: form.vehicleCount };
+      const nextLegs = (Array.isArray(data.legs) ? data.legs : []).map((l: any) => legFromApi(l, defaults));
+      setForm((f: any) => ({ ...f, legs: nextLegs }));
+      const kept = Number(data.keptManualCount) || 0;
+      setTemplateNote(
+        kept > 0
+          ? t("tripDetails.templateBuiltKept").replace("{{count}}", String(nextLegs.length)).replace("{{kept}}", String(kept))
+          : t("tripDetails.templateBuilt").replace("{{count}}", String(nextLegs.length)),
+      );
+    } catch {
+      setTemplateError(t("tripDetails.templateBuildFailed"));
+    } finally {
+      setBuildingTemplate(false);
+    }
+  }
+
+  async function checkDuplicatesBeforeCreate(body: any): Promise<boolean> {
+    if (isEdit) return false;
+    if (!body.agentId) return false;
+    const groupNo = body.groupNo || "";
+    const nusukGroupNo = String(form.nusukGroupNo || "").trim();
+    const arrival = (form.flights || []).find((f: any) => f.flightType === "arrival" && f.flightNo && f.date);
+    const arrivalFlight = arrival?.flightNo || "";
+    const arrivalDate = arrival?.date || "";
+    if (!groupNo && !nusukGroupNo && !(arrivalFlight && arrivalDate)) return false;
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const params = new URLSearchParams();
+      params.set("agentId", String(body.agentId));
+      if (groupNo) params.set("groupNo", groupNo);
+      if (nusukGroupNo) params.set("nusukGroupNo", nusukGroupNo);
+      if (arrivalFlight) params.set("arrivalFlight", arrivalFlight);
+      if (arrivalDate) params.set("arrivalDate", arrivalDate);
+      const res = await fetch(`${API}/trip-planning/duplicate-check?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      const duplicates = json?.success ? (json.data?.duplicates || []) : [];
+      if (Array.isArray(duplicates) && duplicates.length > 0) {
+        setDuplicateWarning({ duplicates });
+        setPendingBody(body);
+        return true;
+      }
+    } catch {
+      // Duplicate check is advisory; never block saving on a network hiccup.
+    }
+    return false;
+  }
+
+  async function continueDespiteDuplicates() {
+    if (!pendingBody) return;
+    const body = pendingBody;
+    setDuplicateWarning(null);
+    setPendingBody(null);
+    setSubmitting(true);
+    setError("");
+    try {
+      await sendTripBody(body);
+    } catch {
+      setError(t("trips.new.networkError"));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   /** Ask the API what the rate cards say for the legs currently on screen. */
@@ -465,11 +734,12 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     setForm({
       notes: "", tripTitle: "", vehicleType: "", vehicleCount: "",
       groupLeader: "", groupLeaderNo: "", nationality: "",
-      agent: "", agentId: null, sellingPrice: "",
-      groups: [emptyGroup()], legs: [], flights: [], hotels: [],
+      agent: "", agentId: null, nusukGroupNo: "", sellingPrice: "",
+      groups: [emptyGroup()], legs: [], flights: [emptyFlight()], hotels: [emptyHotel()],
     });
     setDraftNote("");
     setError("");
+    setTemplateNote("");
   }
 
   function handlePdf() {
@@ -539,15 +809,43 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     const firstLeg = ordered[0];
     setSubmitting(true);
     try {
-      const legs = ordered.map((l: any) => ({
-        origin: l.origin, destination: l.destination, legDate: l.legDate,
-        departureTime: l.departureTime || undefined,
-        overnightFlag: l.overnight, routeType: l.routeType || undefined,
-        source: normalizeSource(l.source),
-        srcId: l.srcId || undefined,
-        autoKey: l.autoKey || undefined,
-        autoSig: l.autoSig || undefined,
-      }));
+      const legs = ordered.map((l: any) => {
+        const reqs = (l.vehicleRequirements || [])
+          .map((r: any) => ({ vehicleType: String(r.vehicleType || "").trim(), count: Number(r.count) || 0 }))
+          .filter((r: any) => r.vehicleType && r.count > 0);
+        const stops = (l.stops || [])
+          .filter((s: any) => String(s.name || "").trim())
+          .map((s: any) => ({
+            name: String(s.name || "").trim(),
+            ...(String(s.address || "").trim() ? { address: String(s.address).trim() } : {}),
+            ...(String(s.notes || "").trim() ? { notes: String(s.notes).trim() } : {}),
+            ...(String(s.time || "").trim() ? { time: String(s.time).trim() } : {}),
+          }));
+        return {
+          ...(l.id ? { id: l.id } : {}),
+          origin: l.origin, destination: l.destination, legDate: l.legDate,
+          departureTime: l.departureTime || undefined,
+          arrivalTime: l.arrivalTime || undefined,
+          overnightFlag: l.overnight, routeType: l.routeType || undefined,
+          source: normalizeSource(l.source),
+          srcId: l.srcId || undefined,
+          autoKey: l.autoKey || undefined,
+          autoSig: l.autoSig || undefined,
+          paxPlanned: l.paxPlanned !== "" && l.paxPlanned != null ? Number(l.paxPlanned) : undefined,
+          luggage: l.luggage || "",
+          specialRequests: l.specialRequests || "",
+          stops,
+          pickupPoint: l.pickupPoint || "",
+          pickupMapLink: l.pickupMapLink || "",
+          flightTerminal: l.flightTerminal || "",
+          vehicleRequirements: reqs,
+          vehicleType: reqs.length > 0 ? reqs[0].vehicleType : (form.vehicleType || undefined),
+          requiredVehicleCount: reqs.length > 0
+            ? reqs.reduce((sum: number, r: any) => sum + r.count, 0)
+            : undefined,
+          editedManually: !!(l.editedManually || l.source === "manual"),
+        };
+      });
       const body: any = {
         tripType: derivedType,
         scheduledDate: firstLeg.legDate,
@@ -574,13 +872,20 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         if (first.groupNo) body.groupNo = first.groupNo;
         if (groupTotal > 0) body.noOfPax = groupTotal;
       }
+      if (String(form.nusukGroupNo || "").trim()) {
+        body.nusukInfo = { groupNo: String(form.nusukGroupNo).trim() };
+      }
       const flights = form.flights.filter((x: any) => x.flightNo || x.airline || x.from).map((x: any) => ({
         _key: x._key || undefined,
-        flightNo: x.flightNo, airline: x.airline, from: x.from, to: x.to, date: x.date, time: x.time, flightType: x.flightType || undefined,
+        flightNo: x.flightNo, airline: x.airline, from: x.from, to: x.to,
+        date: x.date || undefined, time: x.time || undefined,
+        flightType: x.flightType || undefined,
+        terminal: x.terminal || undefined,
+        pax: x.pax !== "" && x.pax != null ? Number(x.pax) : undefined,
       }));
       const hotels = form.hotels
         .filter((x: any) => x.hotel || x.city)
-        .map((x: any) => ({ _key: x._key || undefined, city: x.city, hotel: x.hotel, from: x.from, to: x.to }));
+        .map((x: any) => ({ _key: x._key || undefined, city: x.city, hotel: x.hotel, from: x.from || undefined, to: x.to || undefined }));
       if (form.flights.length > 0) body.flights = flights;
       if (form.hotels.length > 0) body.hotels = hotels;
       if (form.sellingPrice !== "" && form.sellingPrice != null) body.sellingPrice = Number(form.sellingPrice);
@@ -602,18 +907,26 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         body.hotels = hotels;
         body.vehicleCount = form.vehicleCount ? Number(form.vehicleCount) : null;
         body.sellingPrice = form.sellingPrice !== "" && form.sellingPrice != null ? Number(form.sellingPrice) : null;
+        body.nusukInfo = String(form.nusukGroupNo || "").trim()
+          ? { groupNo: String(form.nusukGroupNo).trim() }
+          : null;
       }
 
+      if (await checkDuplicatesBeforeCreate(body)) return;
       await sendTripBody(body);
     } catch { setError(t("trips.new.networkError")); } finally { setSubmitting(false); }
   }
 
   async function sendTripBody(body: any) {
     const token = localStorage.getItem("seum_access_token");
+    setConflictError("");
+    const payload = isEdit && loadedUpdatedAt
+      ? { ...body, expectedUpdatedAt: loadedUpdatedAt }
+      : body;
     const res = await fetch(isEdit ? `${API}/operations/trips/${tripId}` : `${API}/operations/trips`, {
       method: isEdit ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
     const json = await res.json();
     if (!json.success) {
@@ -623,7 +936,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
         setTimeChangePrompt({ body, changes: Array.isArray(changes) ? changes : [] });
         return;
       }
-      setError(json.error?.message || json.message || t(isEdit ? "trips.edit.failedUpdate" : "trips.new.failedCreate"));
+      const message = json.error?.message || json.message || t(isEdit ? "trips.edit.failedUpdate" : "trips.new.failedCreate");
+      if (isEdit && (res.status === 409 || json.error?.statusCode === 409 || /was changed by/i.test(message))) {
+        setConflictError(message);
+      }
+      setError(message);
       return;
     }
     setTimeChangePrompt(null);
@@ -671,7 +988,54 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
 
       <form className={styles.form} onSubmit={handleSubmit}>
         {locked && <div className={styles.error}>{t("trips.edit.locked")}</div>}
-        {error && <div className={styles.error}>{error}</div>}
+        {error && (
+          <div className={styles.error} role={conflictError ? "alert" : undefined}>
+            <span>{error}</span>
+            {conflictError && (
+              <div className={styles.conflictRow}>
+                <span>{t("tripDetails.conflictReloadHint")}</span>
+                <button type="button" onClick={() => { if (typeof window !== "undefined") window.location.reload(); }}>
+                  {t("tripDetails.reloadTrip")}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* D14: programme template picker — builds legs from flights + hotels */}
+        <div className={styles.section} data-testid="template-section">
+          <h3 className={styles.sectionTitle}><LayoutTemplate size={14} /> {t("tripDetails.templateTitle")}</h3>
+          <div className={styles.templateRow}>
+            <select
+              aria-label={t("tripDetails.templateSelect")}
+              value={selectedTemplate}
+              onChange={(e) => { setSelectedTemplate(e.target.value); setTemplateError(""); setTemplateNote(""); }}
+            >
+              <option value="">{t("tripDetails.templatePlaceholder")}</option>
+              {templates.map((tpl: any) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name}{tpl.isBuiltIn ? ` — ${t("tripDetails.builtIn")}` : ""}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              aria-label={t("tripDetails.templateStartDate")}
+              title={t("tripDetails.templateStartDate")}
+              value={templateStartDate}
+              onChange={(e) => setTemplateStartDate(e.target.value)}
+            />
+            <button type="button" className={styles.addBtn} onClick={buildFromTemplate} disabled={buildingTemplate}>
+              <LayoutTemplate size={13} /> {buildingTemplate
+                ? t("tripDetails.templateBuilding")
+                : form.legs.length > 0
+                  ? t("tripDetails.rebuildLegs")
+                  : t("tripDetails.buildLegs")}
+            </button>
+          </div>
+          {templateError && <div className={styles.inlineError} role="alert">{templateError}</div>}
+          {templateNote && <div className={styles.templateNote}>{templateNote}</div>}
+        </div>
 
         {/* 0. AGENT (before trip type) + NATIONALITY (linked to the agent's nationality) */}
         <div className={styles.formGrid} style={{ marginBottom: 16 }}>
@@ -773,6 +1137,14 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             <div className={styles.field} style={{ gridColumn: "1 / -1" }}>
               <label className={styles.label}>{t("trips.new.tripTitle")}</label>
               <input value={form.tripTitle} onChange={(e) => setForm((f: any) => ({ ...f, tripTitle: e.target.value }))} placeholder={t("trips.new.tripTitlePh")} />
+            </div>
+            <div className={styles.field}>
+              <label className={styles.label}>{t("tripDetails.nusukNo")}</label>
+              <input
+                value={form.nusukGroupNo || ""}
+                onChange={(e) => setForm((f: any) => ({ ...f, nusukGroupNo: e.target.value }))}
+                placeholder={t("tripDetails.nusukNoPh")}
+              />
             </div>
             <div className={styles.field} style={{ gridColumn: "1 / -1" }}>
               <label className={styles.label}>
@@ -877,6 +1249,24 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
                 <div className={styles.fldTime}>
                   <input type="time" title={t("trips.new.ttTime")} value={fl.time} onChange={(e) => setFlight(idx, "time", e.target.value)} />
                 </div>
+                <div className={styles.fldTerminal}>
+                  <input
+                    placeholder={t("tripDetails.terminal")}
+                    aria-label={`${t("tripDetails.terminal")} ${idx + 1}`}
+                    value={fl.terminal || ""}
+                    onChange={(e) => setFlight(idx, "terminal", e.target.value)}
+                  />
+                </div>
+                <div className={styles.fldPax}>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder={t("tripDetails.flightPax")}
+                    aria-label={`${t("tripDetails.flightPax")} ${idx + 1}`}
+                    value={fl.pax || ""}
+                    onChange={(e) => setFlight(idx, "pax", e.target.value)}
+                  />
+                </div>
               </div>
               {fl.flightType && (
                 <div style={{ fontSize: 11, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
@@ -941,42 +1331,122 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
             {t(isEdit ? "trips.edit.legsHint" : "trips.new.legsAutoHint")}
           </span>
           {form.legs.map((leg: any, idx: number) => (
-            <div key={idx} className={styles.legRow}>
-              <div className={styles.legNo}>{idx + 1}</div>
-              <div className={styles.legFields}>
-                <div className={styles.fldCity}>
-                  <SearchableSelect
-                    value={leg.origin} onChange={(v) => setLeg(idx, "origin", v)}
-                    options={CITIES.map(c => ({ value: c.en, label: cityLabel(c, lang) }))}
-                    placeholder={t("common.from")} title={t("common.from")}
-                    allowCustom customLabel={t("trips.new.otherCity")}
-                  />
+            <div key={leg.id || idx} className={styles.legCard}>
+              <div className={styles.legRow}>
+                <div className={styles.legNo}>{idx + 1}</div>
+                <div className={styles.legFields}>
+                  <div className={styles.fldCity}>
+                    <SearchableSelect
+                      value={leg.origin} onChange={(v) => setLeg(idx, "origin", v)}
+                      options={CITIES.map(c => ({ value: c.en, label: cityLabel(c, lang) }))}
+                      placeholder={t("common.from")} title={t("common.from")}
+                      allowCustom customLabel={t("trips.new.otherCity")}
+                    />
+                  </div>
+                  <div className={styles.fldCity}>
+                    <SearchableSelect
+                      value={leg.destination} onChange={(v) => setLeg(idx, "destination", v)}
+                      options={CITIES.map(c => ({ value: c.en, label: cityLabel(c, lang) }))}
+                      placeholder={t("common.to")} title={t("common.to")}
+                      allowCustom customLabel={t("trips.new.otherCity")}
+                    />
+                  </div>
+                  <div className={styles.fldDate}>
+                    <input type="date" title={t("trips.new.ttDate")} value={leg.legDate} onChange={(e) => setLeg(idx, "legDate", e.target.value)} />
+                  </div>
+                  <div className={styles.fldTime}>
+                    <input type="time" title={t("trips.new.ttDeparture")} value={leg.departureTime} onChange={(e) => setLeg(idx, "departureTime", e.target.value)} />
+                  </div>
+                  <div className={styles.fldTime}>
+                    <input type="time" title={t("tripDetails.arrivalTime")} aria-label={`${t("tripDetails.arrivalTime")} ${idx + 1}`} value={leg.arrivalTime || ""} onChange={(e) => setLeg(idx, "arrivalTime", e.target.value)} />
+                  </div>
+                  <div className={styles.fldPax}>
+                    <input
+                      type="number" min="0"
+                      placeholder={t("tripDetails.paxPlanned")}
+                      aria-label={`${t("tripDetails.paxPlanned")} ${idx + 1}`}
+                      value={leg.paxPlanned ?? ""}
+                      onChange={(e) => setLeg(idx, "paxPlanned", e.target.value)}
+                    />
+                  </div>
+                  {leg.source === "manual" && (
+                    <span style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", padding: "1px 6px", borderRadius: 9999, background: "var(--color-primary-light, #eff6ff)", color: "var(--color-primary)" }}>
+                      {t("trips.new.manualLeg")}
+                    </span>
+                  )}
+                  {leg.routeType === "ziyarah" && <span style={{ fontSize: 10, color: "var(--color-text-secondary)" }}>{t("trips.new.ziyarah")}</span>}
+                  {leg.hotel ? <span style={{ fontSize: 10, color: "var(--color-text-tertiary)" }}>{leg.hotel}</span> : null}
+                  {reqSummary(leg.vehicleRequirements) && (
+                    <span className={styles.reqBadge}>{reqSummary(leg.vehicleRequirements)}</span>
+                  )}
                 </div>
-                <div className={styles.fldCity}>
-                  <SearchableSelect
-                    value={leg.destination} onChange={(v) => setLeg(idx, "destination", v)}
-                    options={CITIES.map(c => ({ value: c.en, label: cityLabel(c, lang) }))}
-                    placeholder={t("common.to")} title={t("common.to")}
-                    allowCustom customLabel={t("trips.new.otherCity")}
-                  />
-                </div>
-                <div className={styles.fldDate}>
-                  <input type="date" title={t("trips.new.ttDate")} value={leg.legDate} onChange={(e) => setLeg(idx, "legDate", e.target.value)} />
-                </div>
-                <div className={styles.fldTime}>
-                  <input type="time" title={t("trips.new.ttDeparture")} value={leg.departureTime} onChange={(e) => setLeg(idx, "departureTime", e.target.value)} />
-                </div>
-                {leg.source === "manual" && (
-                  <span style={{ fontSize: 9, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", padding: "1px 6px", borderRadius: 9999, background: "var(--color-primary-light, #eff6ff)", color: "var(--color-primary)" }}>
-                    {t("trips.new.manualLeg")}
-                  </span>
-                )}
-                {leg.routeType === "ziyarah" && <span style={{ fontSize: 10, color: "var(--color-text-secondary)" }}>{t("trips.new.ziyarah")}</span>}
-                {leg.hotel ? <span style={{ fontSize: 10, color: "var(--color-text-tertiary)" }}>{leg.hotel}</span> : null}
+                <button type="button" className={styles.removeBtn} onClick={() => setForm((f: any) => ({ ...f, legs: f.legs.filter((_: any, i: number) => i !== idx) }))}>
+                  <Trash2 size={13} />
+                </button>
               </div>
-              <button type="button" className={styles.removeBtn} onClick={() => setForm((f: any) => ({ ...f, legs: f.legs.filter((_: any, i: number) => i !== idx) }))}>
-                <Trash2 size={13} />
-              </button>
+
+              <div className={styles.legDetails}>
+                <div className={styles.legDetailGrid}>
+                  <div className={styles.field}>
+                    <label className={styles.label}>{t("tripDetails.luggage")}</label>
+                    <input value={leg.luggage || ""} onChange={(e) => setLeg(idx, "luggage", e.target.value)} placeholder={t("tripDetails.luggagePh")} />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>{t("tripDetails.flightTerminal")}</label>
+                    <input value={leg.flightTerminal || ""} onChange={(e) => setLeg(idx, "flightTerminal", e.target.value)} placeholder={t("tripDetails.terminal")} />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>{t("tripDetails.pickupPoint")}</label>
+                    <input value={leg.pickupPoint || ""} onChange={(e) => setLeg(idx, "pickupPoint", e.target.value)} placeholder={t("tripDetails.pickupPointPh")} />
+                  </div>
+                  <div className={styles.field}>
+                    <label className={styles.label}>{t("tripDetails.pickupMapLink")}</label>
+                    <input value={leg.pickupMapLink || ""} onChange={(e) => setLeg(idx, "pickupMapLink", e.target.value)} placeholder={t("tripDetails.pickupMapLinkPh")} />
+                  </div>
+                  <div className={styles.field} style={{ gridColumn: "1 / -1" }}>
+                    <label className={styles.label}>{t("tripDetails.specialRequests")}</label>
+                    <textarea rows={2} value={leg.specialRequests || ""} onChange={(e) => setLeg(idx, "specialRequests", e.target.value)} placeholder={t("tripDetails.specialRequestsPh")} />
+                  </div>
+                </div>
+
+                <div className={styles.subBlock}>
+                  <div className={styles.subHead}>
+                    <strong><MapPin size={12} /> {t("tripDetails.stops")}</strong>
+                    <button type="button" className={styles.addBtn} onClick={() => addLegStop(idx)}>
+                      <Plus size={12} /> {t("tripDetails.addStop")}
+                    </button>
+                  </div>
+                  {(leg.stops || []).map((stop: any, sIdx: number) => (
+                    <div key={sIdx} className={styles.stopRow}>
+                      <input placeholder={t("tripDetails.stopName")} aria-label={`${t("tripDetails.stopName")} ${sIdx + 1}`} value={stop.name || ""} onChange={(e) => setLegStop(idx, sIdx, "name", e.target.value)} />
+                      <input placeholder={t("tripDetails.stopAddress")} value={stop.address || ""} onChange={(e) => setLegStop(idx, sIdx, "address", e.target.value)} />
+                      <input placeholder={t("tripDetails.stopTime")} value={stop.time || ""} onChange={(e) => setLegStop(idx, sIdx, "time", e.target.value)} />
+                      <input placeholder={t("tripDetails.stopNotes")} value={stop.notes || ""} onChange={(e) => setLegStop(idx, sIdx, "notes", e.target.value)} />
+                      <button type="button" className={styles.iconBtn} aria-label={t("tripDetails.moveStopUp")} disabled={sIdx === 0} onClick={() => moveLegStop(idx, sIdx, -1)}><ArrowUp size={12} /></button>
+                      <button type="button" className={styles.iconBtn} aria-label={t("tripDetails.moveStopDown")} disabled={sIdx === (leg.stops || []).length - 1} onClick={() => moveLegStop(idx, sIdx, 1)}><ArrowDown size={12} /></button>
+                      <button type="button" className={styles.removeBtn} aria-label={t("tripDetails.removeStop")} onClick={() => removeLegStop(idx, sIdx)}><Trash2 size={12} /></button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className={styles.subBlock}>
+                  <div className={styles.subHead}>
+                    <strong><Users size={12} /> {t("tripDetails.vehicleRequirements")}{reqSummary(leg.vehicleRequirements) ? ` — ${reqSummary(leg.vehicleRequirements)}` : ""}</strong>
+                    <button type="button" className={styles.addBtn} onClick={() => addLegRequirement(idx)}>
+                      <Plus size={12} /> {t("tripDetails.addVehicle")}
+                    </button>
+                  </div>
+                  {(leg.vehicleRequirements || []).map((req: any, rIdx: number) => (
+                    <div key={rIdx} className={styles.reqRow}>
+                      <select aria-label={`${t("tripDetails.vehicleType")} ${rIdx + 1}`} value={req.vehicleType} onChange={(e) => setLegRequirement(idx, rIdx, "vehicleType", e.target.value)}>
+                        {VEHICLE_TYPES.map(v => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                      <input type="number" min="1" max="50" aria-label={`${t("tripDetails.vehicleCount")} ${rIdx + 1}`} value={req.count} onChange={(e) => setLegRequirement(idx, rIdx, "count", e.target.value)} />
+                      <button type="button" className={styles.removeBtn} aria-label={t("tripDetails.removeVehicle")} onClick={() => removeLegRequirement(idx, rIdx)}><Trash2 size={12} /></button>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           ))}
           <div className={styles.field} style={{ gridColumn: "1 / -1", marginTop: 8 }}>
@@ -984,7 +1454,11 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
               <RefreshCw size={13} /> {t("trips.new.regenerateLegs")}
             </button>
           </div>
-          <button type="button" className={styles.addBtn} onClick={() => setForm((f: any) => ({ ...f, legs: [...f.legs, emptyLeg()] }))}>
+          <button
+            type="button"
+            className={styles.addBtn}
+            onClick={() => setForm((f: any) => ({ ...f, legs: [...f.legs, emptyLegForm({ vehicleType: f.vehicleType, vehicleCount: f.vehicleCount })] }))}
+          >
             <Plus size={13} /> {t("trips.new.addLeg")}
           </button>
         </div>
@@ -1090,6 +1564,35 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
                 disabled={submitting}
               >
                 {t("trips.edit.timeChangesConfirm")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {duplicateWarning && (
+          <div className={styles.duplicateWarning} role="alert">
+            <div className={styles.duplicateHead}>
+              <AlertTriangle size={14} /> {t("tripDetails.duplicateTitle")}
+            </div>
+            <p className={styles.duplicateText}>{t("tripDetails.duplicateDesc")}</p>
+            <ul className={styles.duplicateList}>
+              {duplicateWarning.duplicates.map((d: any, i: number) => (
+                <li key={d.tripId || i}>
+                  <Link href={`/dashboard/trips/${d.tripId}`} className={styles.duplicateLink}>
+                    {d.tripNumber || d.tripId}
+                  </Link>
+                  {d.tripTitle ? ` · ${d.tripTitle}` : ""}
+                  {d.agentName ? ` · ${d.agentName}` : ""}
+                  {(d.reasons || []).length > 0 ? ` — ${(d.reasons || []).join("; ")}` : ""}
+                </li>
+              ))}
+            </ul>
+            <div className={styles.duplicateActions}>
+              <button type="button" className={styles.secondaryBtn} onClick={() => { setDuplicateWarning(null); setPendingBody(null); }} disabled={submitting}>
+                {t("common.cancel")}
+              </button>
+              <button type="button" className={styles.submitBtn} onClick={continueDespiteDuplicates} disabled={submitting}>
+                {t("tripDetails.continueAnyway")}
               </button>
             </div>
           </div>
