@@ -14,7 +14,7 @@ import type {
   UpdatePartnerDriverInput,
   UpdatePartnerVehicleInput,
 } from '../validators/operations';
-import { getLegById, syncLegAssignmentStatus, syncTripRollup } from './tripLegService';
+import { getLegById, recordAssignmentHistory, syncLegAssignmentStatus, syncTripRollup } from './tripLegService';
 
 interface CompanyRow {
   id: string;
@@ -635,6 +635,28 @@ export async function addPartnerLegAssignment(
   await syncTripRollup(tenantId, leg.trip_id);
   await syncLegAssignmentStatus(tenantId, legId, actorId ? { userId: actorId, roles: [] } : undefined);
 
+  // D18: partner assignments are part of the leg's assignment history too.
+  await recordAssignmentHistory({
+    tenantId,
+    legId,
+    assignmentId,
+    action: 'assigned',
+    partnerVehicleId: input.partnerVehicleId,
+    partnerDriverId: input.partnerDriverId,
+    reason: null,
+    actorId: actorId ?? null,
+    snapshot: {
+      legCode: leg.leg_code,
+      legDate: legDate,
+      partnerPlate: vehicle.plate_number,
+      partnerDriverName: driver.name,
+      partnerCompanyName: vehicle.partner_company_name,
+      partnerCost: input.costPerLeg,
+      partnerCurrency: currency,
+      approvalStatus: 'approved',
+    },
+  });
+
   await audit(tenantId, actorId, 'leg.partner_assignment_added', 'trip_leg', legId, null, {
     assignmentId,
     partnerCompanyId: vehicle.partner_company_id,
@@ -701,6 +723,25 @@ export async function updatePartnerLegAssignment(
     [driverId, cost, currency, notes, assignmentId, legId, tenantId],
   );
   await syncLegAssignmentStatus(tenantId, legId, actorId ? { userId: actorId, roles: [] } : undefined);
+
+  if ((existing.partner_driver_id || null) !== (driverId || null)) {
+    await recordAssignmentHistory({
+      tenantId,
+      legId,
+      assignmentId,
+      action: 'replaced',
+      partnerVehicleId: existing.partner_vehicle_id ?? null,
+      partnerDriverId: driverId ?? null,
+      reason: null,
+      actorId: actorId ?? null,
+      snapshot: {
+        legCode: leg.leg_code,
+        legDate: String(leg.leg_date || '').slice(0, 10),
+        old: { partnerDriverId: existing.partner_driver_id ?? null },
+        new: { partnerDriverId: driverId ?? null },
+      },
+    });
+  }
 
   await audit(tenantId, actorId, 'leg.partner_assignment_updated', 'trip_leg', legId, {
     assignmentId,

@@ -23,6 +23,8 @@ interface BusFormData {
   purchaseDate: string;
   purchasePrice: number | "";
   assignedDepot: string;
+  defaultDriverId: string;
+  defaultSecondDriverId: string;
 }
 
 const fuelTypes = ["diesel", "petrol", "electric", "hybrid", "cng", "lpg"];
@@ -44,6 +46,8 @@ const initialForm: BusFormData = {
   purchaseDate: "",
   purchasePrice: "",
   assignedDepot: "",
+  defaultDriverId: "",
+  defaultSecondDriverId: "",
 };
 
 export default function BusEditPage() {
@@ -57,6 +61,26 @@ export default function BusEditPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [driverOptions, setDriverOptions] = useState<Array<{ id: string; name: string }>>([]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const users = await api.get<any[]>("/users?role=driver&pageSize=100&isActive=true");
+        if (Array.isArray(users)) {
+          setDriverOptions(
+            users
+              .filter((u: any) =>
+                u && u.id && u.name && (!Array.isArray(u.roles) || u.roles.includes("driver"))
+              )
+              .map((u: any) => ({ id: u.id, name: u.name }))
+          );
+        }
+      } catch {
+        // Default-driver selects stay empty; other bus fields still edit normally.
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -78,6 +102,8 @@ export default function BusEditPage() {
           purchaseDate: data.purchaseDate ? data.purchaseDate.slice(0, 10) : "",
           purchasePrice: data.purchasePrice ?? "",
           assignedDepot: data.assignedDepot || "",
+          defaultDriverId: data.defaultDriverId || "",
+          defaultSecondDriverId: data.defaultSecondDriverId || "",
         });
       } catch (err: any) {
         setError(err.message || t("fleet.vehicleEdit.loadFailed"));
@@ -113,6 +139,10 @@ export default function BusEditPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
+    if (form.defaultDriverId && form.defaultSecondDriverId && form.defaultDriverId === form.defaultSecondDriverId) {
+      setError(t("assignmentChanges.defaultSecondDriverDifferent"));
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -128,6 +158,8 @@ export default function BusEditPage() {
         vin: form.vin || null,
         engineNumber: form.engineNumber || null,
         assignedDepot: form.assignedDepot || null,
+        defaultDriverId: form.defaultDriverId || null,
+        defaultSecondDriverId: form.defaultSecondDriverId || null,
       });
       router.push(`/dashboard/fleet/vehicles/${busId}`);
     } catch (err: any) {
@@ -303,6 +335,38 @@ export default function BusEditPage() {
                 onChange={handleChange}
                 placeholder={t("fleet.vehicleEdit.phDepot")}
               />
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="edit-default-driver">{t("assignmentChanges.defaultDriver")}</label>
+              <select
+                id="edit-default-driver"
+                className={styles.select}
+                name="defaultDriverId"
+                value={form.defaultDriverId}
+                onChange={handleChange}
+              >
+                <option value="">{t("assignmentChanges.noDefaultDriver")}</option>
+                {driverOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor="edit-default-second-driver">{t("assignmentChanges.defaultSecondDriver")}</label>
+              <select
+                id="edit-default-second-driver"
+                className={styles.select}
+                name="defaultSecondDriverId"
+                value={form.defaultSecondDriverId}
+                onChange={handleChange}
+              >
+                <option value="">{t("assignmentChanges.noDefaultSecondDriver")}</option>
+                {driverOptions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
             </div>
           </div>
         </div>

@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import LegAssignModal from "../LegAssignModal";
+import { dictionaries } from "@/lib/i18n";
+import { assignmentChangesEn, assignmentChangesAr } from "@/lib/i18n/dict.assignmentChanges";
+
+// The orchestrator registers dict.assignmentChanges in dictionaries.ts; mirror
+// that merge here so the modal's real t() resolves these keys in isolation.
+Object.assign(dictionaries.en, assignmentChangesEn);
+Object.assign(dictionaries.ar, assignmentChangesAr);
 
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
@@ -373,8 +380,8 @@ describe("LegAssignModal partner vehicles (B30)", () => {
     expect(screen.getByText("Al Safar Rentals")).toBeInTheDocument();
     expect(screen.getByText("Partner Driver")).toBeInTheDocument();
 
-    // Only the regular slot has bus/driver dropdowns.
-    expect(screen.getAllByRole("combobox")).toHaveLength(2);
+    // Only the regular slot has bus/driver/second-driver dropdowns.
+    expect(screen.getAllByRole("combobox")).toHaveLength(3);
 
     // Partner + regular slot cover 2 of 2 required: no override needed and no
     // capacity shortfall (53 + 30 = 83 seats for 50 pax).
@@ -394,7 +401,7 @@ describe("LegAssignModal partner vehicles (B30)", () => {
       String(c[0]).includes("/operations/trip-legs/leg-1/assign-slots"),
     );
     const body = JSON.parse(String(assignCall?.[1]?.body));
-    expect(body.slots).toEqual([{ slotIndex: 0, busId: "bus-53", driverId: "d1" }]);
+    expect(body.slots).toEqual([{ slotIndex: 0, busId: "bus-53", driverId: "d1", secondDriverId: null }]);
     expect(body.overrideReason).toBeUndefined();
   });
 
@@ -410,8 +417,10 @@ describe("LegAssignModal partner vehicles (B30)", () => {
     // 1 of 2 required filled -> override reason box appears.
     const override = await screen.findByPlaceholderText("Why are not all slots filled?");
     fireEvent.change(override, { target: { value: "Partner vehicle covers the leg" } });
-
+    // D18: removing the own-fleet bus/driver is a replacement -> reason required.
     const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(assignBtn).toBeDisabled();
+    fireEvent.change(await screen.findByLabelText("Reason for change"), { target: { value: "office_decision" } });
     expect(assignBtn).toBeEnabled();
     fireEvent.click(assignBtn);
 
@@ -426,5 +435,234 @@ describe("LegAssignModal partner vehicles (B30)", () => {
     const body = JSON.parse(String(assignCall?.[1]?.body));
     expect(body.slots).toEqual([]);
     expect(body.overrideReason).toBe("Partner vehicle covers the leg");
+    expect(body.changeReason).toBe("Office decision");
+  });
+});
+
+describe("LegAssignModal D18/D20/D21 — turn order, second driver, change reason, bus defaults", () => {
+  const twoDrivers = [
+    { id: "d1", name: "Ahmed Farouk", availability: "available", licenseStatus: "valid", medicalStatus: "valid" },
+    { id: "d2", name: "Bilal Khan", availability: "available", licenseStatus: "valid", medicalStatus: "valid" },
+  ];
+
+  function mockBase(opts: {
+    buses?: any[];
+    drivers?: any[];
+    turn?: any[] | null;
+    onSlots?: (body: any) => void;
+  } = {}) {
+    mockFetch.mockImplementation((url: string, init?: any) => {
+      const u = String(url);
+      if (u.includes("/operations/buses/availability")) {
+        return ok(opts.buses || [
+          { id: "bus-1", plateNumber: "BUS-1", vehicleType: "Bus", capacitySeated: 45, status: "available" },
+        ]);
+      }
+      if (u.includes("/operations/drivers/availability")) {
+        return ok({ drivers: opts.drivers || twoDrivers });
+      }
+      if (u.includes("/operations/legs/leg-1/driver-turn-order")) {
+        if (!opts.turn) return Promise.resolve({ ok: false, status: 404, json: async () => ({ success: false }) });
+        return ok({ legId: "leg-1", policy: "return_turn", drivers: opts.turn });
+      }
+      if (u.includes("/operations/trip-legs/leg-1/assign-slots")) {
+        try { opts.onSlots?.(JSON.parse(String(init?.body))); } catch { /* ignore */ }
+        return ok({ leg: { id: "leg-1" }, slots: 1 });
+      }
+      return ok([]);
+    });
+  }
+
+  it("lists drivers in turn order with position and reason, disabling unavailable ones", async () => {
+    mockBase({
+      turn: [
+        {
+          driverId: "d2", name: "Bilal Khan", available: true, turnPosition: 1,
+          reason: "Based in Jeddah · never assigned (longest since last leg) · 0 legs",
+          inPickupCity: true,
+        },
+        {
+          driverId: "d1", name: "Ahmed Farouk", available: false, turnPosition: null,
+          reason: "On approved annual leave (2027-01-14 → 2027-01-16)",
+          unavailableReason: "On approved annual leave (2027-01-14 → 2027-01-16)",
+          inPickupCity: true,
+        },
+      ],
+    });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg} />);
+
+    const bilal = (await screen.findByRole("option", {
+      name: /Bilal Khan — #1 Based in Jeddah · never assigned/,
+    })) as HTMLOptionElement;
+    expect(bilal.disabled).toBe(false);
+    const ahmed = screen.getByRole("option", {
+      name: /Ahmed Farouk · On approved annual leave/,
+    }) as HTMLOptionElement;
+    expect(ahmed.disabled).toBe(true);
+
+    const select = screen.getAllByRole("combobox")[1] as HTMLSelectElement;
+    const optionTexts = Array.from(select.options).map((o) => o.textContent || "");
+    expect(optionTexts.findIndex((t) => t.includes("Bilal Khan"))).toBeLessThan(
+      optionTexts.findIndex((t) => t.includes("Ahmed Farouk")),
+    );
+  });
+
+  it("shows an optional second driver select and submits secondDriverId per slot", async () => {
+    let submitted: any = null;
+    mockBase({ onSlots: (b) => { submitted = b; } });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg} />);
+
+    await screen.findAllByRole("option", { name: /BUS-1/ });
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+    let selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(selects).toHaveLength(2); // second driver select appears after choosing a driver
+    fireEvent.change(selects[0], { target: { value: "bus-1" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+
+    selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(selects).toHaveLength(3);
+    const second = selects[2];
+    expect(second.options[0].textContent).toBe("No second driver");
+    expect(Array.from(second.options).some((o) => o.value === "d1")).toBe(false);
+    fireEvent.change(second, { target: { value: "d2" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.slots).toEqual([
+      { slotIndex: 0, busId: "bus-1", driverId: "d1", secondDriverId: "d2" },
+    ]);
+  });
+
+  it("auto-fills the bus default driver and second driver when the bus is chosen", async () => {
+    let submitted: any = null;
+    mockBase({
+      buses: [{
+        id: "bus-1", plateNumber: "BUS-1", vehicleType: "Bus", capacitySeated: 45, status: "available",
+        defaultDriverId: "d1", defaultSecondDriverId: "d2",
+        defaultDriverName: "Ahmed Farouk", defaultSecondDriverName: "Bilal Khan",
+      }],
+      onSlots: (b) => { submitted = b; },
+    });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg} />);
+
+    await screen.findAllByRole("option", { name: /BUS-1/ });
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    fireEvent.change(selects[0], { target: { value: "bus-1" } });
+
+    const after = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    expect(after[1].value).toBe("d1");
+    expect(after).toHaveLength(3);
+    expect(after[2].value).toBe("d2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.slots[0]).toMatchObject({
+      busId: "bus-1", driverId: "d1", secondDriverId: "d2",
+    });
+  });
+
+  it("requires a change reason when replacing a driver and sends it", async () => {
+    const legWithAssignment = {
+      ...leg,
+      assignments: [{
+        id: "a1", tripLegId: "leg-1", busId: "bus-1", plateNumber: "BUS-1",
+        capacitySeated: 45, driverId: "d1", driverName: "Ahmed Farouk", isPartner: false,
+      }],
+    };
+    let submitted: any = null;
+    mockBase({ onSlots: (b) => { submitted = b; } });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={legWithAssignment} />);
+
+    await screen.findAllByRole("option", { name: /BUS-1/ });
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    // Bus, primary driver, second driver select (prefilled primary shows it).
+    fireEvent.change(selects[1], { target: { value: "d2" } });
+
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(await screen.findByText("Reason for change")).toBeInTheDocument();
+    expect(assignBtn).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Reason for change"), { target: { value: "driver_apology" } });
+    expect(assignBtn).toBeEnabled();
+    fireEvent.click(assignBtn);
+
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.changeReason).toBe("Driver apology");
+    expect(submitted.slots[0]).toMatchObject({ slotIndex: 0, busId: "bus-1", driverId: "d2" });
+  });
+
+  it("supports the Other change reason as free text", async () => {
+    const legWithAssignment = {
+      ...leg,
+      assignments: [{
+        id: "a1", tripLegId: "leg-1", busId: "bus-1", plateNumber: "BUS-1",
+        capacitySeated: 45, driverId: "d1", driverName: "Ahmed Farouk", isPartner: false,
+      }],
+    };
+    let submitted: any = null;
+    mockBase({ onSlots: (b) => { submitted = b; } });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={legWithAssignment} />);
+
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    fireEvent.change(selects[1], { target: { value: "d2" } });
+    fireEvent.change(await screen.findByLabelText("Reason for change"), { target: { value: "other" } });
+    const assignBtn = screen.getByRole("button", { name: "Assign" });
+    expect(assignBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Describe the reason"), {
+      target: { value: "Customer requested the same driver as yesterday" },
+    });
+    expect(assignBtn).toBeEnabled();
+    fireEvent.click(assignBtn);
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.changeReason).toBe("Customer requested the same driver as yesterday");
+  });
+
+  it("does not ask for a reason when the existing assignment is unchanged", async () => {
+    const legWithAssignment = {
+      ...leg,
+      assignments: [{
+        id: "a1", tripLegId: "leg-1", busId: "bus-1", plateNumber: "BUS-1",
+        capacitySeated: 45, driverId: "d1", driverName: "Ahmed Farouk", isPartner: false,
+      }],
+    };
+    let submitted: any = null;
+    mockBase({ onSlots: (b) => { submitted = b; } });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={legWithAssignment} />);
+
+    await screen.findAllByRole("option", { name: /Ahmed Farouk/ });
+    expect(screen.queryByText("Reason for change")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.changeReason).toBeUndefined();
+  });
+
+  it("shows an optional skip reason when a non-first free driver is chosen and sends it", async () => {
+    let submitted: any = null;
+    mockBase({
+      turn: [
+        { driverId: "d1", name: "Ahmed Farouk", available: true, turnPosition: 1, reason: "Based in Jeddah · never assigned · 0 legs" },
+        { driverId: "d2", name: "Bilal Khan", available: true, turnPosition: 2, reason: "Based in Jeddah · 5 days since last leg · 1 leg" },
+      ],
+      onSlots: (b) => { submitted = b; },
+    });
+    render(<LegAssignModal open onClose={() => {}} onAssigned={() => {}} leg={leg} />);
+
+    await screen.findAllByRole("option", { name: /BUS-1/ });
+    await screen.findByRole("option", { name: /Bilal Khan — #2/ });
+    let selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    fireEvent.change(selects[0], { target: { value: "bus-1" } });
+    fireEvent.change(selects[1], { target: { value: "d1" } });
+    expect(screen.queryByPlaceholderText("Why a higher-turn driver was skipped")).not.toBeInTheDocument();
+
+    fireEvent.change(selects[1], { target: { value: "d2" } });
+    const skipInput = await screen.findByPlaceholderText("Why a higher-turn driver was skipped");
+    fireEvent.change(skipInput, { target: { value: "Client asked for Bilal" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
+    await waitFor(() => expect(submitted).not.toBeNull());
+    expect(submitted.turnSkipReason).toBe("Client asked for Bilal");
   });
 });

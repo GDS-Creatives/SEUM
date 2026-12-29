@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import { query, queryOne } from '../db';
-import { ConflictError, NotFoundError } from '../utils/errors';
+import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { createDocumentExpiryNotifications } from './notificationService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
@@ -25,6 +25,10 @@ interface BusRow {
   purchase_date: string | null;
   purchase_price: string | null;
   assigned_depot: string | null;
+  default_driver_id?: string | null;
+  default_second_driver_id?: string | null;
+  default_driver_name?: string | null;
+  default_second_driver_name?: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -50,10 +54,47 @@ function mapBus(row: BusRow) {
     purchaseDate: row.purchase_date,
     purchasePrice: row.purchase_price ? parseFloat(row.purchase_price) : null,
     assignedDepot: row.assigned_depot,
+    defaultDriverId: row.default_driver_id ?? null,
+    defaultSecondDriverId: row.default_second_driver_id ?? null,
+    defaultDriverName: row.default_driver_name ?? null,
+    defaultSecondDriverName: row.default_second_driver_name ?? null,
     isActive: row.is_active,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** D20: bus default drivers must be active users with the driver role. */
+async function assertBusDefaultDriver(
+  tenantId: string,
+  userId: string,
+  field: 'defaultDriverId' | 'defaultSecondDriverId',
+) {
+  const label = field === 'defaultDriverId' ? 'Default driver' : 'Default second driver';
+  const row = await queryOne<any>(
+    `SELECT u.id, u.name, u.is_active,
+            EXISTS (
+              SELECT 1 FROM user_roles ur
+              JOIN roles r ON r.id = ur.role_id
+              WHERE ur.user_id = u.id AND r.name = 'driver'
+            ) AS has_driver_role
+       FROM users u
+      WHERE u.id = $1 AND u.tenant_id = $2`,
+    [userId, tenantId],
+  );
+  if (!row || row.is_active === false || !row.has_driver_role) {
+    throw new ValidationError([{ field, message: `${label} must be an active driver in this company` }]);
+  }
+  return row;
+}
+
+function assertDefaultDriversDiffer(firstId: string | null | undefined, secondId: string | null | undefined) {
+  if (firstId && secondId && firstId === secondId) {
+    throw new ValidationError([{
+      field: 'defaultSecondDriverId',
+      message: 'Default second driver must be different from the default driver',
+    }]);
+  }
 }
 
 export async function createBus(tenantId: string, input: CreateBusInput) {
@@ -65,13 +106,22 @@ export async function createBus(tenantId: string, input: CreateBusInput) {
     throw new ConflictError(`Bus with plate number "${input.plateNumber}" already exists`);
   }
 
+  const defaultDriverId = input.defaultDriverId || null;
+  const defaultSecondDriverId = input.defaultSecondDriverId || null;
+  assertDefaultDriversDiffer(defaultDriverId, defaultSecondDriverId);
+  if (defaultDriverId) await assertBusDefaultDriver(tenantId, defaultDriverId, 'defaultDriverId');
+  if (defaultSecondDriverId) {
+    await assertBusDefaultDriver(tenantId, defaultSecondDriverId, 'defaultSecondDriverId');
+  }
+
   const id = uuid();
   const row = await queryOne<BusRow>(
     `INSERT INTO buses (
       id, tenant_id, plate_number, chassis_number, make, model, year,
       capacity_seated, capacity_standing, vehicle_type, color, vin, engine_number,
-      fuel_type, status, purchase_date, purchase_price, assigned_depot
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      fuel_type, status, purchase_date, purchase_price, assigned_depot,
+      default_driver_id, default_second_driver_id
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
     RETURNING *`,
     [
       id, tenantId, input.plateNumber, input.chassisNumber || null,
@@ -79,7 +129,7 @@ export async function createBus(tenantId: string, input: CreateBusInput) {
       input.capacityStanding, input.vehicleType, input.color || null, input.vin || null,
       input.engineNumber || null, input.fuelType, input.status,
       input.purchaseDate || null, input.purchasePrice || null,
-      input.assignedDepot || null,
+      input.assignedDepot || null, defaultDriverId, defaultSecondDriverId,
     ]
   );
 
@@ -127,7 +177,12 @@ export async function listBuses(tenantId: string, queryParams: ListBusesQuery, i
   // concurrent query can force another cold connection. The window total is
   // computed over the filtered set before LIMIT/OFFSET, so it is the true total.
   const rows = await query<BusRow>(
-    `SELECT b.*, COUNT(*) OVER()::int AS total_count FROM buses b ${whereClause}
+    `SELECT b.*, COUNT(*) OVER()::int AS total_count,
+            dd.name AS default_driver_name, dsd.name AS default_second_driver_name
+       FROM buses b
+       LEFT JOIN users dd ON dd.id = b.default_driver_id
+       LEFT JOIN users dsd ON dsd.id = b.default_second_driver_id
+       ${whereClause}
      ORDER BY b.created_at DESC
      LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`,
     [...values, queryParams.pageSize, offset]
@@ -152,9 +207,12 @@ export async function getBusById(tenantId: string, busId: string, isSuperAdmin: 
 
   const params = isSuperAdmin ? [busId] : [busId, tenantId];
   const row = await queryOne<BusRow>(
-    `SELECT b.*, t.name as tenant_name
+    `SELECT b.*, t.name as tenant_name,
+            dd.name AS default_driver_name, dsd.name AS default_second_driver_name
      FROM buses b
      JOIN tenants t ON t.id = b.tenant_id
+     LEFT JOIN users dd ON dd.id = b.default_driver_id
+     LEFT JOIN users dsd ON dsd.id = b.default_second_driver_id
      ${conditions}`, params
   );
 
@@ -205,7 +263,25 @@ export async function updateBus(tenantId: string, busId: string, input: UpdateBu
     purchaseDate: 'purchase_date',
     purchasePrice: 'purchase_price',
     assignedDepot: 'assigned_depot',
+    defaultDriverId: 'default_driver_id',
+    defaultSecondDriverId: 'default_second_driver_id',
   };
+
+  if (input.defaultDriverId !== undefined || input.defaultSecondDriverId !== undefined) {
+    const nextFirst = input.defaultDriverId !== undefined
+      ? (input.defaultDriverId || null)
+      : (existing.default_driver_id ?? null);
+    const nextSecond = input.defaultSecondDriverId !== undefined
+      ? (input.defaultSecondDriverId || null)
+      : (existing.default_second_driver_id ?? null);
+    assertDefaultDriversDiffer(nextFirst, nextSecond);
+    if (input.defaultDriverId) {
+      await assertBusDefaultDriver(existing.tenant_id, input.defaultDriverId, 'defaultDriverId');
+    }
+    if (input.defaultSecondDriverId) {
+      await assertBusDefaultDriver(existing.tenant_id, input.defaultSecondDriverId, 'defaultSecondDriverId');
+    }
+  }
 
   for (const [key, column] of Object.entries(fieldMap)) {
     if ((input as any)[key] !== undefined) {

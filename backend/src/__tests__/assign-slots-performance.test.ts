@@ -212,7 +212,7 @@ describe('B10 assignLegSlots query batching', () => {
     expect(txCalls[0].sql).toContain('WITH upserted AS');
     expect(txCalls[0].sql).toContain('ON CONFLICT (trip_leg_id, bus_id) DO UPDATE');
     expect(txCalls[0].sql).toContain('DELETE FROM trip_leg_assignments');
-    expect(txCalls[0].params).toHaveLength(3 + 2 * 11);
+    expect(txCalls[0].params).toHaveLength(3 + 2 * 13);
     expect(txCalls[0].params[2]).toEqual(['bus-1', 'bus-2']);
 
     // One trip rollup query and one combined ops-status update (no separate count).
@@ -228,6 +228,7 @@ describe('B10 assignLegSlots query batching', () => {
     expect(poolCalls.filter((c) => c.sql.includes('UPDATE trip_legs SET status'))).toHaveLength(1);
 
     // Round-trip budget: old code issued ~30 pool queries for two slots.
-    expect(poolCalls.length).toBeLessThanOrEqual(16);
+    // D18/D21 add two history inserts, one turn-order read batch and skip checks.
+    expect(poolCalls.length).toBeLessThanOrEqual(24);
   });
 });

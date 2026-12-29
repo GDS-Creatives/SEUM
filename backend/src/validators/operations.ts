@@ -322,10 +322,16 @@ export const updateLegStatusSchema = z.object({
 export const legAssignmentSchema = z.object({
   busId: z.string().uuid('Bus is required'),
   driverId: z.string().uuid().nullable().optional(),
+  /** D20: optional second driver on the same vehicle. */
+  secondDriverId: z.string().uuid().nullable().optional(),
   notes: z.string().max(500).nullable().optional(),
   capacityOverrideReason: z.string().max(500).nullable().optional(),
   /** Required when company policy allows a driving/rest override with reason. */
   overrideReason: z.string().max(500).nullable().optional(),
+  /** D18: reason for replacing a bus or driver on an existing assignment. */
+  changeReason: z.string().trim().max(500).optional(),
+  /** D21: optional reason recorded when a driver ranked higher in turn order is skipped. */
+  turnSkipReason: z.string().trim().max(500).optional(),
 });
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();
@@ -344,11 +350,16 @@ export const bulkLegAssignmentSchema = z.object({
       slotIndex: z.number().int().min(0),
       busId: z.string().uuid('Bus is required'),
       driverId: z.string().uuid('Driver is required for each slot'),
+      secondDriverId: z.string().uuid().nullable().optional(),
       notes: z.string().max(500).nullable().optional(),
       capacityOverrideReason: z.string().max(500).nullable().optional(),
     })
   ).min(0),
   overrideReason: z.string().max(500).optional(),
+  /** D18: required when replacing an existing active bus/driver on the leg. */
+  changeReason: z.string().trim().max(500).optional(),
+  /** D21: optional reason recorded with auto-detected driver turn skips. */
+  turnSkipReason: z.string().trim().max(500).optional(),
 });
 export type BulkLegAssignmentInput = z.infer<typeof bulkLegAssignmentSchema>;
 
@@ -356,10 +367,51 @@ export type BulkLegAssignmentInput = z.infer<typeof bulkLegAssignmentSchema>;
 export const bulkTripAssignSchema = z.object({
   busId: z.string().uuid('Bus is required'),
   driverId: z.string().uuid('Driver is required'),
+  secondDriverId: z.string().uuid().nullable().optional(),
   legIds: z.array(z.string().uuid()).min(1, 'At least one leg is required'),
   overrideReason: z.string().max(500).optional(),
+  changeReason: z.string().trim().max(500).optional(),
+  turnSkipReason: z.string().trim().max(500).optional(),
 });
 export type BulkTripAssignInput = z.infer<typeof bulkTripAssignSchema>;
+
+// ─── D18: change requests for approved/assigned legs ───
+export const legChangeValuesSchema = z.object({
+  legDate: z.string().regex(DATE_REGEX, 'Leg date must be YYYY-MM-DD').optional(),
+  departureTime: z.string().regex(TIME_REGEX, 'Invalid departure time').optional(),
+  arrivalTime: z.string().regex(TIME_REGEX, 'Invalid arrival time').nullable().optional(),
+  paxPlanned: z.number().int().min(1).max(100000).optional(),
+  pickupPoint: z.string().trim().max(255).nullable().optional(),
+  origin: z.string().trim().min(1).max(255).optional(),
+  destination: z.string().trim().min(1).max(255).optional(),
+});
+
+export const createLegChangeRequestSchema = z.object({
+  changes: legChangeValuesSchema,
+  reason: z.string().trim().max(500).optional(),
+});
+export type CreateLegChangeRequestInput = z.infer<typeof createLegChangeRequestSchema>;
+
+export const changeRequestDecisionSchema = z.object({
+  decisionNote: z.string().trim().max(500).optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+export type ChangeRequestDecisionInput = z.infer<typeof changeRequestDecisionSchema>;
+
+export const changeRequestQuerySchema = z.object({
+  status: z.enum(['pending', 'accepted', 'rejected']).optional(),
+  tripId: z.string().uuid().optional(),
+  legId: z.string().uuid().optional(),
+});
+export type ChangeRequestQuery = z.infer<typeof changeRequestQuerySchema>;
+
+// ─── D21: driver turn skips ───
+export const recordTurnSkipSchema = z.object({
+  tripLegId: z.string().uuid('A leg is required'),
+  driverId: z.string().uuid('A driver is required'),
+  reason: z.string().trim().max(500).optional(),
+});
+export type RecordTurnSkipInput = z.infer<typeof recordTurnSkipSchema>;
 
 export const driverAvailabilityQuerySchema = z.object({
   date: z.string().regex(DATE_REGEX, 'Date must be YYYY-MM-DD'),

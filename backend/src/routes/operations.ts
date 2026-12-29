@@ -72,6 +72,19 @@ router.post('/assignments/:id/approve', authenticate, requireRole(...CAP.assignm
 router.post('/assignments/:id/reject', authenticate, requireRole(...CAP.assignmentApprove), tripLegController.rejectAssignment);
 router.post('/assignments/:id/withdraw', authenticate, requireRole(...CAP.assignmentPropose), tripLegController.withdrawAssignment);
 
+// ─── D18: assignment history + change requests ───
+router.get('/legs/:legId/history', authenticate, requireRole(...OPS_READ), tripLegController.getLegHistory);
+router.post('/legs/:legId/change-requests', authenticate, requireRole(...OPS_WRITE), tripLegController.createLegChangeRequest);
+router.get('/legs/:legId/change-requests', authenticate, requireRole(...OPS_READ), tripLegController.listLegChangeRequests);
+router.get('/change-requests', authenticate, requireRole(...OPS_READ), tripLegController.listChangeRequests);
+router.post('/change-requests/:id/accept', authenticate, requireRole(...OPS_WRITE), tripLegController.acceptChangeRequest);
+router.post('/change-requests/:id/reject', authenticate, requireRole(...OPS_WRITE), tripLegController.rejectChangeRequest);
+
+// ─── D21: driver turn order ───
+router.get('/legs/:legId/driver-turn-order', authenticate, requireRole(...OPS_READ), tripLegController.getDriverTurnOrder);
+router.get('/legs/:legId/driver-turn-skips', authenticate, requireRole(...OPS_READ), tripLegController.listDriverTurnSkips);
+router.post('/driver-turn-skips', authenticate, requireRole(...OPS_WRITE), tripLegController.recordDriverTurnSkip);
+
 // ─── Driver PWA endpoints ───
 const driverReceiptUpload = multer({ dest: 'uploads/', limits: { fileSize: 10 * 1024 * 1024 } });
 router.get('/drivers/me/legs', authenticate, requireRole(...CAP.driverSelfService), tripLegController.getDriverLegs);

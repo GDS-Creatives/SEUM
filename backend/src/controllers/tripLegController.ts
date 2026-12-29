@@ -7,10 +7,15 @@ import * as expenseService from '../services/expenseService';
 import * as vehicleManifestService from '../services/legVehicleManifestService';
 import * as partnerService from '../services/partnerService';
 import * as dispatchPlanService from '../services/dispatchPlanService';
+import * as legChangeRequestService from '../services/legChangeRequestService';
+import * as driverTurnService from '../services/driverTurnService';
 import {
   approveDispatchPlanSchema,
   bulkLegAssignmentSchema,
   bulkTripAssignSchema,
+  changeRequestDecisionSchema,
+  changeRequestQuerySchema,
+  createLegChangeRequestSchema,
   DATE_REGEX,
   dispatchPlanQuerySchema,
   driverAvailabilityQuerySchema,
@@ -22,6 +27,7 @@ import {
   partnerQuerySchema,
   partnerVehicleSchema,
   programStatusSchema,
+  recordTurnSkipSchema,
   rejectAssignmentSchema,
   suggestVehiclesQuerySchema,
   tripLegQuerySchema,
@@ -370,6 +376,86 @@ export async function withdrawAssignment(req: Request, res: Response, next: Next
   try {
     const result = await legService.withdrawAssignment(req.user!.tenantId, req.params.id, actorOf(req));
     sendSuccess(res, result, 'Assignment withdrawn');
+  } catch (err) { next(err); }
+}
+
+// ─── D18: assignment history + change requests ───
+
+export async function getLegHistory(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legService.getLegAssignmentHistory(req.user!.tenantId, req.params.legId);
+    sendSuccess(res, result, 'Leg assignment history retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function createLegChangeRequest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = createLegChangeRequestSchema.parse(req.body);
+    const result = await legChangeRequestService.createLegChangeRequest(
+      req.user!.tenantId, req.params.legId, actorOf(req), input,
+    );
+    sendSuccess(res, result, 'Change request submitted', undefined, 201);
+  } catch (err) { next(err); }
+}
+
+export async function listLegChangeRequests(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await legChangeRequestService.listLegChangeRequests(
+      req.user!.tenantId, { legId: req.params.legId },
+    );
+    sendSuccess(res, result, 'Change requests retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function listChangeRequests(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = changeRequestQuerySchema.parse(req.query);
+    const result = await legChangeRequestService.listLegChangeRequests(req.user!.tenantId, query);
+    sendSuccess(res, result, 'Change requests retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function acceptChangeRequest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = changeRequestDecisionSchema.parse(req.body || {});
+    const result = await legChangeRequestService.acceptLegChangeRequest(
+      req.user!.tenantId, req.params.id, actorOf(req), input,
+    );
+    sendSuccess(res, result, 'Change request accepted');
+  } catch (err) { next(err); }
+}
+
+export async function rejectChangeRequest(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = changeRequestDecisionSchema.parse(req.body || {});
+    const result = await legChangeRequestService.rejectLegChangeRequest(
+      req.user!.tenantId, req.params.id, actorOf(req), input,
+    );
+    sendSuccess(res, result, 'Change request rejected');
+  } catch (err) { next(err); }
+}
+
+// ─── D21: driver turn order ───
+
+export async function getDriverTurnOrder(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await driverTurnService.getDriverTurnOrder(req.user!.tenantId, req.params.legId);
+    sendSuccess(res, result, 'Driver turn order retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function listDriverTurnSkips(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await driverTurnService.listTurnSkips(req.user!.tenantId, req.params.legId);
+    sendSuccess(res, result, 'Driver turn skips retrieved');
+  } catch (err) { next(err); }
+}
+
+export async function recordDriverTurnSkip(req: Request, res: Response, next: NextFunction) {
+  try {
+    const input = recordTurnSkipSchema.parse(req.body);
+    const result = await driverTurnService.recordTurnSkip(req.user!.tenantId, input, actorOf(req));
+    sendSuccess(res, result, 'Driver turn skip recorded', undefined, 201);
   } catch (err) { next(err); }
 }
 

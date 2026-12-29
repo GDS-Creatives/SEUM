@@ -3,11 +3,14 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import DailyDispatchPage from "@/app/dashboard/trips/dispatch/page";
 import { dictionaries } from "@/lib/i18n";
 import { dispatchBoardAr, dispatchBoardEn } from "@/lib/i18n/dict.dispatchBoard";
+import { assignmentChangesAr, assignmentChangesEn } from "@/lib/i18n/dict.assignmentChanges";
 
 // The orchestrator registers dict.dispatchBoard in dictionaries.ts; mirror that
 // merge here so the page's real `t()` resolves these keys in isolation.
 Object.assign(dictionaries.en, dispatchBoardEn);
 Object.assign(dictionaries.ar, dispatchBoardAr);
+Object.assign(dictionaries.en, assignmentChangesEn);
+Object.assign(dictionaries.ar, assignmentChangesAr);
 
 const nav = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
@@ -771,6 +774,237 @@ describe("DailyDispatchPage pending assignment approvals (D17)", () => {
 
     await waitFor(() => {
       expect(within(approvalRow).getByRole("alert").textContent).toContain("Assignment cannot be approved");
+    });
+  });
+});
+
+describe("DailyDispatchPage assignment changes, second driver and history (D18/D20)", () => {
+  function mockLegAndExtras(opts: {
+    leg: any;
+    history?: any[];
+    changeRequests?: any[];
+    postHandler?: (url: string, body: any) => any;
+  }) {
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const target = String(url);
+      if (init?.method === "POST" && opts.postHandler) {
+        const body = JSON.parse(String(init.body || "{}"));
+        const res = opts.postHandler(target, body);
+        if (res) return Promise.resolve(res);
+      }
+      if (target.includes("/operations/legs/") && target.includes("/history")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: opts.history || [] }) });
+      }
+      if (target.includes("/operations/change-requests") && init?.method !== "POST") {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: opts.changeRequests || [] }) });
+      }
+      if (target.includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([opts.leg]));
+      return Promise.resolve(emptyResponse());
+    });
+  }
+
+  it("shows both drivers and the agent/company cancellation attribution", async () => {
+    const leg = makeLeg({
+      id: "leg-sd", legCode: "LEG-SD", status: "cancelled", assignedBusCount: 1, assignedDriverCount: 1,
+      assignments: [{
+        id: "a-1", busId: "bus-1", plateNumber: "BUS-1", driverId: "d-1",
+        driverName: "Ahmed Farouk", secondDriverId: "d-2", secondDriverName: "Bilal Khan",
+        approvalStatus: "approved",
+      }],
+      cancelledBy: "u-agent", cancelledByName: "Agent One", cancelledByType: "agent",
+      cancelReason: "Group cancelled", cancelledAt: "2026-12-28T10:00:00.000Z",
+    });
+    mockLegAndExtras({ leg });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-SD")).toBeTruthy());
+    expect(screen.getAllByText(/Ahmed Farouk \+ Bilal Khan/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId("cancelled-by").textContent).toBe(
+      "Cancelled by Agent One (agent): Group cancelled",
+    );
+  });
+
+  it("shows company cancellation attribution with the reason", async () => {
+    const leg = makeLeg({
+      id: "leg-c", legCode: "LEG-C", status: "cancelled",
+      cancelledBy: "u-ops", cancelledByName: "Ops Manager", cancelledByType: "company",
+      cancelReason: "Weather conditions",
+    });
+    mockLegAndExtras({ leg });
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-C")).toBeTruthy());
+    expect(screen.getByTestId("cancelled-by").textContent).toBe(
+      "Cancelled by Ops Manager (company): Weather conditions",
+    );
+  });
+
+  it("opens the assignment history timeline with replaced old/new values, reason and actor", async () => {
+    const leg = makeLeg({
+      id: "leg-h", legCode: "LEG-HISTORY", status: "assigned", assignedBusCount: 1, assignedDriverCount: 1,
+      assignments: [{ id: "a-1", busId: "bus-1", plateNumber: "BUS-1", driverId: "d-1", driverName: "Ahmed Farouk" }],
+    });
+    mockLegAndExtras({
+      leg,
+      history: [
+        {
+          id: "h-1", legId: "leg-h", assignmentId: "a-1", action: "replaced",
+          busId: "bus-1", plateNumber: "ABC 123", driverId: "d-2", driverName: "Bilal Khan",
+          secondDriverId: null, secondDriverName: null,
+          partnerVehicleId: null, partnerPlate: null, partnerDriverId: null, partnerDriverName: null,
+          partnerCompanyName: null, reason: "Driver apology", actorId: "u-1", actorName: "Ops Manager",
+          snapshot: {
+            old: { busId: "bus-1", busPlate: "ABC 123", driverId: "d-1", driverName: "Ahmed Farouk" },
+            new: { busId: "bus-2", busPlate: "XYZ 789", driverId: "d-2", driverName: "Bilal Khan" },
+          },
+          createdAt: "2026-12-28T09:00:00.000Z",
+        },
+        {
+          id: "h-2", legId: "leg-h", assignmentId: "a-1", action: "approved",
+          busId: "bus-1", plateNumber: "ABC 123", driverId: "d-1", driverName: "Ahmed Farouk",
+          secondDriverId: null, secondDriverName: null,
+          partnerVehicleId: null, partnerPlate: null, partnerDriverId: null, partnerDriverName: null,
+          partnerCompanyName: null, reason: null, actorId: "u-2", actorName: "Manager One",
+          snapshot: { old: null, new: { busPlate: "ABC 123", driverName: "Ahmed Farouk" } },
+          createdAt: "2026-12-27T09:00:00.000Z",
+        },
+      ],
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-HISTORY")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /History/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Assignment history" });
+    await waitFor(() => expect(within(dialog).getByText("Replaced")).toBeTruthy());
+    expect(within(dialog).getByText("ABC 123 · Ahmed Farouk → XYZ 789 · Bilal Khan")).toBeTruthy();
+    expect(within(dialog).getByText(/Reason: Driver apology/)).toBeTruthy();
+    expect(within(dialog).getByText(/Ops Manager/)).toBeTruthy();
+    expect(within(dialog).getByText("Approved")).toBeTruthy();
+    const historyCall = mockFetch.mock.calls.find((c) => String(c[0]).includes("/operations/legs/leg-h/history"));
+    expect(historyCall).toBeTruthy();
+  });
+
+  it("requests a change with old and new values side by side and submits only changed fields", async () => {
+    const leg = makeLeg({
+      id: "leg-1", legCode: "LEG-1", status: "assigned", assignedBusCount: 1, assignedDriverCount: 1,
+      origin: "Jeddah", destination: "Makkah", paxPlanned: 50, pickupPoint: "Hotel A",
+      assignments: [{ id: "a-1", busId: "bus-1", plateNumber: "BUS-1", driverId: "d-1", driverName: "Ahmed Farouk" }],
+    });
+    const posts: Array<{ url: string; body: any }> = [];
+    mockLegAndExtras({
+      leg,
+      postHandler: (url, body) => {
+        posts.push({ url, body });
+        if (url.includes("/change-requests")) {
+          return { ok: true, json: () => Promise.resolve({ success: true, data: { id: "req-new" } }) };
+        }
+        return null;
+      },
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-1")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Request change/ }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Request a leg change" });
+    const submit = within(dialog).getByRole("button", { name: "Submit request" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(within(dialog).getByLabelText("Departure time")).toHaveValue("09:00");
+    expect(within(dialog).getByLabelText("Origin")).toHaveValue("Jeddah");
+
+    fireEvent.change(within(dialog).getByLabelText("Departure time"), { target: { value: "10:30" } });
+    expect(within(dialog).getByTestId("old-departureTime").textContent).toBe("09:00");
+    expect(within(dialog).getByTestId("new-departureTime").textContent).toBe("10:30");
+    expect(submit.disabled).toBe(false);
+
+    fireEvent.change(within(dialog).getByLabelText("Reason for the request"), {
+      target: { value: "Traffic plan" },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(posts.length).toBeGreaterThan(0));
+    const call = posts.find((p) => p.url.endsWith("/operations/legs/leg-1/change-requests"));
+    expect(call).toBeTruthy();
+    expect(call!.body).toEqual({ changes: { departureTime: "10:30" }, reason: "Traffic plan" });
+  });
+
+  it("lists pending change requests with old vs new side by side and accepts with a decision note", async () => {
+    const leg = makeLeg({ id: "leg-1", legCode: "LEG-1", status: "assigned" });
+    const pending = {
+      id: "req-1", legId: "leg-1", legCode: "LEG-1", tripId: "trip-35", tripNumber: "TR-2026-0035",
+      status: "pending", requestedBy: "u-disp", requestedByName: "Ops One", requestedByType: "company",
+      reason: "Traffic plan",
+      oldValues: { legDate: today, departureTime: "09:00", arrivalTime: "12:00", paxPlanned: 50, pickupPoint: "Hotel A", origin: "Jeddah", destination: "Makkah" },
+      newValues: { legDate: today, departureTime: "10:30", arrivalTime: "12:00", paxPlanned: 50, pickupPoint: "Hotel A", origin: "Jeddah", destination: "Makkah" },
+      createdAt: "2026-12-28T09:00:00.000Z",
+    };
+    const posts: Array<{ url: string; body: any }> = [];
+    mockLegAndExtras({
+      leg,
+      changeRequests: [pending],
+      postHandler: (url, body) => {
+        posts.push({ url, body });
+        if (url.includes("/operations/change-requests/req-1/accept")) {
+          return { ok: true, json: () => Promise.resolve({ success: true, data: { id: "req-1", status: "accepted" } }) };
+        }
+        return null;
+      },
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Pending change requests (1)")).toBeTruthy());
+    const row = document.querySelector('[data-change-request-id="req-1"]') as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(within(row).getByText("09:00")).toBeTruthy();
+    expect(within(row).getByText("10:30")).toBeTruthy();
+    expect(within(row).getByText(/Reason: Traffic plan/)).toBeTruthy();
+    expect(within(row).getByText(/Ops One/)).toBeTruthy();
+
+    fireEvent.change(within(row).getByLabelText("Decision note (optional)"), {
+      target: { value: "Approved by ops" },
+    });
+    fireEvent.click(within(row).getByRole("button", { name: "Accept" }));
+
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/operations/change-requests/req-1/accept"))).toBe(true));
+    const acceptCall = posts.find((p) => p.url.endsWith("/operations/change-requests/req-1/accept"));
+    expect(acceptCall!.body).toEqual({ decisionNote: "Approved by ops" });
+  });
+
+  it("rejects a pending change request and shows server errors", async () => {
+    const leg = makeLeg({ id: "leg-1", legCode: "LEG-1", status: "assigned" });
+    const pending = {
+      id: "req-2", legId: "leg-1", legCode: "LEG-1", tripId: "trip-35", tripNumber: "TR-2026-0035",
+      status: "pending", requestedBy: "u-disp", requestedByName: "Ops One", requestedByType: "company",
+      reason: "Group asked",
+      oldValues: { paxPlanned: 50, origin: "Jeddah", destination: "Makkah" },
+      newValues: { paxPlanned: 45, origin: "Jeddah", destination: "Makkah" },
+      createdAt: "2026-12-28T09:00:00.000Z",
+    };
+    const posts: Array<{ url: string; body: any }> = [];
+    mockLegAndExtras({
+      leg,
+      changeRequests: [pending],
+      postHandler: (url, body) => {
+        posts.push({ url, body });
+        if (url.includes("/operations/change-requests/req-2/reject")) {
+          return { ok: false, status: 409, json: () => Promise.resolve({ success: false, error: { message: "This change request has already been decided" } }) };
+        }
+        return null;
+      },
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("Pending change requests (1)")).toBeTruthy());
+    const row = document.querySelector('[data-change-request-id="req-2"]') as HTMLElement;
+    expect(within(row).getByText("50")).toBeTruthy();
+    expect(within(row).getByText("45")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Reject" }));
+
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/operations/change-requests/req-2/reject"))).toBe(true));
+    expect(posts.find((p) => p.url.endsWith("/operations/change-requests/req-2/reject"))!.body).toEqual({});
+    await waitFor(() => {
+      expect(within(row).getByRole("alert").textContent).toContain("already been decided");
     });
   });
 });

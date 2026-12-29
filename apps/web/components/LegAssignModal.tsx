@@ -15,6 +15,11 @@ interface BusOption {
   isActive: boolean;
   availability?: "available" | "busy" | "in_maintenance" | "out_of_service" | "document_expired" | "retired";
   conflictingLeg?: string | null;
+  // D20: bus default drivers auto-filled when the bus is chosen.
+  defaultDriverId?: string | null;
+  defaultSecondDriverId?: string | null;
+  defaultDriverName?: string | null;
+  defaultSecondDriverName?: string | null;
 }
 
 interface DriverOption {
@@ -29,6 +34,12 @@ interface DriverOption {
   medicalFitnessExpiry?: string | null;
   medicalStatus?: string;
   medicalLabel?: string | null;
+  // D21: turn order (position + reason) when the turn-order endpoint answered.
+  turnPosition?: number | null;
+  turnReason?: string | null;
+  inPickupCity?: boolean;
+  turnAvailable?: boolean;
+  unavailableReason?: string | null;
 }
 
 interface PartnerSlotInfo {
@@ -42,6 +53,7 @@ interface PartnerSlotInfo {
 interface SlotState {
   busId: string | null;
   driverId: string | null;
+  secondDriverId?: string | null;
   partner?: PartnerSlotInfo | null;
 }
 
@@ -100,8 +112,12 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   const { t } = useLanguage();
   const [buses, setBuses] = useState<BusOption[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
-  const [slots, setSlots] = useState<SlotState[]>([{ busId: null, driverId: null }]);
+  const [turnOrder, setTurnOrder] = useState<any[] | null>(null);
+  const [slots, setSlots] = useState<SlotState[]>([{ busId: null, driverId: null, secondDriverId: null }]);
   const [overrideReason, setOverrideReason] = useState("");
+  const [changeReasonCategory, setChangeReasonCategory] = useState("");
+  const [changeReasonOther, setChangeReasonOther] = useState("");
+  const [skipReason, setSkipReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestionText, setSuggestionText] = useState("");
@@ -143,20 +159,71 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   ).length;
   const needsOverride = filledSlotsCount < requiredSlots;
 
+  // D18: replacing an existing active own-fleet assignment requires a reason.
+  const existingOwnActive = (leg.assignments || [])
+    .filter((a: any) => {
+      const isPartner = Boolean(a?.isPartner ?? a?.is_partner ?? a?.partnerVehicleId ?? a?.partner_vehicle_id);
+      if (isPartner) return false;
+      const status = a?.approvalStatus ?? a?.approval_status ?? "approved";
+      return status !== "rejected" && status !== "withdrawn" && !!(a?.busId || a?.bus_id);
+    })
+    .map((a: any) => ({
+      busId: a.busId || a.bus_id || null,
+      driverId: a.driverId || a.driver_id || null,
+      secondDriverId: a.secondDriverId || a.second_driver_id || null,
+    }));
+  const currentOwnFilled = slots
+    .filter((s) => !isPartnerSlot(s) && s.busId && s.driverId)
+    .map((s) => ({
+      busId: s.busId,
+      driverId: s.driverId,
+      secondDriverId: s.secondDriverId || null,
+    }));
+  const isReplacement = existingOwnActive.length > 0 && !(
+    existingOwnActive.length === currentOwnFilled.length
+    && existingOwnActive.every((oldA: any) => currentOwnFilled.some((s) =>
+      s.busId === oldA.busId
+      && s.driverId === oldA.driverId
+      && (s.secondDriverId || null) === (oldA.secondDriverId || null)
+    ))
+  );
+  const changeReasonText = changeReasonCategory === "other"
+    ? changeReasonOther.trim()
+    : changeReasonCategory === "driver_apology"
+      ? t("assignmentChanges.reasonDriverApology")
+      : changeReasonCategory === "breakdown"
+        ? t("assignmentChanges.reasonBreakdown")
+        : changeReasonCategory === "office_decision"
+          ? t("assignmentChanges.reasonOfficeDecision")
+          : "";
+
+  // D21: when a chosen primary driver is free but not #1 in turn order, an
+  // optional skip reason can be recorded with the assignment.
+  const hasSkippedTurn = !!turnOrder && slots.some((s) => {
+    if (isPartnerSlot(s) || !s.driverId) return false;
+    const info = turnOrder.find((d: any) => d.driverId === s.driverId);
+    return Boolean(info && info.available && typeof info.turnPosition === "number" && info.turnPosition > 1);
+  });
+
   useEffect(() => {
     if (!open) return;
     setError("");
     setOverrideReason("");
+    setChangeReasonCategory("");
+    setChangeReasonOther("");
+    setSkipReason("");
+    setTurnOrder(null);
     initSlots();
     loadBuses();
     loadDrivers();
+    loadTurnOrder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, leg.id]);
 
   // B13: stale submit errors must disappear as soon as the form changes.
   useEffect(() => {
     setError("");
-  }, [slots, overrideReason]);
+  }, [slots, overrideReason, changeReasonCategory, changeReasonOther, skipReason]);
 
   function initSlots() {
     const existing = leg.assignments || [];
@@ -166,16 +233,65 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
       const a = existing[i];
       const partner = partnerInfoFromAssignment(a);
       if (partner) {
-        newSlots.push({ busId: null, driverId: null, partner });
+        newSlots.push({ busId: null, driverId: null, secondDriverId: null, partner });
       } else {
         newSlots.push({
           busId: a?.busId || a?.bus_id || null,
           driverId: a?.driverId || a?.driver_id || null,
+          secondDriverId: a?.secondDriverId || a?.second_driver_id || null,
         });
       }
     }
     setSlots(newSlots);
   }
+
+  async function loadTurnOrder() {
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/legs/${leg.id}/driver-turn-order`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success && json.data && Array.isArray(json.data.drivers)) {
+        setTurnOrder(json.data.drivers);
+      } else {
+        setTurnOrder(null);
+      }
+    } catch {
+      // Turn order is supplementary; fall back to the plain driver list.
+      setTurnOrder(null);
+    }
+  }
+
+  // D21: drivers ordered by turn when available, else the availability order.
+  const orderedDrivers: DriverOption[] = (() => {
+    if (!turnOrder) return drivers;
+    const list: DriverOption[] = [];
+    for (const td of turnOrder) {
+      const base = drivers.find((d) => d.id === td.driverId);
+      const available = td.available !== false;
+      list.push({
+        ...(base || {}),
+        id: td.driverId,
+        name: base?.name || td.name || "Driver",
+        availability: available
+          ? (base?.availability && base.availability !== "available" ? base.availability : "available")
+          : "busy",
+        conflictingLeg: available
+          ? (base?.conflictingLeg || null)
+          : (td.unavailableReason || td.reason || base?.conflictingLeg || null),
+        turnPosition: typeof td.turnPosition === "number" ? td.turnPosition : null,
+        turnReason: td.reason || null,
+        inPickupCity: Boolean(td.inPickupCity),
+        turnAvailable: available,
+        unavailableReason: td.unavailableReason || (available ? null : td.reason || null),
+      });
+    }
+    for (const d of drivers) {
+      if (!list.some((x) => x.id === d.id)) list.push(d);
+    }
+    return list;
+  })();
 
   async function loadBuses() {
     try {
@@ -204,6 +320,10 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
               isActive: b.is_active !== false,
               availability: b.status || "available",
               conflictingLeg: b.conflictingLeg || null,
+              defaultDriverId: b.defaultDriverId ?? b.default_driver_id ?? null,
+              defaultSecondDriverId: b.defaultSecondDriverId ?? b.default_second_driver_id ?? null,
+              defaultDriverName: b.defaultDriverName ?? b.default_driver_name ?? null,
+              defaultSecondDriverName: b.defaultSecondDriverName ?? b.default_second_driver_name ?? null,
             }))
         );
       }
@@ -232,6 +352,10 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
               vehicleType: b.vehicle_type || b.vehicleType || null,
               capacitySeated: Number(b.capacity_seated || b.capacitySeated || 0),
               isActive: b.is_active !== false,
+              defaultDriverId: b.defaultDriverId ?? b.default_driver_id ?? null,
+              defaultSecondDriverId: b.defaultSecondDriverId ?? b.default_second_driver_id ?? null,
+              defaultDriverName: b.defaultDriverName ?? b.default_driver_name ?? null,
+              defaultSecondDriverName: b.defaultSecondDriverName ?? b.default_second_driver_name ?? null,
             }))
         );
       }
@@ -281,6 +405,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
 
   function driverBlocked(driver?: DriverOption): boolean {
     if (!driver) return false;
+    if (driver.turnAvailable === false) return true;
     return (
       driver.availability === "busy" ||
       driver.availability === "on_leave" ||
@@ -312,6 +437,9 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   }
 
   function driverStatusLabel(driver: DriverOption): string {
+    if (driver.turnAvailable === false) {
+      return driver.unavailableReason || driver.turnReason || t("trips.dispatch.busy");
+    }
     if (driver.availability === "busy") {
       return `${t("trips.dispatch.busy")}${driver.conflictingLeg ? `: ${driver.conflictingLeg}` : ""}`;
     }
@@ -331,6 +459,45 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
       return driver.medicalLabel;
     }
     return t("trips.dispatch.available");
+  }
+
+  /** D21: turn position + reason next to the name when turn order is known. */
+  function driverOptionLabel(driver: DriverOption): string {
+    if (driver.turnAvailable === false) {
+      return `${driver.name} · ${driver.unavailableReason || driver.turnReason || driverStatusLabel(driver)}`;
+    }
+    if (typeof driver.turnPosition === "number") {
+      return `${driver.name} — #${driver.turnPosition} ${driver.turnReason || ""}`.trim();
+    }
+    return `${driver.name} · ${driverStatusLabel(driver)}`;
+  }
+
+  function handleBusChange(index: number, value: string) {
+    const next = slots.map((s) => ({ ...s }));
+    const slot: SlotState = { ...next[index], busId: value || null };
+    const bus = buses.find((b) => b.id === value);
+    if (bus) {
+      const freeDriver = (id?: string | null): DriverOption | null => {
+        if (!id) return null;
+        const d = orderedDrivers.find((x) => x.id === id);
+        if (!d || driverBlocked(d)) return null;
+        return d;
+      };
+      // D20: fill the bus's default driver(s) when they are free.
+      if (bus.defaultDriverId) {
+        const def = freeDriver(bus.defaultDriverId);
+        if (def) {
+          slot.driverId = def.id;
+          if (slot.secondDriverId === def.id) slot.secondDriverId = null;
+        }
+      }
+      if (bus.defaultSecondDriverId && bus.defaultSecondDriverId !== slot.driverId) {
+        const def2 = freeDriver(bus.defaultSecondDriverId);
+        if (def2) slot.secondDriverId = def2.id;
+      }
+    }
+    next[index] = slot;
+    setSlots(next);
   }
 
   function computeSlotWarnings(slotIndex: number): string[] {
@@ -412,7 +579,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
   }
 
   function addSlot() {
-    setSlots([...slots, { busId: null, driverId: null }]);
+    setSlots([...slots, { busId: null, driverId: null, secondDriverId: null }]);
   }
 
   function removeSlot(index: number) {
@@ -489,7 +656,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         let idx = next.findIndex((s, i) => !isPartnerSlot(s) && !s.busId && (!slotTypes[i] || typesMatch(slotTypes[i], pick.vehicleType)));
         if (idx < 0) idx = next.findIndex((s) => !isPartnerSlot(s) && !s.busId);
         if (idx < 0) {
-          next.push({ busId: null, driverId: null });
+          next.push({ busId: null, driverId: null, secondDriverId: null });
           idx = next.length - 1;
         }
         next[idx] = { ...next[idx], busId: pick.id };
@@ -580,7 +747,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
         let idx = next.findIndex((s) => !isPartnerSlot(s) && !s.busId);
         if (idx < 0) {
           if (next.length >= Math.max(requiredSlots, fullPicks.length)) break;
-          next.push({ busId: null, driverId: null });
+          next.push({ busId: null, driverId: null, secondDriverId: null });
           idx = next.length - 1;
         }
         next[idx] = { ...next[idx], busId: bus.id };
@@ -627,11 +794,16 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
 
     // B30: partner rows are read-only and preserved by the backend; submit only
     // regular bus + driver slots. Partner rows count as filled vehicles.
-    const filledSlots: Array<{ slotIndex: number; busId: string; driverId: string }> = [];
+    const filledSlots: Array<{ slotIndex: number; busId: string; driverId: string; secondDriverId: string | null }> = [];
     slots.forEach((s, index) => {
       if (isPartnerSlot(s)) return;
       if (s.busId && s.driverId) {
-        filledSlots.push({ slotIndex: index, busId: s.busId, driverId: s.driverId });
+        filledSlots.push({
+          slotIndex: index,
+          busId: s.busId,
+          driverId: s.driverId,
+          secondDriverId: s.secondDriverId || null,
+        });
       }
     });
     const totalFilledCount = filledSlots.length + slots.filter(isPartnerSlot).length;
@@ -654,6 +826,20 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
       setError(t("trips.dispatch.duplicateDriver"));
       return;
     }
+    // D20: the second driver cannot repeat any primary/second driver.
+    const allDriverIds = filledSlots.flatMap((s) => [
+      s.driverId,
+      ...(s.secondDriverId ? [s.secondDriverId] : []),
+    ]);
+    if (new Set(allDriverIds).size !== allDriverIds.length) {
+      setError(t("trips.dispatch.duplicateDriver"));
+      return;
+    }
+    // D18: replacing an existing active assignment requires a reason.
+    if (isReplacement && !changeReasonText) {
+      setError(t("assignmentChanges.reasonRequired"));
+      return;
+    }
 
     setLoading(true);
     try {
@@ -666,8 +852,11 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
             slotIndex: s.slotIndex,
             busId: s.busId,
             driverId: s.driverId,
+            secondDriverId: s.secondDriverId,
           })),
           overrideReason: overrideReason.trim() || undefined,
+          changeReason: isReplacement ? changeReasonText : undefined,
+          turnSkipReason: hasSkippedTurn ? (skipReason.trim() || undefined) : undefined,
         }),
       });
       const json = await res.json();
@@ -818,9 +1007,7 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                       <select
                         value={slot.busId || ""}
                         onChange={(e) => {
-                          const next = [...slots];
-                          next[i].busId = e.target.value || null;
-                          setSlots(next);
+                          handleBusChange(i, e.target.value);
                         }}
                         disabled={loading}
                         className={styles.select}
@@ -853,21 +1040,50 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
                       <select
                         value={slot.driverId || ""}
                         onChange={(e) => {
-                          const next = [...slots];
-                          next[i].driverId = e.target.value || null;
+                          const next = slots.map((s) => ({ ...s }));
+                          const value = e.target.value || null;
+                          next[i].driverId = value;
+                          if (!value) next[i].secondDriverId = null;
+                          else if (next[i].secondDriverId === value) next[i].secondDriverId = null;
                           setSlots(next);
                         }}
                         disabled={loading}
                         className={styles.select}
                       >
                         <option value="">{t("trips.dispatch.selectDriver")}</option>
-                        {drivers.map((d) => (
+                        {orderedDrivers.map((d) => (
                           <option key={d.id} value={d.id} disabled={driverBlocked(d)}>
-                            {d.name} · {driverStatusLabel(d)}
+                            {driverOptionLabel(d)}
                           </option>
                         ))}
                       </select>
                     </div>
+
+                    {slot.driverId && (
+                      <div className={`${styles.field} ${styles.secondDriverField}`}>
+                        <label className={styles.fieldLabel}>{t("assignmentChanges.secondDriver")}</label>
+                        <select
+                          value={slot.secondDriverId || ""}
+                          onChange={(e) => {
+                            const next = slots.map((s) => ({ ...s }));
+                            next[i].secondDriverId = e.target.value || null;
+                            setSlots(next);
+                          }}
+                          disabled={loading}
+                          className={styles.select}
+                          aria-label={`${t("assignmentChanges.secondDriver")} ${i + 1}`}
+                        >
+                          <option value="">{t("assignmentChanges.noSecondDriver")}</option>
+                          {orderedDrivers
+                            .filter((d) => d.id !== slot.driverId)
+                            .map((d) => (
+                              <option key={d.id} value={d.id} disabled={driverBlocked(d)}>
+                                {driverOptionLabel(d)}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                   )}
 
@@ -894,6 +1110,55 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
               </button>
             </div>
           </div>
+
+          {hasSkippedTurn && (
+            <div className={styles.section}>
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>{t("assignmentChanges.skipReason")}</label>
+                <input
+                  type="text"
+                  value={skipReason}
+                  onChange={(e) => setSkipReason(e.target.value)}
+                  className={styles.select}
+                  placeholder={t("assignmentChanges.skipReasonPlaceholder")}
+                />
+              </div>
+            </div>
+          )}
+
+          {isReplacement && (
+            <div className={styles.section} data-testid="change-reason-section">
+              <div className={styles.field}>
+                <label className={styles.fieldLabel} htmlFor="leg-assign-change-reason">
+                  {t("assignmentChanges.changeReason")}
+                </label>
+                <select
+                  id="leg-assign-change-reason"
+                  value={changeReasonCategory}
+                  onChange={(e) => setChangeReasonCategory(e.target.value)}
+                  disabled={loading}
+                  className={styles.select}
+                >
+                  <option value="">{t("assignmentChanges.changeReasonPlaceholder")}</option>
+                  <option value="driver_apology">{t("assignmentChanges.reasonDriverApology")}</option>
+                  <option value="breakdown">{t("assignmentChanges.reasonBreakdown")}</option>
+                  <option value="office_decision">{t("assignmentChanges.reasonOfficeDecision")}</option>
+                  <option value="other">{t("assignmentChanges.reasonOther")}</option>
+                </select>
+                {changeReasonCategory === "other" && (
+                  <input
+                    type="text"
+                    value={changeReasonOther}
+                    onChange={(e) => setChangeReasonOther(e.target.value)}
+                    className={styles.select}
+                    placeholder={t("assignmentChanges.otherReasonPlaceholder")}
+                    aria-label={t("assignmentChanges.otherReasonPlaceholder")}
+                  />
+                )}
+                <span className={styles.fieldHint}>{t("assignmentChanges.reasonHelper")}</span>
+              </div>
+            </div>
+          )}
 
           {needsOverride && (
             <div className={styles.section}>
@@ -941,7 +1206,8 @@ export default function LegAssignModal({ open, onClose, leg, onAssigned }: LegAs
               disabled={
                 loading ||
                 hardBlocked ||
-                (needsOverride && !overrideReason.trim())
+                (needsOverride && !overrideReason.trim()) ||
+                (isReplacement && !changeReasonText)
               }
               className={`${styles.btn} ${styles.primaryBtn}`}
             >

@@ -68,6 +68,10 @@ async function run() {
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS vehicle_requirements JSONB;
       -- D14: hand-edited legs survive rebuilding from a template.
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS edited_manually BOOLEAN NOT NULL DEFAULT FALSE;
+      -- D18: who cancelled a leg (company or agent) and when.
+      ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS cancelled_by UUID;
+      ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS cancelled_by_type VARCHAR(20);
+      ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
 
       CREATE TABLE IF NOT EXISTS trip_templates (
         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),

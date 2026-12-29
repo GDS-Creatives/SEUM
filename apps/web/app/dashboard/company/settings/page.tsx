@@ -23,6 +23,8 @@ interface TripSettings {
   licenseWarningDays: number;
   unassignedAlertHours: number;
   assignmentApprovalRequired: boolean;
+  dualDriverAllowancePolicy?: "split" | "full_both" | "first_only";
+  cancelledLegTurnPolicy?: "return_turn" | "keep";
   driverReceiptReminderHours: number;
   driverReceiptEscalationHours: number;
   vatRate: number;
@@ -408,6 +410,47 @@ export default function CompanySettingsPage() {
                 </span>
                 <span className={styles.fieldHint}>{t("settings.trip.assignmentApprovalRequired.hint")}</span>
               </label>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="dual-driver-allowance-policy">
+                  {t("assignmentChanges.dualDriverAllowancePolicy")}
+                </label>
+                <select
+                  id="dual-driver-allowance-policy"
+                  className={styles.input}
+                  value={form.dualDriverAllowancePolicy || "split"}
+                  disabled={saving}
+                  onChange={(e) =>
+                    update({
+                      dualDriverAllowancePolicy: e.target.value as "split" | "full_both" | "first_only",
+                    })
+                  }
+                >
+                  <option value="split">{t("assignmentChanges.dualDriverPolicySplit")}</option>
+                  <option value="full_both">{t("assignmentChanges.dualDriverPolicyFullBoth")}</option>
+                  <option value="first_only">{t("assignmentChanges.dualDriverPolicyFirstOnly")}</option>
+                </select>
+                <span className={styles.fieldHint}>{t("assignmentChanges.dualDriverPolicyHint")}</span>
+              </div>
+              <div className={styles.field}>
+                <label className={styles.label} htmlFor="cancelled-leg-turn-policy">
+                  {t("assignmentChanges.cancelledLegTurnPolicy")}
+                </label>
+                <select
+                  id="cancelled-leg-turn-policy"
+                  className={styles.input}
+                  value={form.cancelledLegTurnPolicy || "return_turn"}
+                  disabled={saving}
+                  onChange={(e) =>
+                    update({
+                      cancelledLegTurnPolicy: e.target.value as "return_turn" | "keep",
+                    })
+                  }
+                >
+                  <option value="return_turn">{t("assignmentChanges.cancelledLegTurnReturn")}</option>
+                  <option value="keep">{t("assignmentChanges.cancelledLegTurnKeep")}</option>
+                </select>
+                <span className={styles.fieldHint}>{t("assignmentChanges.cancelledLegTurnHint")}</span>
+              </div>
               <NumberField
                 id="driver-receipt-reminder-hours"
                 label={t("settings.trip.driverReceiptReminderHours")}

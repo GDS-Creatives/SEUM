@@ -30,8 +30,17 @@ interface Bus {
   fuelType: string;
   status: string;
   assignedDepot: string | null;
+  defaultDriverId?: string | null;
+  defaultSecondDriverId?: string | null;
+  defaultDriverName?: string | null;
+  defaultSecondDriverName?: string | null;
   isActive: boolean;
   createdAt: string;
+}
+
+interface DriverUserOption {
+  id: string;
+  name: string;
 }
 
 interface PaginationMeta {
@@ -87,7 +96,10 @@ export default function VehiclesPage() {
     purchasePrice: "",
     assignedDepot: "",
     status: "active",
+    defaultDriverId: "",
+    defaultSecondDriverId: "",
   });
+  const [driverOptions, setDriverOptions] = useState<DriverUserOption[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
 
@@ -167,6 +179,37 @@ export default function VehiclesPage() {
     fetchBuses();
   }, [fetchBuses]);
 
+  // D20: driver users for the bus default-driver selects.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${process.env.NEXT_PUBLIC_API_URL}/users?role=driver&pageSize=100&isActive=true`,
+          {
+            headers: {
+              Authorization: `Bearer ${localStorage.getItem("seum_access_token")}`,
+            },
+          }
+        );
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (data?.success && Array.isArray(data.data)) {
+          setDriverOptions(
+            data.data
+              .filter((u: any) =>
+                u && u.id && u.name && (!Array.isArray(u.roles) || u.roles.includes("driver"))
+              )
+              .map((u: any) => ({ id: u.id, name: u.name }))
+          );
+        }
+      } catch {
+        // Default-driver selects stay empty; buses can still be managed.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     setPage(1);
   }, [statusFilter]);
@@ -179,6 +222,14 @@ export default function VehiclesPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError("");
+    if (
+      formData.defaultDriverId
+      && formData.defaultSecondDriverId
+      && formData.defaultDriverId === formData.defaultSecondDriverId
+    ) {
+      setSubmitError(t("assignmentChanges.defaultSecondDriverDifferent"));
+      return;
+    }
     setSubmitting(true);
     try {
       await api.post("/fleet/buses", {
@@ -188,6 +239,8 @@ export default function VehiclesPage() {
         capacityStanding: Number(formData.capacityStanding),
         purchasePrice: formData.purchasePrice ? Number(formData.purchasePrice) : undefined,
         purchaseDate: formData.purchaseDate || undefined,
+        defaultDriverId: formData.defaultDriverId || null,
+        defaultSecondDriverId: formData.defaultSecondDriverId || null,
       });
       setShowCreate(false);
       setFormData({
@@ -207,6 +260,8 @@ export default function VehiclesPage() {
         purchasePrice: "",
         assignedDepot: "",
         status: "active",
+        defaultDriverId: "",
+        defaultSecondDriverId: "",
       });
       fetchBuses();
     } catch (err: any) {
@@ -285,7 +340,12 @@ export default function VehiclesPage() {
                         </div>
                         <div>
                           <div className={styles.plateNumber}>{bus.plateNumber}</div>
-                          <div className={styles.plateSub}>{bus.make} {bus.model}</div>
+                          <div className={styles.plateSub}>
+                            {bus.make} {bus.model}
+                            {bus.defaultDriverName
+                              ? ` · ${bus.defaultDriverName}${bus.defaultSecondDriverName ? ` + ${bus.defaultSecondDriverName}` : ""}`
+                              : ""}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -430,6 +490,38 @@ export default function VehiclesPage() {
                 <div className={styles.field}>
                   <label className={styles.label}>{t("fleet.vehicles.fDepot")}</label>
                   <input className={styles.input} name="assignedDepot" value={formData.assignedDepot} onChange={handleInputChange} placeholder={t("fleet.vehicles.phDepot")} />
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label} htmlFor="bus-default-driver">{t("assignmentChanges.defaultDriver")}</label>
+                  <select
+                    id="bus-default-driver"
+                    className={styles.select}
+                    name="defaultDriverId"
+                    value={formData.defaultDriverId}
+                    onChange={handleInputChange}
+                  >
+                    <option value="">{t("assignmentChanges.noDefaultDriver")}</option>
+                    {driverOptions.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                  <span className={styles.hint}>{t("assignmentChanges.defaultDriverHint")}</span>
+                </div>
+                <div className={styles.field}>
+                  <label className={styles.label} htmlFor="bus-default-second-driver">{t("assignmentChanges.defaultSecondDriver")}</label>
+                  <select
+                    id="bus-default-second-driver"
+                    className={styles.select}
+                    name="defaultSecondDriverId"
+                    value={formData.defaultSecondDriverId}
+                    onChange={handleInputChange}
+                  >
+                    <option value="">{t("assignmentChanges.noDefaultSecondDriver")}</option>
+                    {driverOptions.map((d) => (
+                      <option key={d.id} value={d.id}>{d.name}</option>
+                    ))}
+                  </select>
+                  <span className={styles.hint}>{t("assignmentChanges.defaultSecondDriverHint")}</span>
                 </div>
               </div>
 

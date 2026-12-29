@@ -97,7 +97,7 @@ beforeEach(() => {
     if (s.includes('COUNT(*)::int AS total')) return { total: 1, completed: 0, cancelled: 0, active: 0 };
     if (s.includes('SELECT tl.*')) {
       // getLegRow/getLegById: leg with one assigned driver
-      return { ...legRow(), assignment_json: [{ driverId: DRIVER_A, plateNumber: 'ABC 123', driverName: 'Driver A' }] };
+      return { ...legRow(), assignment_json: [{ id: 'as-1', busId: 'bus-1', driverId: DRIVER_A, plateNumber: 'ABC 123', driverName: 'Driver A' }] };
     }
     return null;
   });

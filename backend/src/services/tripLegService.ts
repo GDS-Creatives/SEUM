@@ -23,6 +23,7 @@ import {
 import { getTripSettings, resolveExitBuffer } from './companySettingsService';
 import { estimateTravelMinutes, getTravelTimesBatch, lookupTravelTime } from './locationTravelTimeService';
 import { normalizeStops, normalizeVehicleRequirements, parseJsonArray } from './tripAutoLegService';
+import { autoRecordTurnSkips } from './driverTurnService';
 import type {
   BulkLegAssignmentInput,
   BulkTripAssignInput,
@@ -98,6 +99,10 @@ interface LegRow {
   flight_terminal?: string | null;
   vehicle_requirements?: any;
   edited_manually?: boolean;
+  cancelled_by?: string | null;
+  cancelled_by_type?: string | null;
+  cancelled_at?: string | null;
+  cancelled_by_name?: string | null;
 }
 
 interface AssignmentRow {
@@ -106,9 +111,52 @@ interface AssignmentRow {
   trip_leg_id: string;
   bus_id: string;
   driver_id: string | null;
+  second_driver_id?: string | null;
   notes: string | null;
+  change_reason?: string | null;
+  approval_status?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface AssignmentHistoryRecord {
+  tenantId: string;
+  legId: string;
+  assignmentId?: string | null;
+  action: string;
+  busId?: string | null;
+  driverId?: string | null;
+  secondDriverId?: string | null;
+  partnerVehicleId?: string | null;
+  partnerDriverId?: string | null;
+  reason?: string | null;
+  actorId?: string | null;
+  snapshot?: any;
+}
+
+/** D18: append one row to the per-leg assignment history (tenant scoped). */
+export async function recordAssignmentHistory(record: AssignmentHistoryRecord) {
+  await query(
+    `INSERT INTO trip_leg_assignment_history
+       (id, tenant_id, trip_leg_id, assignment_id, action, bus_id, driver_id, second_driver_id,
+        partner_vehicle_id, partner_driver_id, reason, actor_id, snapshot)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
+    [
+      uuid(),
+      record.tenantId,
+      record.legId,
+      record.assignmentId ?? null,
+      record.action,
+      record.busId ?? null,
+      record.driverId ?? null,
+      record.secondDriverId ?? null,
+      record.partnerVehicleId ?? null,
+      record.partnerDriverId ?? null,
+      record.reason ?? null,
+      record.actorId ?? null,
+      record.snapshot === undefined || record.snapshot === null ? null : JSON.stringify(record.snapshot),
+    ],
+  );
 }
 
 function mapAssignment(a: any) {
@@ -152,6 +200,8 @@ function mapAssignment(a: any) {
     // D27: when the assigned driver confirmed receiving the leg.
     driverReceivedAt: a.driverReceivedAt ?? a.driver_received_at ?? null,
     secondDriverId: a.secondDriverId ?? a.second_driver_id ?? null,
+    secondDriverName: a.secondDriverName ?? a.second_driver_name ?? null,
+    secondDriverPhone: a.secondDriverPhone ?? a.second_driver_phone ?? null,
   };
 }
 
@@ -606,6 +656,10 @@ function mapLeg(row: LegRow) {
     atPickupAt: row.at_pickup_at,
     pickedUpAt: row.picked_up_at,
     cancelReason: row.cancel_reason,
+    cancelledBy: row.cancelled_by ?? null,
+    cancelledByName: row.cancelled_by_name ?? null,
+    cancelledByType: row.cancelled_by_type ?? null,
+    cancelledAt: row.cancelled_at ?? null,
     flightNumber: row.flight_number,
     flightAirline: row.flight_airline,
     landingTime: row.landing_time,
@@ -647,6 +701,7 @@ const LEG_SELECT = `
          t.closing_status AS trip_closing_status, t.no_of_pax,
          t.group_leader, t.group_leader_no,
          t.agent_id AS agent_id, c.name AS agent_name,
+         cu.name AS cancelled_by_name,
          t.vehicle_type AS trip_vehicle_type, t.vehicle_count AS trip_vehicle_count,
          t.vehicles_required AS trip_vehicles_required,
          r.name AS route_name,
@@ -658,6 +713,7 @@ const LEG_SELECT = `
     JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
     LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
     LEFT JOIN routes r ON r.id = t.route_id
+    LEFT JOIN users cu ON cu.id = tl.cancelled_by
     LEFT JOIN LATERAL (
       SELECT COUNT(*)::int AS passenger_count FROM trip_passengers WHERE trip_id = t.id
     ) pass ON true
@@ -688,13 +744,16 @@ const LEG_SELECT = `
                'approvedAt', a.approved_at,
                'rejectedReason', a.rejected_reason,
                'driverReceivedAt', a.driver_received_at,
-               'secondDriverId', a.second_driver_id
+               'secondDriverId', a.second_driver_id,
+               'secondDriverName', sd.name,
+               'secondDriverPhone', sd.phone
              ) ORDER BY COALESCE(b.plate_number, pv.plate_number)) AS assignment_json
         FROM trip_leg_assignments a
         LEFT JOIN buses b ON b.id = a.bus_id
         LEFT JOIN partner_vehicles pv ON pv.id = a.partner_vehicle_id AND pv.tenant_id = a.tenant_id
         LEFT JOIN partner_companies pc ON pc.id = a.partner_company_id AND pc.tenant_id = a.tenant_id
         LEFT JOIN users du ON du.id = a.driver_id
+        LEFT JOIN users sd ON sd.id = a.second_driver_id AND sd.tenant_id = a.tenant_id
         LEFT JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
         LEFT JOIN partner_drivers pd ON pd.id = a.partner_driver_id AND pd.tenant_id = a.tenant_id
        WHERE a.trip_leg_id = tl.id
@@ -974,9 +1033,16 @@ export async function updateLegStatus(
     fields.push('estimated_at = $' + idx++);
     values.push(input.estimatedAt);
   }
+  // D18: who cancelled the leg — an agent or the company.
+  const cancelledByType = actor.roles?.includes('agent') ? 'agent' : 'company';
   if (status === 'cancelled') {
     fields.push('cancel_reason = $' + idx++);
     values.push(input.cancelReason);
+    fields.push('cancelled_by = $' + idx++);
+    values.push(actor.userId || null);
+    fields.push('cancelled_by_type = $' + idx++);
+    values.push(cancelledByType);
+    fields.push('cancelled_at = NOW()');
     fields.push('pre_delay_status = NULL');
   }
 
@@ -1013,6 +1079,44 @@ export async function updateLegStatus(
   }
 
   if (status === 'cancelled') {
+    // D18: keep the cancelled assignments in the leg history before freeing
+    // the bus and drivers.
+    for (const rawAssignment of assignments) {
+      const a: any = rawAssignment;
+      await recordAssignmentHistory({
+        tenantId,
+        legId,
+        assignmentId: a.id ?? null,
+        action: 'cancelled',
+        busId: a.busId ?? null,
+        driverId: a.driverId ?? null,
+        secondDriverId: a.secondDriverId ?? null,
+        partnerVehicleId: a.partnerVehicleId ?? null,
+        partnerDriverId: a.partnerDriverId ?? null,
+        reason: input.cancelReason ?? null,
+        actorId: actor.userId || null,
+        snapshot: {
+          legCode: leg.leg_code,
+          legDate: String(leg.leg_date || '').slice(0, 10),
+          departureTime: leg.departure_time,
+          origin: leg.origin,
+          destination: leg.destination,
+          cancelledByType,
+          old: {
+            busId: a.busId ?? null,
+            busPlate: a.partnerVehicleId ? a.plateNumber ?? null : a.plateNumber ?? null,
+            driverId: a.driverId ?? null,
+            driverName: a.driverName ?? null,
+            secondDriverId: a.secondDriverId ?? null,
+            secondDriverName: a.secondDriverName ?? null,
+            partnerVehicleId: a.partnerVehicleId ?? null,
+            partnerDriverId: a.partnerDriverId ?? null,
+            partnerDriverName: a.partnerDriverName ?? null,
+          },
+          new: null,
+        },
+      });
+    }
     // A cancelled leg must not hold a bus or driver.
     await query('DELETE FROM trip_leg_assignments WHERE trip_leg_id = $1 AND tenant_id = $2', [
       legId,
@@ -1443,6 +1547,53 @@ export async function updateLegFlight(
 export async function listLegAssignments(tenantId: string, legId: string) {
   const leg = await getLegRow(tenantId, legId);
   return { leg: mapLeg(leg), assignments: (leg.assignment_json || []).map(mapAssignment) };
+}
+
+/** D18: assignment + change-request history for one leg, newest first. */
+export async function getLegAssignmentHistory(tenantId: string, legId: string) {
+  const rows = await query<any>(
+    `SELECT h.*,
+            b.plate_number AS bus_plate,
+            du.name AS driver_name,
+            sd.name AS second_driver_name,
+            pv.plate_number AS partner_plate,
+            pd.name AS partner_driver_name,
+            pc.name AS partner_company_name,
+            au.name AS actor_name
+       FROM trip_leg_assignment_history h
+       LEFT JOIN buses b ON b.id = h.bus_id AND b.tenant_id = h.tenant_id
+       LEFT JOIN users du ON du.id = h.driver_id
+       LEFT JOIN users sd ON sd.id = h.second_driver_id
+       LEFT JOIN partner_vehicles pv ON pv.id = h.partner_vehicle_id AND pv.tenant_id = h.tenant_id
+       LEFT JOIN partner_drivers pd ON pd.id = h.partner_driver_id AND pd.tenant_id = h.tenant_id
+       LEFT JOIN partner_companies pc ON pc.id = pd.partner_company_id AND pc.tenant_id = h.tenant_id
+       LEFT JOIN users au ON au.id = h.actor_id
+      WHERE h.tenant_id = $1 AND h.trip_leg_id = $2
+      ORDER BY h.created_at DESC`,
+    [tenantId, legId],
+  );
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    legId: r.trip_leg_id ?? legId,
+    assignmentId: r.assignment_id ?? null,
+    action: r.action,
+    busId: r.bus_id ?? null,
+    plateNumber: r.bus_plate ?? null,
+    driverId: r.driver_id ?? null,
+    driverName: r.driver_name ?? null,
+    secondDriverId: r.second_driver_id ?? null,
+    secondDriverName: r.second_driver_name ?? null,
+    partnerVehicleId: r.partner_vehicle_id ?? null,
+    partnerPlate: r.partner_plate ?? null,
+    partnerDriverId: r.partner_driver_id ?? null,
+    partnerDriverName: r.partner_driver_name ?? null,
+    partnerCompanyName: r.partner_company_name ?? null,
+    reason: r.reason ?? null,
+    actorId: r.actor_id ?? null,
+    actorName: r.actor_name ?? null,
+    snapshot: r.snapshot ?? null,
+    createdAt: r.created_at ?? null,
+  }));
 }
 
 export async function getTripLegAssignments(tenantId: string, tripId: string) {
@@ -2099,6 +2250,7 @@ async function loadDriverCheckData(
   leg: LegRow,
   driverIds: string[],
   excludeAssignmentId?: string,
+  ignoreLegOwnRows?: boolean,
 ): Promise<DriverCheckData> {
   const uniqueIds = Array.from(new Set(driverIds));
   const [drivers, leaves, legConflicts, tripConflicts, duplicates] = await Promise.all([
@@ -2127,7 +2279,7 @@ async function loadDriverCheckData(
     // Same-day leg assignments: used for the busy check and the travel-time
     // conflict check. trip_deleted_at preserves the old travel-check filter.
     query<any>(
-      `SELECT a.driver_id, tl.id, tl.leg_code, tl.origin, tl.destination,
+      `SELECT a.driver_id, a.second_driver_id, tl.id, tl.leg_code, tl.origin, tl.destination,
               tl.departure_time, tl.arrival_time,
               tl.origin_location_id, tl.destination_location_id, tl.leg_date,
               t.trip_number, t.trip_title, t.deleted_at AS trip_deleted_at,
@@ -2136,7 +2288,8 @@ async function loadDriverCheckData(
          JOIN trip_legs tl ON tl.id = a.trip_leg_id
          JOIN trips t ON t.id = tl.trip_id
          LEFT JOIN buses b ON b.id = a.bus_id
-        WHERE a.driver_id = ANY($1::uuid[]) AND tl.tenant_id = $2
+        WHERE (a.driver_id = ANY($1::uuid[]) OR a.second_driver_id = ANY($1::uuid[]))
+          AND tl.tenant_id = $2
           AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
           AND tl.leg_date = $3
           AND tl.status NOT IN ('completed', 'cancelled')
@@ -2155,13 +2308,15 @@ async function loadDriverCheckData(
       [tenantId, uniqueIds, leg.leg_date, leg.id],
     ),
     query<any>(
-      `SELECT a.driver_id, a.id, b.plate_number
+      `SELECT a.driver_id, a.second_driver_id, a.id, b.plate_number
          FROM trip_leg_assignments a
-         JOIN buses b ON b.id = a.bus_id
-        WHERE a.trip_leg_id = $1 AND a.driver_id = ANY($2::uuid[])
+         LEFT JOIN buses b ON b.id = a.bus_id
+        WHERE a.trip_leg_id = $1
+          AND (a.driver_id = ANY($2::uuid[]) OR a.second_driver_id = ANY($2::uuid[]))
           AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
-          AND ($3::uuid IS NULL OR a.id <> $3)`,
-      [leg.id, uniqueIds, excludeAssignmentId || null],
+          AND ($3::uuid IS NULL OR a.id <> $3)
+          AND ($4::boolean IS NOT TRUE OR a.partner_vehicle_id IS NOT NULL)`,
+      [leg.id, uniqueIds, excludeAssignmentId || null, Boolean(ignoreLegOwnRows)],
     ),
   ]);
 
@@ -2235,16 +2390,22 @@ function assertDriversAssignableFromData(
   settings: { maxDrivingHoursPerDay: number; minRestHours: number; drivingRestOverridePolicy?: 'block' | 'allow_with_reason' },
   travel: TravelResolver,
   overrideReason?: string,
+  roleLabel: 'Driver' | 'Second driver' = 'Driver',
 ) {
+  const isOnAssignment = (row: any, id: string) => row.driver_id === id || row.second_driver_id === id;
   for (const driverId of driverIds) {
     const driver = data.drivers.find((d) => d.id === driverId);
-    if (!driver) throw new NotFoundError('Driver not found');
+    if (!driver) throw new NotFoundError(roleLabel === 'Driver' ? 'Driver not found' : `${roleLabel} not found`);
+
+    if (roleLabel === 'Second driver' && !driver.has_driver_role) {
+      throw new ConflictError(`Second driver ${driver.name} is not an active driver`);
+    }
 
     const driverMedical = medicalFitnessStatus(
       driver.medical_fitness_expiry ? String(driver.medical_fitness_expiry).slice(0, 10) : null,
     );
     if (driverMedical.status === 'expired') {
-      throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${driverMedical.label}`);
+      throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — ${driverMedical.label}`);
     }
 
     // getDriverAvailability only lists users with the driver role; keep the
@@ -2253,13 +2414,13 @@ function assertDriversAssignableFromData(
       const leave = data.leaves.find((l) => l.user_id === driverId);
       if (leave) {
         throw new ConflictError(
-          `Driver ${driver.name} is on leave: Approved ${leave.leave_type} leave (${leave.start_date} → ${leave.end_date})`,
+          `${roleLabel} ${driver.name} is on leave: Approved ${leave.leave_type} leave (${leave.start_date} → ${leave.end_date})`,
         );
       }
 
       const legConflict = data.legConflicts.find(
         (c) =>
-          c.driver_id === driverId &&
+          isOnAssignment(c, driverId) &&
           intervalsOverlap(
             leg.departure_time || undefined,
             leg.arrival_time || undefined,
@@ -2271,7 +2432,7 @@ function assertDriversAssignableFromData(
         const conflictingLeg =
           `${legConflict.trip_number || 'Trip'} · ${legConflict.leg_code || 'Leg'} — ` +
           `${legConflict.origin} → ${legConflict.destination}`;
-        throw new ConflictError(`Driver ${driver.name} is already assigned: ${conflictingLeg}`);
+        throw new ConflictError(`${roleLabel} ${driver.name} is already assigned: ${conflictingLeg}`);
       }
 
       const tripConflict = data.tripConflicts.find(
@@ -2287,22 +2448,26 @@ function assertDriversAssignableFromData(
       if (tripConflict) {
         const conflictingLeg =
           `${tripConflict.trip_number || 'Trip'} — ${tripConflict.origin || 'Trip'} → ${tripConflict.destination || ''}`.trim();
-        throw new ConflictError(`Driver ${driver.name} is already assigned: ${conflictingLeg}`);
+        throw new ConflictError(`${roleLabel} ${driver.name} is already assigned: ${conflictingLeg}`);
       }
 
       const license = licenseStatus(driver.license_expiry);
       if (license.status === 'expired') {
-        throw new ConflictError(`Driver ${driver.name} cannot be assigned — ${license.label}`);
+        throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — ${license.label}`);
       }
     }
 
-    const duplicate = data.duplicates.find((d) => d.driver_id === driverId);
+    const duplicate = data.duplicates.find((d) => isOnAssignment(d, driverId));
     if (duplicate) {
-      throw new ConflictError(`Driver is already assigned to bus ${duplicate.plate_number} on this leg`);
+      throw new ConflictError(
+        roleLabel === 'Driver'
+          ? `Driver is already assigned to bus ${duplicate.plate_number} on this leg`
+          : `Second driver ${driver.name} is already assigned to bus ${duplicate.plate_number} on this leg`,
+      );
     }
 
     const existingAssignments = data.legConflicts.filter(
-      (c) => c.driver_id === driverId && !c.trip_deleted_at,
+      (c) => isOnAssignment(c, driverId) && !c.trip_deleted_at,
     );
     for (const other of existingAssignments) {
       const travelMinutes = travel(
@@ -2322,7 +2487,7 @@ function assertDriversAssignableFromData(
         )
       ) {
         throw new ConflictError(
-          `Driver is already on leg ${other.trip_number} (${other.trip_title}) ` +
+          `${roleLabel} is already on leg ${other.trip_number} (${other.trip_title}) ` +
           `which ends too close to this leg's pickup (${travelMinutes ?? 0} min travel from its destination).`,
         );
       }
@@ -2342,9 +2507,11 @@ async function assertDriverAssignable(
   driverId: string,
   excludeAssignmentId?: string,
   drivingRestOverrideReason?: string,
+  roleLabel: 'Driver' | 'Second driver' = 'Driver',
+  ignoreLegOwnRows?: boolean,
 ) {
   const [data, settings] = await Promise.all([
-    loadDriverCheckData(tenantId, leg, [driverId], excludeAssignmentId),
+    loadDriverCheckData(tenantId, leg, [driverId], excludeAssignmentId, ignoreLegOwnRows),
     getTripSettings(tenantId),
   ]);
   const travel = await buildTravelResolver(tenantId, leg, data.legConflicts);
@@ -2355,6 +2522,7 @@ async function assertDriverAssignable(
     settings,
     travel,
     drivingRestOverrideReason,
+    roleLabel,
   );
   return data.drivers.find((d) => d.id === driverId) || null;
 }
@@ -2501,24 +2669,39 @@ export async function addLegAssignment(
   );
   if (duplicate) throw new ConflictError(`Bus ${bus.plate_number} is already assigned to this leg`);
 
+  let primaryDriver: any = null;
   if (input.driverId) {
-    await assertDriverAssignable(tenantId, leg, input.driverId, undefined, input.overrideReason ?? undefined);
+    primaryDriver = await assertDriverAssignable(tenantId, leg, input.driverId, undefined, input.overrideReason ?? undefined);
+  }
+  if (input.secondDriverId && input.secondDriverId === input.driverId) {
+    throw new ValidationError([{
+      field: 'secondDriverId',
+      message: 'The second driver must be a different person from the primary driver',
+    }]);
+  }
+  let secondDriver: any = null;
+  if (input.secondDriverId) {
+    secondDriver = await assertDriverAssignable(
+      tenantId, leg, input.secondDriverId, undefined, input.overrideReason ?? undefined, 'Second driver',
+    );
   }
 
   const tripSettings = await getTripSettings(tenantId);
   const approvalRequired = Boolean(tripSettings.assignmentApprovalRequired);
+  const changeReason = input.changeReason?.trim() || null;
   const assignmentId = uuid();
+  const approvalStatus = approvalRequired ? 'proposed' : 'approved';
   if (approvalRequired) {
     await query(
-      `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, notes, approval_status, proposed_by, proposed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, NOW())`,
-      [assignmentId, tenantId, legId, input.busId, input.driverId || null, input.notes || null, actor?.userId ?? null],
+      `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, second_driver_id, notes, change_reason, approval_status, proposed_by, proposed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'proposed', $9, NOW())`,
+      [assignmentId, tenantId, legId, input.busId, input.driverId || null, input.secondDriverId || null, input.notes || null, changeReason, actor?.userId ?? null],
     );
   } else {
     await query(
-      `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, notes, approval_status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'approved')`,
-      [assignmentId, tenantId, legId, input.busId, input.driverId || null, input.notes || null],
+      `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, second_driver_id, notes, change_reason, approval_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'approved')`,
+      [assignmentId, tenantId, legId, input.busId, input.driverId || null, input.secondDriverId || null, input.notes || null, changeReason],
     );
   }
   // D27: any assignment write invalidates a previous receipt on this leg.
@@ -2528,6 +2711,38 @@ export async function addLegAssignment(
       WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_received_at IS NOT NULL`,
     [legId, tenantId],
   );
+
+  // D18: record the lifecycle event (assigned or proposed).
+  await recordAssignmentHistory({
+    tenantId,
+    legId,
+    assignmentId,
+    action: approvalRequired ? 'proposed' : 'assigned',
+    busId: input.busId,
+    driverId: input.driverId || null,
+    secondDriverId: input.secondDriverId || null,
+    reason: changeReason,
+    actorId: actor?.userId ?? null,
+    snapshot: {
+      legCode: leg.leg_code,
+      legDate: String(leg.leg_date || '').slice(0, 10),
+      departureTime: leg.departure_time,
+      origin: leg.origin,
+      destination: leg.destination,
+      approvalStatus,
+      busPlate: bus.plate_number,
+      driverId: input.driverId || null,
+      driverName: primaryDriver?.name ?? null,
+      secondDriverId: input.secondDriverId || null,
+      secondDriverName: secondDriver?.name ?? null,
+    },
+  });
+
+  // D21: record skipped higher-turn drivers for the chosen primary driver.
+  if (input.driverId) {
+    await autoRecordTurnSkips(tenantId, legId, [input.driverId], actor?.userId ?? null, input.turnSkipReason);
+  }
+
   await syncTripRollup(tenantId, leg.trip_id);
   await syncLegAssignmentStatus(tenantId, legId, actor);
 
@@ -2539,7 +2754,7 @@ export async function addLegAssignment(
       resource: 'trip_leg',
       resourceId: legId,
       oldValue: null,
-      newValue: { assignmentId, busId: input.busId, driverId: input.driverId || null },
+      newValue: { assignmentId, busId: input.busId, driverId: input.driverId || null, secondDriverId: input.secondDriverId || null },
       ipAddress: null,
       userAgent: null,
     });
@@ -2580,6 +2795,30 @@ export async function assignLegSlots(
   const totalVehicles = input.slots.length + partnerAssignments.length;
   const reqs = legVehicleRequirements(leg);
 
+  // D18: replacing an existing active own-fleet assignment (bus, driver or
+  // second driver) requires a reason. First assignments need no reason.
+  const priorOwn = (leg.assignment_json || [])
+    .map(mapAssignment)
+    .filter((a) => {
+      const status = a.approvalStatus ?? 'approved';
+      return !a.isPartner && status !== 'rejected' && status !== 'withdrawn';
+    });
+  const changeReason = input.changeReason?.trim() || null;
+  const secondOf = (slot: any) => (slot.secondDriverId ? String(slot.secondDriverId) : null);
+  const sameAsPrior = priorOwn.length === input.slots.length
+    && input.slots.every((slot: any) => {
+      const old = priorOwn.find((o) => o.busId === slot.busId);
+      return !!old
+        && (old.driverId || null) === (slot.driverId || null)
+        && (old.secondDriverId || null) === secondOf(slot);
+    });
+  if (priorOwn.length > 0 && !sameAsPrior && !changeReason) {
+    throw new ValidationError([{
+      field: 'changeReason',
+      message: 'A reason is required to replace a bus or driver',
+    }]);
+  }
+
   const required = Number(leg.required_vehicle_count ?? leg.trip_vehicles_required ?? 1);
   if (reqs.length === 0 && totalVehicles < required && !input.overrideReason) {
     throw new ConflictError(
@@ -2590,6 +2829,9 @@ export async function assignLegSlots(
   // Collect all bus and driver IDs up front for validation.
   const busIds = input.slots.map((s: { busId: string }) => s.busId);
   const driverIds = input.slots.map((s: { driverId: string }) => s.driverId);
+  const secondDriverIds = input.slots
+    .map((s: { secondDriverId?: string | null }) => s.secondDriverId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
   // No duplicate buses across slots.
   const uniqueBuses = new Set(busIds);
@@ -2597,9 +2839,20 @@ export async function assignLegSlots(
     throw new ConflictError('The same bus cannot be assigned to two slots on one leg');
   }
 
-  // No duplicate drivers across slots.
-  const uniqueDrivers = new Set(driverIds);
-  if (uniqueDrivers.size !== driverIds.length) {
+  // D20: the second driver on a slot must differ from its primary driver.
+  for (const slot of input.slots) {
+    if (slot.secondDriverId && slot.secondDriverId === slot.driverId) {
+      throw new ValidationError([{
+        field: 'secondDriverId',
+        message: 'The second driver must be a different person from the primary driver',
+      }]);
+    }
+  }
+
+  // No duplicate drivers across slots (primary or second driver).
+  const allSlotDriverIds = [...driverIds, ...secondDriverIds];
+  const uniqueDrivers = new Set(allSlotDriverIds);
+  if (uniqueDrivers.size !== allSlotDriverIds.length) {
     throw new ConflictError('The same driver cannot be assigned to two slots on one leg');
   }
 
@@ -2622,7 +2875,7 @@ export async function assignLegSlots(
       [busIds, tenantId, todayIso()],
     ),
     getTripSettings(tenantId),
-    loadDriverCheckData(tenantId, leg, driverIds),
+    loadDriverCheckData(tenantId, leg, allSlotDriverIds, undefined, true),
     query<any>(
       `SELECT a.bus_id, b.plate_number, b.vehicle_type, tl.id AS leg_id, tl.leg_code, tl.leg_date,
               tl.departure_time, tl.arrival_time,
@@ -2708,6 +2961,28 @@ export async function assignLegSlots(
     input.overrideReason,
   );
 
+  // D20: second drivers are checked exactly like the first driver.
+  for (const secondId of secondDriverIds) {
+    const second = driverData.drivers.find((d: any) => d.id === secondId);
+    if (!second || !second.has_driver_role) {
+      throw new ValidationError([{
+        field: 'secondDriverId',
+        message: 'Second driver must be an active driver in this company',
+      }]);
+    }
+  }
+  if (secondDriverIds.length > 0) {
+    assertDriversAssignableFromData(
+      leg,
+      secondDriverIds,
+      driverData,
+      tripSettings,
+      travel,
+      input.overrideReason,
+      'Second driver',
+    );
+  }
+
   // Check bus conflicts against other legs in the time window (travel-time aware).
   for (const other of otherLegs) {
     const slotBus = input.slots.find((s) => s.busId === other.bus_id);
@@ -2737,6 +3012,9 @@ export async function assignLegSlots(
   // in a single round-trip instead. B30: partner rows (partner_vehicle_id set,
   // bus_id NULL) are preserved — only non-partner rows not in the new set are
   // removed.
+  const slotAssignmentIds: string[] = [];
+  const approvalRequired = Boolean((tripSettings as any)?.assignmentApprovalRequired);
+
   await transaction(async (client) => {
     if (input.slots.length === 0) {
       // B30: no own-fleet slots submitted (e.g. every own-fleet bus was removed
@@ -2755,26 +3033,28 @@ export async function assignLegSlots(
       );
       return;
     }
-    const approvalRequired = Boolean((tripSettings as any)?.assignmentApprovalRequired);
     const values: any[] = [legId, tenantId, busIds];
     const rows: string[] = [];
     for (const slot of input.slots) {
       const assignmentId = uuid();
+      slotAssignmentIds.push(assignmentId);
       const bus = buses.find((b: any) => b.id === slot.busId);
       const base = values.length;
       rows.push(
-        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, ` +
-        `$${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}` +
-        `${approvalRequired ? `, 'proposed', $${base + 7}, $${base + 8}` : ''})`,
+        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, ` +
+        `$${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}` +
+        `${approvalRequired ? `, 'proposed', $${base + 8}, $${base + 9}` : ''})`,
       );
       values.push(
         assignmentId, tenantId, legId, slot.busId, slot.driverId,
+        secondOf(slot),
         bus?.capacity_seated ?? null,
         actor?.userId ?? null,
         new Date().toISOString(),
         null,
         slot.capacityOverrideReason ?? input.overrideReason ?? null,
         slot.notes || null,
+        changeReason,
       );
     }
     const approvalColumns = approvalRequired
@@ -2799,16 +3079,18 @@ export async function assignLegSlots(
            driver_received_at = NULL,`;
     await client.query(
       `WITH upserted AS (
-         INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes${approvalColumns ? `, ${approvalColumns}` : ''})
+         INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, second_driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes, change_reason${approvalColumns ? `, ${approvalColumns}` : ''})
          VALUES ${rows.join(', ')}
          ON CONFLICT (trip_leg_id, bus_id) DO UPDATE SET
            driver_id = EXCLUDED.driver_id,
+           second_driver_id = EXCLUDED.second_driver_id,
            seats = EXCLUDED.seats,
            assigned_by = EXCLUDED.assigned_by,
            assigned_at = EXCLUDED.assigned_at,
            notified_at = EXCLUDED.notified_at,
            capacity_override_reason = EXCLUDED.capacity_override_reason,
            notes = EXCLUDED.notes,
+           change_reason = EXCLUDED.change_reason,
            ${approvalStateUpdate}
            partner_company_id = NULL,
            partner_vehicle_id = NULL,
@@ -2831,6 +3113,82 @@ export async function assignLegSlots(
       values,
     );
   });
+
+  // D18: record one history row per changed/created own-fleet assignment.
+  const driverNameOf = (id?: string | null) =>
+    id ? (driverData.drivers.find((d: any) => d.id === id)?.name ?? null) : null;
+  const busPlateOf = (id?: string | null) =>
+    id ? (buses.find((b: any) => b.id === id)?.plate_number ?? null) : null;
+  const priorSnapshot = (a: any) => ({
+    busId: a.busId ?? null,
+    busPlate: a.plateNumber ?? null,
+    driverId: a.driverId ?? null,
+    driverName: a.driverName ?? null,
+    secondDriverId: a.secondDriverId ?? null,
+    secondDriverName: a.secondDriverName ?? null,
+  });
+  const legSnapshotBase = {
+    legCode: leg.leg_code,
+    legDate: String(leg.leg_date || '').slice(0, 10),
+    departureTime: leg.departure_time,
+    origin: leg.origin,
+    destination: leg.destination,
+    approvalStatus: approvalRequired ? 'proposed' : 'approved',
+  };
+  if (input.slots.length === 0) {
+    for (const old of priorOwn) {
+      await recordAssignmentHistory({
+        tenantId, legId, assignmentId: old.id, action: 'removed',
+        busId: old.busId, driverId: old.driverId, secondDriverId: old.secondDriverId,
+        reason: changeReason, actorId: actor?.userId ?? null,
+        snapshot: { ...legSnapshotBase, old: priorSnapshot(old), new: null },
+      });
+    }
+  } else {
+    for (let i = 0; i < input.slots.length; i += 1) {
+      const slot = input.slots[i] as any;
+      const old = priorOwn.find((o) => o.busId === slot.busId) || null;
+      const newSecond = secondOf(slot);
+      const driverChanged = !old
+        || (old.driverId || null) !== (slot.driverId || null)
+        || (old.secondDriverId || null) !== newSecond;
+      const replaced = priorOwn.length > 0 && driverChanged;
+      const action = replaced ? 'replaced' : (approvalRequired ? 'proposed' : 'assigned');
+      const oldValues = old
+        ? priorSnapshot(old)
+        : (priorOwn.length > 0 ? { ...priorSnapshot(priorOwn[0]), previous: priorOwn.map(priorSnapshot) } : null);
+      const newValues = {
+        busId: slot.busId,
+        busPlate: busPlateOf(slot.busId),
+        driverId: slot.driverId || null,
+        driverName: driverNameOf(slot.driverId),
+        secondDriverId: newSecond,
+        secondDriverName: driverNameOf(newSecond),
+      };
+      await recordAssignmentHistory({
+        tenantId,
+        legId,
+        assignmentId: slotAssignmentIds[i] ?? null,
+        action,
+        busId: slot.busId,
+        driverId: slot.driverId || null,
+        secondDriverId: newSecond,
+        reason: changeReason,
+        actorId: actor?.userId ?? null,
+        snapshot: { ...legSnapshotBase, old: oldValues, new: newValues },
+      });
+    }
+    const newBusIds = new Set(input.slots.map((s: any) => s.busId));
+    for (const old of priorOwn) {
+      if (old.busId && newBusIds.has(old.busId)) continue;
+      await recordAssignmentHistory({
+        tenantId, legId, assignmentId: old.id, action: 'removed',
+        busId: old.busId, driverId: old.driverId, secondDriverId: old.secondDriverId,
+        reason: changeReason, actorId: actor?.userId ?? null,
+        snapshot: { ...legSnapshotBase, old: priorSnapshot(old), new: null },
+      });
+    }
+  }
 
   // B10: never call pool-based status/roll-up helpers from inside the
   // lock-holding assignment transaction. They are safe now that it committed.
@@ -2920,8 +3278,38 @@ export async function assignLegSlots(
         resourceId: updated.id,
       }));
     }
+    // D20: the second driver is notified too.
+    if (a.secondDriverId && (a.approvalStatus ?? 'approved') === 'approved') {
+      postWrites.push(createNotification({
+        tenantId,
+        userId: a.secondDriverId,
+        type: 'trip_assigned',
+        title: `Trip assigned: ${updated.legCode || legId.slice(0, 8)}`,
+        message: `Pickup ${updated.origin} → ${updated.destination} at ${updated.departureTime ? updated.departureTime.slice(0, 5) : '—'}. ${updated.passengerCount > 0 ? updated.passengerCount : 0} pax${updated.groupLeader ? ` · Group: ${updated.groupLeader}` : ''}.`,
+        data: {
+          legId: updated.id,
+          legCode: updated.legCode,
+          tripId: updated.tripId,
+          pickupTime: updated.departureTime,
+          origin: updated.origin,
+          destination: updated.destination,
+          pax: updated.passengerCount,
+          groupLeader: updated.groupLeader || null,
+          bus: a.plateNumber,
+          driver: a.driverName,
+          secondDriver: true,
+        },
+        resource: 'trip_leg',
+        resourceId: updated.id,
+      }));
+    }
   }
   await Promise.all(postWrites);
+
+  // D21: record skipped higher-turn drivers for the chosen primary drivers.
+  if (driverIds.length > 0) {
+    await autoRecordTurnSkips(tenantId, legId, driverIds, actor?.userId ?? null, input.turnSkipReason);
+  }
 
   return { leg: updated, warnings: updated.warnings, slots: input.slots.length };
 }
@@ -2946,12 +3334,16 @@ export async function assignTripLegsBulk(
             COALESCE((
               SELECT json_agg(json_build_object(
                 'vehicleType', COALESCE(b.vehicle_type, pv.vehicle_type),
-                'approvalStatus', COALESCE(a2.approval_status, 'approved')
+                'approvalStatus', COALESCE(a2.approval_status, 'approved'),
+                'busId', a2.bus_id,
+                'driverId', a2.driver_id,
+                'secondDriverId', a2.second_driver_id
               ))
                 FROM trip_leg_assignments a2
                 LEFT JOIN buses b ON b.id = a2.bus_id
                 LEFT JOIN partner_vehicles pv ON pv.id = a2.partner_vehicle_id AND pv.tenant_id = a2.tenant_id
                WHERE a2.trip_leg_id = tl.id AND a2.tenant_id = tl.tenant_id
+                 AND COALESCE(a2.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
             ), '[]'::json) AS existing_assignments,
             t.closing_status AS trip_closing_status
        FROM trip_legs tl
@@ -2966,6 +3358,34 @@ export async function assignTripLegsBulk(
   }
   if (legs.length !== input.legIds.length) {
     throw new NotFoundError('One or more legs not found, already completed/cancelled, or not in this trip');
+  }
+
+  // D18: replacing an already-assigned active slot on any selected leg
+  // requires a change reason. Legs without a prior active assignment are fine.
+  const bulkSecondDriverId = input.secondDriverId || null;
+  if (input.driverId && bulkSecondDriverId && input.driverId === bulkSecondDriverId) {
+    throw new ValidationError([{
+      field: 'secondDriverId',
+      message: 'The second driver must be a different person from the primary driver',
+    }]);
+  }
+  const bulkChangeReason = input.changeReason?.trim() || null;
+  const changedLegs = legs.filter((l: any) => {
+    const prior = parseJsonArray(l.existing_assignments).filter((a: any) => {
+      const st = a?.approvalStatus ?? a?.approval_status ?? 'approved';
+      return st !== 'rejected' && st !== 'withdrawn';
+    }).filter((a: any) => a?.busId || a?.driverId);
+    if (prior.length === 0) return false;
+    return !(prior.length === 1
+      && prior[0].busId === input.busId
+      && prior[0].driverId === input.driverId
+      && (prior[0].secondDriverId ?? null) === bulkSecondDriverId);
+  });
+  if (changedLegs.length > 0 && !bulkChangeReason) {
+    throw new ValidationError([{
+      field: 'changeReason',
+      message: 'A reason is required to replace a bus or driver',
+    }]);
   }
 
   // Validate bus exists and is active.
@@ -2993,6 +3413,27 @@ export async function assignTripLegsBulk(
     [input.driverId, tenantId],
   );
   if (!driver) throw new NotFoundError('Driver not found or inactive');
+
+  // D20: optional second driver, validated like the primary driver.
+  let bulkSecondDriver: any = null;
+  if (bulkSecondDriverId) {
+    bulkSecondDriver = await queryOne<any>(
+      `SELECT u.id, u.name,
+              EXISTS (
+                SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+                 WHERE ur.user_id = u.id AND r.name = 'driver'
+              ) AS has_driver_role
+         FROM users u
+        WHERE u.id = $1 AND u.tenant_id = $2 AND u.is_active = true`,
+      [bulkSecondDriverId, tenantId],
+    );
+    if (!bulkSecondDriver || !bulkSecondDriver.has_driver_role) {
+      throw new ValidationError([{
+        field: 'secondDriverId',
+        message: 'Second driver must be an active driver in this company',
+      }]);
+    }
+  }
 
   // Capacity rule (same as single-leg assignment): one bus must seat every
   // passenger on each leg unless an override reason is supplied.
@@ -3070,49 +3511,61 @@ export async function assignTripLegsBulk(
       continue;
     }
 
-    // Check driver conflicts on this leg's date/time.
-    const driverConflicts = await query<any>(
-      `SELECT tl.id AS leg_id, tl.leg_code
-         FROM trip_leg_assignments a
-         JOIN trip_legs tl ON tl.id = a.trip_leg_id
-        WHERE a.driver_id = $1 AND tl.tenant_id = $2
-          AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
-          AND tl.leg_date = $3
-          AND tl.status NOT IN ('completed', 'cancelled')
-          AND tl.departure_time IS NOT NULL
-          AND tl.arrival_time IS NOT NULL
-          AND tl.departure_time < $4
-          AND $5 < tl.arrival_time`,
-      [input.driverId, tenantId, leg.leg_date, leg.arrival_time ?? '23:59:59', leg.departure_time ?? '00:00:00'],
-    );
-    if (driverConflicts.length > 0) {
+    // Check driver conflicts on this leg's date/time (primary and, when set,
+    // the second driver are checked the same way).
+    const driverCandidates: Array<{ id: string; label: 'Driver' | 'Second driver' }> = [
+      { id: input.driverId, label: 'Driver' },
+    ];
+    if (bulkSecondDriverId) driverCandidates.push({ id: bulkSecondDriverId, label: 'Second driver' });
+    let driverBlockedReason: string | null = null;
+    for (const candidate of driverCandidates) {
+      const driverConflicts = await query<any>(
+        `SELECT tl.id AS leg_id, tl.leg_code
+           FROM trip_leg_assignments a
+           JOIN trip_legs tl ON tl.id = a.trip_leg_id
+          WHERE (a.driver_id = $1 OR a.second_driver_id = $1) AND tl.tenant_id = $2
+            AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
+            AND tl.leg_date = $3
+            AND tl.status NOT IN ('completed', 'cancelled')
+            AND tl.departure_time IS NOT NULL
+            AND tl.arrival_time IS NOT NULL
+            AND tl.departure_time < $4
+            AND $5 < tl.arrival_time`,
+        [candidate.id, tenantId, leg.leg_date, leg.arrival_time ?? '23:59:59', leg.departure_time ?? '00:00:00'],
+      );
+      if (driverConflicts.length > 0) {
+        driverBlockedReason = `${candidate.label} already on leg ${driverConflicts[0].leg_code}`;
+        break;
+      }
+
+      // Apply the company driving/rest policy to this candidate. A violation is a
+      // per-leg skip in bulk mode; an override reason is still audited on insert.
+      const existingForRest = await query<DrivingRestWindow>(
+        `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
+           FROM trip_leg_assignments a
+           JOIN trip_legs tl ON tl.id = a.trip_leg_id
+          WHERE (a.driver_id = $1 OR a.second_driver_id = $1) AND tl.tenant_id = $2
+            AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
+            AND tl.leg_date = $3 AND tl.id <> $4
+            AND tl.status NOT IN ('completed', 'cancelled')`,
+        [candidate.id, tenantId, leg.leg_date, leg.id],
+      );
+      try {
+        const restViolations = evaluateDrivingRestCandidate(leg, existingForRest, drivingRestSettings);
+        assertDrivingRestPolicy(drivingRestSettings, restViolations, input.overrideReason);
+      } catch (err) {
+        if (!(err instanceof ConflictError)) throw err;
+        driverBlockedReason = err.message;
+        break;
+      }
+    }
+    if (driverBlockedReason) {
       results.push({
         legId: leg.id,
         legCode: leg.leg_code,
         status: 'skipped',
-        reason: `Driver already on leg ${driverConflicts[0].leg_code}`,
+        reason: driverBlockedReason,
       });
-      continue;
-    }
-
-    // Apply the company driving/rest policy to this candidate. A violation is a
-    // per-leg skip in bulk mode; an override reason is still audited on insert.
-    const existingForRest = await query<DrivingRestWindow>(
-      `SELECT tl.id, tl.leg_code, tl.departure_time, tl.arrival_time
-         FROM trip_leg_assignments a
-         JOIN trip_legs tl ON tl.id = a.trip_leg_id
-        WHERE a.driver_id = $1 AND tl.tenant_id = $2
-          AND COALESCE(a.approval_status, 'approved') NOT IN ('rejected', 'withdrawn')
-          AND tl.leg_date = $3 AND tl.id <> $4
-          AND tl.status NOT IN ('completed', 'cancelled')`,
-      [input.driverId, tenantId, leg.leg_date, leg.id],
-    );
-    try {
-      const restViolations = evaluateDrivingRestCandidate(leg, existingForRest, drivingRestSettings);
-      assertDrivingRestPolicy(drivingRestSettings, restViolations, input.overrideReason);
-    } catch (err) {
-      if (!(err instanceof ConflictError)) throw err;
-      results.push({ legId: leg.id, legCode: leg.leg_code, status: 'skipped', reason: err.message });
       continue;
     }
 
@@ -3159,27 +3612,30 @@ export async function assignTripLegsBulk(
     toAssign.push({ legId: leg.id });
   }
 
+  const bulkAssigned: Array<{ legId: string; assignmentId: string; leg: any }> = [];
   const result = await transaction(async (client) => {
     for (const { legId } of toAssign) {
       const assignmentId = uuid();
+      const assignedLeg = legs.find((l: any) => l.id === legId);
+      bulkAssigned.push({ legId, assignmentId, leg: assignedLeg });
       if (bulkApprovalRequired) {
         await client.query(
-          `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes, approval_status, proposed_by, proposed_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'proposed', $7, NOW())`,
+          `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, second_driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes, change_reason, approval_status, proposed_by, proposed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'proposed', $8, NOW())`,
           [
-            assignmentId, tenantId, legId, input.busId, input.driverId,
+            assignmentId, tenantId, legId, input.busId, input.driverId, bulkSecondDriverId,
             bus.capacity_seated, actor?.userId ?? null, new Date().toISOString(),
-            null, input.overrideReason || null, null,
+            null, input.overrideReason || null, null, bulkChangeReason,
           ],
         );
       } else {
         await client.query(
-          `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          `INSERT INTO trip_leg_assignments (id, tenant_id, trip_leg_id, bus_id, driver_id, second_driver_id, seats, assigned_by, assigned_at, notified_at, capacity_override_reason, notes, change_reason)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
           [
-            assignmentId, tenantId, legId, input.busId, input.driverId,
+            assignmentId, tenantId, legId, input.busId, input.driverId, bulkSecondDriverId,
             bus.capacity_seated, actor?.userId ?? null, new Date().toISOString(),
-            null, input.overrideReason || null, null,
+            null, input.overrideReason || null, null, bulkChangeReason,
           ],
         );
       }
@@ -3239,6 +3695,36 @@ export async function assignTripLegsBulk(
     }
   });
 
+  // D18: record the lifecycle history for each leg assigned in bulk.
+  for (const item of bulkAssigned) {
+    await recordAssignmentHistory({
+      tenantId,
+      legId: item.legId,
+      assignmentId: item.assignmentId,
+      action: bulkApprovalRequired ? 'proposed' : 'assigned',
+      busId: input.busId,
+      driverId: input.driverId,
+      secondDriverId: bulkSecondDriverId,
+      reason: bulkChangeReason,
+      actorId: actor?.userId ?? null,
+      snapshot: {
+        legCode: item.leg?.leg_code ?? null,
+        legDate: String(item.leg?.leg_date || '').slice(0, 10),
+        origin: item.leg?.origin ?? null,
+        destination: item.leg?.destination ?? null,
+        approvalStatus: bulkApprovalRequired ? 'proposed' : 'approved',
+        busPlate: bus.plate_number,
+        driverId: input.driverId,
+        driverName: driver.name ?? null,
+        secondDriverId: bulkSecondDriverId,
+        secondDriverName: bulkSecondDriver?.name ?? null,
+      },
+    });
+  }
+  for (const item of bulkAssigned) {
+    await autoRecordTurnSkips(tenantId, item.legId, [input.driverId], actor?.userId ?? null, input.turnSkipReason);
+  }
+
   // Notify the driver of each assigned leg (in-app + realtime). D17: when
   // approval is required the rows are proposals, so the driver waits for
   // approveAssignment() before being told.
@@ -3269,6 +3755,30 @@ export async function assignTripLegsBulk(
         resource: 'trip_leg',
         resourceId: leg.id,
       });
+      if (bulkSecondDriverId) {
+        await createNotification({
+          tenantId,
+          userId: bulkSecondDriverId,
+          type: 'trip_assigned',
+          title: `Trip assigned: ${leg.leg_code || leg.id.slice(0, 8)}`,
+          message: `Pickup ${leg.origin} → ${leg.destination} at ${leg.departure_time ? leg.departure_time.slice(0, 5) : '—'}. ${Number(leg.passenger_count || 0) > 0 ? Number(leg.passenger_count || 0) : 0} pax${leg.group_leader ? ` · Group: ${leg.group_leader}` : ''}.`,
+          data: {
+            legId: leg.id,
+            legCode: leg.leg_code,
+            tripId: leg.trip_id,
+            pickupTime: leg.departure_time,
+            origin: leg.origin,
+            destination: leg.destination,
+            pax: Number(leg.passenger_count || 0),
+            groupLeader: leg.group_leader || null,
+            bus: input.busId,
+            driver: input.driverId,
+            secondDriver: true,
+          },
+          resource: 'trip_leg',
+          resourceId: leg.id,
+        });
+      }
     }
   }
 
@@ -3301,13 +3811,38 @@ export async function updateLegAssignment(
 
   const busId = input.busId ?? existing.bus_id;
   const driverId = input.driverId !== undefined ? input.driverId : existing.driver_id;
+  const secondDriverId = input.secondDriverId !== undefined
+    ? (input.secondDriverId || null)
+    : (existing.second_driver_id ?? null);
+  const busChanged = input.busId !== undefined && input.busId !== existing.bus_id;
+  const primaryChanged = (input.driverId !== undefined) && ((input.driverId || null) !== (existing.driver_id || null));
+  const secondChanged = (input.secondDriverId !== undefined)
+    && ((input.secondDriverId || null) !== (existing.second_driver_id ?? null));
+  const existingStatus = String(existing.approval_status || 'approved');
+  const existingActive = existingStatus !== 'rejected' && existingStatus !== 'withdrawn';
+  const changeReason = input.changeReason?.trim() || null;
+  if (existingActive && (busChanged || primaryChanged || secondChanged) && !changeReason) {
+    throw new ValidationError([{
+      field: 'changeReason',
+      message: 'A reason is required to replace a bus or driver',
+    }]);
+  }
 
+  if (secondDriverId && input.driverId !== undefined && secondDriverId === (driverId || null)) {
+    throw new ValidationError([{
+      field: 'secondDriverId',
+      message: 'The second driver must be a different person from the primary driver',
+    }]);
+  }
+
+  let loadedBus: any = null;
   if (input.busId !== undefined) {
     const bus = await queryOne<any>(
       'SELECT id, plate_number, vehicle_type FROM buses WHERE id = $1 AND tenant_id = $2 AND is_active = true',
       [busId, tenantId],
     );
     if (!bus) throw new NotFoundError('Bus not found');
+    loadedBus = bus;
     const reqs = legVehicleRequirements(leg);
     if (reqs.length > 0) {
       const others = (leg.assignment_json || []).filter((a: any) => a.id !== assignmentId);
@@ -3322,42 +3857,101 @@ export async function updateLegAssignment(
     if (duplicate) throw new ConflictError(`Bus ${bus.plate_number} is already assigned to this leg`);
   }
 
+  let primaryDriverRow: any = null;
   if (input.driverId !== undefined && driverId) {
-    await assertDriverAssignable(tenantId, leg, driverId, assignmentId, input.overrideReason ?? undefined);
+    primaryDriverRow = await assertDriverAssignable(tenantId, leg, driverId, assignmentId, input.overrideReason ?? undefined);
+  }
+
+  let secondDriverRow: any = null;
+  if (secondDriverId && (input.secondDriverId !== undefined || primaryChanged)) {
+    if (secondDriverId === driverId) {
+      throw new ValidationError([{
+        field: 'secondDriverId',
+        message: 'The second driver must be a different person from the primary driver',
+      }]);
+    }
+    secondDriverRow = await assertDriverAssignable(
+      tenantId, leg, secondDriverId, assignmentId, input.overrideReason ?? undefined, 'Second driver',
+    );
   }
 
   const updateSettings = await getTripSettings(tenantId);
   const updateApprovalRequired = Boolean((updateSettings as any).assignmentApprovalRequired);
+  const nextNotes = input.notes !== undefined ? input.notes : existing.notes;
   if (updateApprovalRequired) {
     await query(
       `UPDATE trip_leg_assignments
-          SET bus_id = $1, driver_id = $2, notes = $3, updated_at = NOW(),
+          SET bus_id = $1, driver_id = $2, second_driver_id = $3, notes = $4, change_reason = $5, updated_at = NOW(),
               driver_received_at = NULL,
               approval_status = 'proposed',
-              proposed_by = $7,
+              proposed_by = $9,
               proposed_at = NOW(),
               approved_by = NULL,
               approved_at = NULL,
               rejected_by = NULL,
               rejected_reason = NULL,
               notified_at = NULL
-        WHERE id = $4 AND trip_leg_id = $5 AND tenant_id = $6`,
-      [busId, driverId || null, input.notes !== undefined ? input.notes : existing.notes, assignmentId, legId, tenantId, actor?.userId ?? null],
+        WHERE id = $6 AND trip_leg_id = $7 AND tenant_id = $8`,
+      [busId, driverId || null, secondDriverId, nextNotes, changeReason, assignmentId, legId, tenantId, actor?.userId ?? null],
     );
   } else {
     await query(
       `UPDATE trip_leg_assignments
-          SET bus_id = $1, driver_id = $2, notes = $3, updated_at = NOW(),
+          SET bus_id = $1, driver_id = $2, second_driver_id = $3, notes = $4, change_reason = $5, updated_at = NOW(),
               driver_received_at = NULL,
               approval_status = 'approved',
               proposed_by = NULL,
               proposed_at = NULL,
               rejected_by = NULL,
               rejected_reason = NULL
-        WHERE id = $4 AND trip_leg_id = $5 AND tenant_id = $6`,
-      [busId, driverId || null, input.notes !== undefined ? input.notes : existing.notes, assignmentId, legId, tenantId],
+        WHERE id = $6 AND trip_leg_id = $7 AND tenant_id = $8`,
+      [busId, driverId || null, secondDriverId, nextNotes, changeReason, assignmentId, legId, tenantId],
     );
   }
+
+  // D18: record the replacement (or updated/proposed event) in the leg history.
+  const existingMapped = (leg.assignment_json || []).map(mapAssignment).find((a) => a.id === assignmentId) || null;
+  const changed = busChanged || primaryChanged || secondChanged;
+  const primaryName = primaryDriverRow?.name ?? existingMapped?.driverName ?? null;
+  const secondName = secondDriverRow?.name ?? existingMapped?.secondDriverName ?? null;
+  await recordAssignmentHistory({
+    tenantId,
+    legId,
+    assignmentId,
+    action: changed ? 'replaced' : (updateApprovalRequired ? 'proposed' : 'assigned'),
+    busId,
+    driverId: driverId || null,
+    secondDriverId,
+    reason: changeReason,
+    actorId: actor?.userId ?? null,
+    snapshot: {
+      legCode: leg.leg_code,
+      legDate: String(leg.leg_date || '').slice(0, 10),
+      departureTime: leg.departure_time,
+      origin: leg.origin,
+      destination: leg.destination,
+      approvalStatus: updateApprovalRequired ? 'proposed' : 'approved',
+      old: {
+        busId: existing.bus_id,
+        busPlate: existingMapped?.plateNumber ?? null,
+        driverId: existing.driver_id,
+        driverName: existingMapped?.driverName ?? null,
+        secondDriverId: existing.second_driver_id ?? null,
+        secondDriverName: existingMapped?.secondDriverName ?? null,
+        notes: existing.notes ?? null,
+      },
+      new: {
+        busId,
+        busPlate: loadedBus?.plate_number ?? existingMapped?.plateNumber ?? null,
+        driverId: driverId || null,
+        driverName: primaryName,
+        secondDriverId,
+        secondDriverName: secondName,
+        notes: nextNotes ?? null,
+      },
+    },
+  });
+
   await syncTripRollup(tenantId, leg.trip_id);
   await syncLegAssignmentStatus(tenantId, legId, actor);
 
@@ -3368,8 +3962,19 @@ export async function updateLegAssignment(
       action: 'leg.assignment_updated',
       resource: 'trip_leg',
       resourceId: legId,
-      oldValue: { assignmentId, busId: existing.bus_id, driverId: existing.driver_id },
-      newValue: { assignmentId, busId, driverId: driverId || null },
+      oldValue: {
+        assignmentId,
+        busId: existing.bus_id,
+        driverId: existing.driver_id,
+        secondDriverId: existing.second_driver_id ?? null,
+      },
+      newValue: {
+        assignmentId,
+        busId,
+        driverId: driverId || null,
+        secondDriverId,
+        changeReason,
+      },
       ipAddress: null,
       userAgent: null,
     });
@@ -3502,10 +4107,14 @@ export async function getBusAvailability(
   const today = new Date().toISOString().slice(0, 10);
   const [buses, readiness, expiredDocs, maintenance, conflicting] = await Promise.all([
     query<any>(
-      `SELECT id, plate_number, make, model, vehicle_type, capacity_seated, status
-         FROM buses
-        WHERE tenant_id = $1 AND is_active = true
-        ORDER BY plate_number`,
+      `SELECT b.id, b.plate_number, b.make, b.model, b.vehicle_type, b.capacity_seated, b.status,
+              b.default_driver_id, b.default_second_driver_id,
+              dd.name AS default_driver_name, dsd.name AS default_second_driver_name
+         FROM buses b
+         LEFT JOIN users dd ON dd.id = b.default_driver_id AND dd.tenant_id = b.tenant_id
+         LEFT JOIN users dsd ON dsd.id = b.default_second_driver_id AND dsd.tenant_id = b.tenant_id
+        WHERE b.tenant_id = $1 AND b.is_active = true
+        ORDER BY b.plate_number`,
       [tenantId],
     ),
     // Latest readiness per bus.
@@ -3576,6 +4185,11 @@ export async function getBusAvailability(
       capacitySeated: Number(b.capacity_seated || 0),
       status,
       conflictingLeg: conflictByBus.get(b.id) || null,
+      // D20: default drivers auto-filled when this bus is chosen.
+      defaultDriverId: b.default_driver_id || null,
+      defaultSecondDriverId: b.default_second_driver_id || null,
+      defaultDriverName: b.default_driver_name || null,
+      defaultSecondDriverName: b.default_second_driver_name || null,
     };
   });
 }
@@ -3600,14 +4214,20 @@ export async function getDriverLegs(tenantId: string, driverId: string) {
             c.phone AS agent_phone,
             ol.pickup_point,
             b.plate_number as bus_plate,
+            a.driver_id AS primary_driver_id,
+            a.second_driver_id,
+            du.name AS primary_driver_name,
+            sd.name AS second_driver_name,
             a.driver_received_at
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
        LEFT JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN users du ON du.id = a.driver_id
+       LEFT JOIN users sd ON sd.id = a.second_driver_id
        LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
        LEFT JOIN locations ol ON ol.id = tl.origin_location_id
-      WHERE a.driver_id = $1 AND tl.tenant_id = $2
+      WHERE (a.driver_id = $1 OR a.second_driver_id = $1) AND tl.tenant_id = $2
         AND a.tenant_id = $2
         AND COALESCE(a.approval_status, 'approved') = 'approved'
         AND tl.leg_date >= $3 AND tl.leg_date <= $4
@@ -3616,33 +4236,39 @@ export async function getDriverLegs(tenantId: string, driverId: string) {
     [driverId, tenantId, today, tomorrow],
   );
 
-  return rows.map((r: any) => ({
-    legId: r.id,
-    tripId: r.trip_id,
-    legCode: r.leg_code,
-    legDate: r.leg_date,
-    departureTime: r.departure_time,
-    arrivalTime: r.arrival_time,
-    origin: r.origin,
-    destination: r.destination,
-    pickupPoint: r.pickup_point || null,
-    status: r.status,
-    paxPlanned: r.pax_planned,
-    paxActual: r.pax_actual,
-    flightNumber: r.flight_number,
-    flightAirline: r.flight_airline,
-    landingTime: r.landing_time,
-    delayReason: r.delay_reason,
-    estimatedAt: r.estimated_at,
-    preDelayStatus: r.pre_delay_status,
-    tripNumber: r.trip_number,
-    tripTitle: r.trip_title,
-    groupLeader: r.group_leader,
-    groupLeaderNo: r.group_leader_no,
-    agentPhone: r.agent_phone,
-    busPlate: r.bus_plate,
-    driverReceivedAt: r.driver_received_at || null,
-  }));
+  return rows.map((r: any) => {
+    const isSecond = r.second_driver_id === driverId && r.primary_driver_id !== driverId;
+    return {
+      legId: r.id,
+      tripId: r.trip_id,
+      legCode: r.leg_code,
+      legDate: r.leg_date,
+      departureTime: r.departure_time,
+      arrivalTime: r.arrival_time,
+      origin: r.origin,
+      destination: r.destination,
+      pickupPoint: r.pickup_point || null,
+      status: r.status,
+      paxPlanned: r.pax_planned,
+      paxActual: r.pax_actual,
+      flightNumber: r.flight_number,
+      flightAirline: r.flight_airline,
+      landingTime: r.landing_time,
+      delayReason: r.delay_reason,
+      estimatedAt: r.estimated_at,
+      preDelayStatus: r.pre_delay_status,
+      tripNumber: r.trip_number,
+      tripTitle: r.trip_title,
+      groupLeader: r.group_leader,
+      groupLeaderNo: r.group_leader_no,
+      agentPhone: r.agent_phone,
+      busPlate: r.bus_plate,
+      driverReceivedAt: r.driver_received_at || null,
+      // D20: tells the driver whether he is the primary or the second driver.
+      role: isSecond ? 'second' : 'primary',
+      otherDriverName: isSecond ? (r.primary_driver_name || null) : (r.second_driver_name || null),
+    };
+  });
 }
 
 /** D27: the assigned driver confirms receipt of a leg. Only the own approved row updates. */
@@ -3664,7 +4290,7 @@ export async function markLegReceived(
     `UPDATE trip_leg_assignments
         SET driver_received_at = COALESCE(driver_received_at, $4::timestamptz, NOW()),
             updated_at = NOW()
-      WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_id = $3
+      WHERE trip_leg_id = $1 AND tenant_id = $2 AND (driver_id = $3 OR second_driver_id = $3)
         AND COALESCE(approval_status, 'approved') = 'approved'
       RETURNING id, driver_received_at`,
     [legId, tenantId, driverId, receivedAt],
@@ -3928,7 +4554,7 @@ export async function approveAssignment(
   actor?: StatusActor,
 ) {
   const row = await queryOne<any>(
-    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.approval_status, a.notes,
+    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.second_driver_id, a.approval_status, a.notes,
             tl.trip_id, tl.leg_no, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
             tl.origin, tl.destination, tl.origin_location_id, tl.destination_location_id,
             tl.status AS leg_status, tl.required_vehicle_count, tl.trip_vehicles_required,
@@ -3936,13 +4562,14 @@ export async function approveAssignment(
             t.trip_number, t.trip_title, t.status AS trip_status,
             t.closing_status AS trip_closing_status, t.no_of_pax AS trip_no_of_pax,
             t.group_leader, t.agent_id, c.name AS agent_name,
-            b.plate_number, du.name AS driver_name
+            b.plate_number, du.name AS driver_name, sd.name AS second_driver_name
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
        JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
        LEFT JOIN customers c ON c.id = t.agent_id AND c.deleted_at IS NULL
        LEFT JOIN buses b ON b.id = a.bus_id
        LEFT JOIN users du ON du.id = a.driver_id
+       LEFT JOIN users sd ON sd.id = a.second_driver_id
       WHERE a.id = $1 AND a.tenant_id = $2`,
     [assignmentId, tenantId],
   );
@@ -3996,6 +4623,28 @@ export async function approveAssignment(
   await syncLegAssignmentStatus(tenantId, row.trip_leg_id, actor);
   const leg = await getLegById(tenantId, row.trip_leg_id);
 
+  await recordAssignmentHistory({
+    tenantId,
+    legId: row.trip_leg_id,
+    assignmentId,
+    action: 'approved',
+    busId: row.bus_id || null,
+    driverId: row.driver_id || null,
+    secondDriverId: row.second_driver_id || null,
+    reason: null,
+    actorId: actor?.userId ?? null,
+    snapshot: {
+      legCode: leg.legCode ?? row.leg_code ?? null,
+      legDate: String(row.leg_date || '').slice(0, 10),
+      approvalStatus: 'approved',
+      busPlate: row.plate_number ?? null,
+      driverId: row.driver_id || null,
+      driverName: row.driver_name || null,
+      secondDriverId: row.second_driver_id || null,
+      secondDriverName: row.second_driver_name || null,
+    },
+  });
+
   if (actor) {
     await createAuditLog({
       tenantId,
@@ -4034,6 +4683,32 @@ export async function approveAssignment(
     });
   }
 
+  // D20: the second driver is notified too once the assignment is approved.
+  if (row.second_driver_id) {
+    await createNotification({
+      tenantId,
+      userId: row.second_driver_id,
+      type: 'trip_assigned',
+      title: `Trip assigned: ${leg.legCode || row.leg_code || row.trip_leg_id.slice(0, 8)}`,
+      message: `Pickup ${leg.origin} → ${leg.destination} at ${leg.departureTime ? String(leg.departureTime).slice(0, 5) : '—'}. ${leg.passengerCount > 0 ? leg.passengerCount : 0} pax${leg.groupLeader ? ` · Group: ${leg.groupLeader}` : ''}.`,
+      data: {
+        legId: leg.id,
+        legCode: leg.legCode,
+        tripId: leg.tripId,
+        pickupTime: leg.departureTime,
+        origin: leg.origin,
+        destination: leg.destination,
+        pax: leg.passengerCount,
+        groupLeader: leg.groupLeader || null,
+        bus: row.plate_number || null,
+        driver: row.driver_name || null,
+        secondDriver: true,
+      },
+      resource: 'trip_leg',
+      resourceId: leg.id,
+    });
+  }
+
   return leg;
 }
 
@@ -4049,9 +4724,13 @@ export async function rejectAssignment(
     throw new ValidationError([{ field: 'reason', message: 'Rejection reason is required' }]);
   }
   const row = await queryOne<any>(
-    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.approval_status, tl.trip_id
+    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.second_driver_id, a.approval_status, tl.trip_id,
+            tl.leg_code, tl.leg_date, b.plate_number, du.name AS driver_name, sd.name AS second_driver_name
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
+       LEFT JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN users du ON du.id = a.driver_id
+       LEFT JOIN users sd ON sd.id = a.second_driver_id
       WHERE a.id = $1 AND a.tenant_id = $2`,
     [assignmentId, tenantId],
   );
@@ -4077,6 +4756,28 @@ export async function rejectAssignment(
   await syncTripRollup(tenantId, row.trip_id);
   await syncLegAssignmentStatus(tenantId, row.trip_leg_id, actor);
 
+  await recordAssignmentHistory({
+    tenantId,
+    legId: row.trip_leg_id,
+    assignmentId,
+    action: 'rejected',
+    busId: row.bus_id || null,
+    driverId: row.driver_id || null,
+    secondDriverId: row.second_driver_id || null,
+    reason: trimmed,
+    actorId: actor?.userId ?? null,
+    snapshot: {
+      legCode: row.leg_code ?? null,
+      legDate: String(row.leg_date || '').slice(0, 10),
+      approvalStatus: 'rejected',
+      busPlate: row.plate_number ?? null,
+      driverId: row.driver_id || null,
+      driverName: row.driver_name ?? null,
+      secondDriverId: row.second_driver_id || null,
+      secondDriverName: row.second_driver_name ?? null,
+    },
+  });
+
   if (actor) {
     await createAuditLog({
       tenantId,
@@ -4101,9 +4802,13 @@ export async function withdrawAssignment(
   actor?: StatusActor,
 ) {
   const row = await queryOne<any>(
-    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.approval_status, tl.trip_id
+    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.second_driver_id, a.approval_status, tl.trip_id,
+            tl.leg_code, tl.leg_date, b.plate_number, du.name AS driver_name, sd.name AS second_driver_name
        FROM trip_leg_assignments a
        JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
+       LEFT JOIN buses b ON b.id = a.bus_id
+       LEFT JOIN users du ON du.id = a.driver_id
+       LEFT JOIN users sd ON sd.id = a.second_driver_id
       WHERE a.id = $1 AND a.tenant_id = $2`,
     [assignmentId, tenantId],
   );
@@ -4126,6 +4831,28 @@ export async function withdrawAssignment(
 
   await syncTripRollup(tenantId, row.trip_id);
   await syncLegAssignmentStatus(tenantId, row.trip_leg_id, actor);
+
+  await recordAssignmentHistory({
+    tenantId,
+    legId: row.trip_leg_id,
+    assignmentId,
+    action: 'withdrawn',
+    busId: row.bus_id || null,
+    driverId: row.driver_id || null,
+    secondDriverId: row.second_driver_id || null,
+    reason: null,
+    actorId: actor?.userId ?? null,
+    snapshot: {
+      legCode: row.leg_code ?? null,
+      legDate: String(row.leg_date || '').slice(0, 10),
+      approvalStatus: 'withdrawn',
+      busPlate: row.plate_number ?? null,
+      driverId: row.driver_id || null,
+      driverName: row.driver_name ?? null,
+      secondDriverId: row.second_driver_id || null,
+      secondDriverName: row.second_driver_name ?? null,
+    },
+  });
 
   if (actor) {
     await createAuditLog({

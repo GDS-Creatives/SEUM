@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus, Sparkles } from "lucide-react";
+import { Search, Calendar, Bus, UserRound, MapPin, Clock, AlertTriangle, RefreshCw, Plus, Sparkles, History, PencilLine, X } from "lucide-react";
 import { useLanguage, formatDate } from "@/lib/i18n";
 import { statusKey, statusColor, statusFallback } from "@/lib/tripStatus";
 import LegAssignModal from "@/components/LegAssignModal";
@@ -95,10 +95,172 @@ interface Leg {
   routeType: string | null; notes: string | null; status: string;
   legType?: string | null; groupNo?: string | null; groupLeader?: string | null;
   pickupAt?: string | null;
+  pickupPoint?: string | null;
+  paxPlanned?: number | null;
   preDelayStatus?: string | null;
+  cancelReason?: string | null;
+  cancelledBy?: string | null;
+  cancelledByName?: string | null;
+  cancelledByType?: string | null;
+  cancelledAt?: string | null;
   requiredVehicleCount: number | null; vehicleType: string | null;
   passengerCount: number; assignments: any[]; assignedBusCount: number;
   assignedDriverCount: number; totalCapacity: number; warnings: any[];
+}
+
+interface PendingChangeRequest {
+  id: string;
+  legId: string;
+  legCode: string | null;
+  tripId: string | null;
+  tripNumber: string | null;
+  status: string;
+  requestedBy: string | null;
+  requestedByName: string | null;
+  requestedByType: string;
+  reason: string | null;
+  oldValues: Record<string, any>;
+  newValues: Record<string, any>;
+  changes?: any;
+  decidedBy?: string | null;
+  decidedByName?: string | null;
+  decidedAt?: string | null;
+  decisionNote?: string | null;
+  createdAt: string | null;
+}
+
+interface AssignmentHistoryEntry {
+  id: string;
+  legId: string;
+  assignmentId: string | null;
+  action: string;
+  busId: string | null;
+  plateNumber: string | null;
+  driverId: string | null;
+  driverName: string | null;
+  secondDriverId: string | null;
+  secondDriverName: string | null;
+  partnerVehicleId: string | null;
+  partnerPlate: string | null;
+  partnerDriverId: string | null;
+  partnerDriverName: string | null;
+  partnerCompanyName: string | null;
+  reason: string | null;
+  actorId: string | null;
+  actorName: string | null;
+  snapshot: any;
+  createdAt: string | null;
+}
+
+interface ChangeFormState {
+  legDate: string;
+  departureTime: string;
+  arrivalTime: string;
+  paxPlanned: string;
+  pickupPoint: string;
+  origin: string;
+  destination: string;
+  reason: string;
+}
+
+const CHANGE_FIELD_DEFS: Array<{ key: keyof ChangeFormState; labelKey: string }> = [
+  { key: "legDate", labelKey: "assignmentChanges.changeLegDate" },
+  { key: "departureTime", labelKey: "assignmentChanges.changeDepartureTime" },
+  { key: "arrivalTime", labelKey: "assignmentChanges.changeArrivalTime" },
+  { key: "paxPlanned", labelKey: "assignmentChanges.changePaxPlanned" },
+  { key: "pickupPoint", labelKey: "assignmentChanges.changePickupPoint" },
+  { key: "origin", labelKey: "assignmentChanges.changeOrigin" },
+  { key: "destination", labelKey: "assignmentChanges.changeDestination" },
+];
+
+function changeDisplayValue(key: string, value: any): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (key === "legDate") return String(value).slice(0, 10);
+  if (key === "departureTime" || key === "arrivalTime") return String(value).slice(0, 5);
+  return String(value);
+}
+
+function diffValues(oldValues: Record<string, any>, newValues: Record<string, any>) {
+  const rows: Array<{ key: string; labelKey: string; oldText: string; newText: string }> = [];
+  for (const def of CHANGE_FIELD_DEFS) {
+    const oldVal = oldValues?.[def.key];
+    const newVal = newValues?.[def.key];
+    const a = oldVal === null || oldVal === undefined ? "" : String(oldVal);
+    const b = newVal === null || newVal === undefined ? "" : String(newVal);
+    if (a !== b) {
+      rows.push({
+        key: def.key,
+        labelKey: def.labelKey,
+        oldText: changeDisplayValue(def.key, oldVal),
+        newText: changeDisplayValue(def.key, newVal),
+      });
+    }
+  }
+  return rows;
+}
+
+function historyActionLabelKey(action: string): string {
+  switch (action) {
+    case "assigned": return "assignmentChanges.actionAssigned";
+    case "proposed": return "assignmentChanges.actionProposed";
+    case "replaced": return "assignmentChanges.actionReplaced";
+    case "approved": return "assignmentChanges.actionApproved";
+    case "rejected": return "assignmentChanges.actionRejected";
+    case "withdrawn": return "assignmentChanges.actionWithdrawn";
+    case "cancelled": return "assignmentChanges.actionCancelled";
+    case "removed": return "assignmentChanges.actionRemoved";
+    case "updated": return "assignmentChanges.actionUpdated";
+    case "change_requested": return "assignmentChanges.actionChangeRequested";
+    case "change_request_accepted": return "assignmentChanges.actionChangeRequestAccepted";
+    case "change_request_rejected": return "assignmentChanges.actionChangeRequestRejected";
+    default: return "assignmentChanges.actionUpdated";
+  }
+}
+
+function formatHistorySide(side: any): string {
+  if (!side) return "";
+  const parts: string[] = [];
+  const bus = side.busPlate || side.partnerPlate;
+  if (bus) parts.push(String(bus));
+  if (side.driverName) {
+    parts.push(side.secondDriverName ? `${side.driverName} + ${side.secondDriverName}` : String(side.driverName));
+  } else if (side.secondDriverName) {
+    parts.push(`+ ${side.secondDriverName}`);
+  } else if (side.partnerDriverName) {
+    parts.push(String(side.partnerDriverName));
+  }
+  return parts.join(" · ");
+}
+
+function historyEntrySummary(entry: AssignmentHistoryEntry): string | null {
+  const snap = entry.snapshot;
+  if (snap && (snap.old || snap.new)) {
+    const oldText = formatHistorySide(snap.old)
+      || (snap.old ? formatHistorySide({ driverName: entry.driverName, busPlate: entry.plateNumber }) : "");
+    const newText = formatHistorySide(snap.new);
+    if (oldText || newText) return `${oldText || "—"} → ${newText || "—"}`;
+    const changeOld = snap.changes?.old;
+    const changeNew = snap.changes?.new;
+    if (changeOld && changeNew) {
+      const rows = diffValues(changeOld, changeNew);
+      if (rows.length > 0) {
+        return rows.map((r) => `${r.oldText} → ${r.newText}`).join(", ");
+      }
+    }
+  }
+  const own = formatHistorySide({
+    busPlate: entry.plateNumber,
+    partnerPlate: entry.partnerPlate,
+    driverName: entry.driverName,
+    secondDriverName: entry.secondDriverName,
+    partnerDriverName: entry.partnerDriverName,
+  });
+  if (own) return own;
+  if (snap?.changes?.old && snap?.changes?.new) {
+    const rows = diffValues(snap.changes.old, snap.changes.new);
+    if (rows.length > 0) return rows.map((r) => `${r.oldText} → ${r.newText}`).join(", ");
+  }
+  return null;
 }
 
 interface PendingApproval {
@@ -166,6 +328,22 @@ function DailyDispatchPageContent() {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [approvalActionErrors, setApprovalActionErrors] = useState<Record<string, string>>({});
+  // D18: pending leg change requests, the request-change form and history panel.
+  const [changeRequests, setChangeRequests] = useState<PendingChangeRequest[]>([]);
+  const [changeRequestNotes, setChangeRequestNotes] = useState<Record<string, string>>({});
+  const [changeRequestBusyId, setChangeRequestBusyId] = useState<string | null>(null);
+  const [changeRequestErrors, setChangeRequestErrors] = useState<Record<string, string>>({});
+  const [changeFormLeg, setChangeFormLeg] = useState<Leg | null>(null);
+  const [changeForm, setChangeForm] = useState<ChangeFormState>({
+    legDate: "", departureTime: "", arrivalTime: "", paxPlanned: "",
+    pickupPoint: "", origin: "", destination: "", reason: "",
+  });
+  const [changeFormError, setChangeFormError] = useState("");
+  const [changeFormBusy, setChangeFormBusy] = useState(false);
+  const [historyLeg, setHistoryLeg] = useState<Leg | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<AssignmentHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   // D22: day counters, fleet stats and filters from the dispatch board.
   const [board, setBoard] = useState<DispatchBoardData | null>(null);
   const [counterFilter, setCounterFilter] = useState<DispatchCounterKey>("all");
@@ -217,6 +395,26 @@ function DailyDispatchPageContent() {
     }
   }, [t]);
 
+  const fetchChangeRequests = useCallback(async () => {
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/change-requests?status=pending`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success && Array.isArray(json.data)) {
+        setChangeRequests(json.data);
+      } else if (res.status === 404) {
+        // Older backend without D18 change requests: keep the page usable.
+        setChangeRequests([]);
+      } else {
+        setChangeRequests([]);
+      }
+    } catch {
+      // Change requests are supplementary; a network failure must not block dispatch.
+    }
+  }, []);
+
   const fetchLegs = useCallback(async () => {
     // When opened from a trip/leg link, wait until the trip lookup resolves the
     // leg's date so the first request already uses the right range.
@@ -251,7 +449,9 @@ function DailyDispatchPageContent() {
     }
     // D17: refresh pending approvals alongside the legs table.
     void fetchApprovals();
-  }, [page, pageSize, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals]);
+    // D18: refresh pending change requests alongside the legs table.
+    void fetchChangeRequests();
+  }, [page, pageSize, statusFilter, dateFrom, dateTo, tripLookupDone, tripFilterTripId, fetchApprovals, fetchChangeRequests]);
 
   // D22: day counters, fleet stats and nearest days for the active day (dateFrom).
   const fetchBoard = useCallback(async () => {
@@ -605,6 +805,152 @@ function DailyDispatchPageContent() {
     }
   }
 
+  function legChangeBase(leg: Leg) {
+    return {
+      legDate: leg.legDate ? String(leg.legDate).slice(0, 10) : null,
+      departureTime: leg.departureTime ? String(leg.departureTime).slice(0, 5) : null,
+      arrivalTime: leg.arrivalTime ? String(leg.arrivalTime).slice(0, 5) : null,
+      paxPlanned: leg.paxPlanned !== null && leg.paxPlanned !== undefined ? Number(leg.paxPlanned) : null,
+      pickupPoint: leg.pickupPoint ?? null,
+      origin: leg.origin ?? null,
+      destination: leg.destination ?? null,
+    };
+  }
+
+  function buildChangePayload(leg: Leg, form: ChangeFormState) {
+    const oldValues = legChangeBase(leg);
+    const changes: Record<string, any> = {};
+    if (form.legDate && form.legDate !== oldValues.legDate) changes.legDate = form.legDate;
+    if (form.departureTime && form.departureTime !== oldValues.departureTime) {
+      changes.departureTime = form.departureTime;
+    }
+    const arrival = form.arrivalTime ? form.arrivalTime : null;
+    if (arrival !== oldValues.arrivalTime) changes.arrivalTime = arrival;
+    if (form.paxPlanned.trim() !== "") {
+      const pax = Number(form.paxPlanned);
+      if (Number.isFinite(pax) && pax >= 1
+        && pax !== (oldValues.paxPlanned === null ? null : Number(oldValues.paxPlanned))) {
+        changes.paxPlanned = Math.trunc(pax);
+      }
+    }
+    const pickup = form.pickupPoint.trim() || null;
+    if (pickup !== oldValues.pickupPoint) changes.pickupPoint = pickup;
+    const origin = form.origin.trim();
+    if (origin && origin !== oldValues.origin) changes.origin = origin;
+    const destination = form.destination.trim();
+    if (destination && destination !== oldValues.destination) changes.destination = destination;
+    return { changes, oldValues, newValues: { ...oldValues, ...changes } };
+  }
+
+  async function openHistory(leg: Leg) {
+    setHistoryLeg(leg);
+    setHistoryEntries([]);
+    setHistoryError("");
+    setHistoryLoading(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/legs/${leg.id}/history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success && Array.isArray(json.data)) {
+        setHistoryEntries(json.data);
+      } else {
+        setHistoryError(json?.error?.message || t("assignmentChanges.historyLoadFailed"));
+      }
+    } catch {
+      setHistoryError(t("assignmentChanges.historyLoadFailed"));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  function openChangeRequest(leg: Leg) {
+    setChangeFormError("");
+    setChangeForm({
+      legDate: leg.legDate ? String(leg.legDate).slice(0, 10) : "",
+      departureTime: leg.departureTime ? String(leg.departureTime).slice(0, 5) : "",
+      arrivalTime: leg.arrivalTime ? String(leg.arrivalTime).slice(0, 5) : "",
+      paxPlanned: leg.paxPlanned !== null && leg.paxPlanned !== undefined ? String(leg.paxPlanned) : "",
+      pickupPoint: leg.pickupPoint || "",
+      origin: leg.origin || "",
+      destination: leg.destination || "",
+      reason: "",
+    });
+    setChangeFormLeg(leg);
+  }
+
+  async function submitChangeRequest(e: React.FormEvent) {
+    e.preventDefault();
+    if (!changeFormLeg) return;
+    setChangeFormError("");
+    const { changes } = buildChangePayload(changeFormLeg, changeForm);
+    if (Object.keys(changes).length === 0) {
+      setChangeFormError(t("assignmentChanges.noChangesSelected"));
+      return;
+    }
+    setChangeFormBusy(true);
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const res = await fetch(`${API}/operations/legs/${changeFormLeg.id}/change-requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ changes, reason: changeForm.reason.trim() || undefined }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setChangeFormError(json?.error?.message || json?.message || t("assignmentChanges.requestChangeFailed"));
+        return;
+      }
+      setChangeFormLeg(null);
+      await Promise.all([fetchLegs(), fetchChangeRequests()]);
+    } catch {
+      setChangeFormError(t("assignmentChanges.requestChangeFailed"));
+    } finally {
+      setChangeFormBusy(false);
+    }
+  }
+
+  async function decideChangeRequest(req: PendingChangeRequest, decision: "accept" | "reject") {
+    setChangeRequestBusyId(req.id);
+    setChangeRequestErrors((prev) => {
+      const next = { ...prev };
+      delete next[req.id];
+      return next;
+    });
+    try {
+      const token = localStorage.getItem("seum_access_token");
+      const note = (changeRequestNotes[req.id] || "").trim();
+      const res = await fetch(`${API}/operations/change-requests/${encodeURIComponent(req.id)}/${decision}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(note ? { decisionNote: note } : {}),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setChangeRequestNotes((prev) => {
+          const next = { ...prev };
+          delete next[req.id];
+          return next;
+        });
+        await Promise.all([fetchLegs(), fetchChangeRequests(), fetchBoard()]);
+      } else {
+        setChangeRequestErrors((prev) => ({
+          ...prev,
+          [req.id]: json?.error?.message || json?.message
+            || t(decision === "accept" ? "assignmentChanges.acceptFailed" : "assignmentChanges.rejectFailed"),
+        }));
+      }
+    } catch {
+      setChangeRequestErrors((prev) => ({
+        ...prev,
+        [req.id]: t("trips.dispatch.networkError"),
+      }));
+    } finally {
+      setChangeRequestBusyId(null);
+    }
+  }
+
   function openAssign(leg: Leg) {
     setAssignLeg(leg);
     setAssignOpen(true);
@@ -657,7 +1003,9 @@ function DailyDispatchPageContent() {
             <div key={a.id} className={styles.busChip}>
               {a.plateNumber || a.busId}
               {displayStatus && <span style={{ marginLeft: 6, fontSize: 10, color: statusColor }}>{statusLabel}</span>}
-              {a.driverName ? ` · ${a.driverName}` : ""}
+              {a.driverName
+                ? ` · ${a.driverName}${a.secondDriverName ? ` + ${a.secondDriverName}` : ""}`
+                : (a.secondDriverName ? ` · ${a.secondDriverName}` : "")}
               {a.approvalStatus === "proposed" && (
                 <span className={styles.proposedChip}>{t("trips.dispatch.proposed")}</span>
               )}
@@ -678,6 +1026,25 @@ function DailyDispatchPageContent() {
         })}
       </div>
     );
+  }
+
+  function cancelledByLine(leg: Leg) {
+    const hasAttribution = Boolean(leg.cancelledBy || leg.cancelledByName || leg.cancelledByType);
+    if (hasAttribution) {
+      const typeLabel = t(
+        leg.cancelledByType === "agent"
+          ? "assignmentChanges.cancelledByAgent"
+          : "assignmentChanges.cancelledByCompany",
+      );
+      return t("assignmentChanges.cancelledBy")
+        .replace("{name}", leg.cancelledByName || leg.cancelledBy || "—")
+        .replace("{type}", typeLabel)
+        .replace("{reason}", leg.cancelReason || "—");
+    }
+    if (leg.cancelReason) {
+      return t("assignmentChanges.cancelledByUnknown").replace("{reason}", leg.cancelReason);
+    }
+    return null;
   }
 
   function warningsHtml(leg: Leg) {
@@ -1108,6 +1475,91 @@ function DailyDispatchPageContent() {
         </div>
       )}
 
+      {/* D18: pending leg change requests (old vs new values side by side) */}
+      {changeRequests.length > 0 && (
+        <section
+          className={styles.changeRequestsCard}
+          aria-label={t("assignmentChanges.pendingChangeRequests").replace("{n}", String(changeRequests.length))}
+        >
+          <h2 className={styles.approvalsHeader}>
+            {t("assignmentChanges.pendingChangeRequests").replace("{n}", String(changeRequests.length))}
+          </h2>
+          <div className={styles.changeRequestsList}>
+            {changeRequests.map((req) => {
+              const busy = changeRequestBusyId === req.id;
+              const diff = diffValues(req.oldValues, req.newValues);
+              return (
+                <div key={req.id} className={styles.changeRequestRow} data-change-request-id={req.id}>
+                  <div className={styles.changeRequestMain}>
+                    <div className={styles.changeRequestTitle}>
+                      <span className={styles.approvalLeg}>{req.legCode || req.legId}</span>
+                      <span>{req.tripNumber || "—"}</span>
+                      <span className={styles.muted}>
+                        {t("assignmentChanges.requestedBy").replace("{name}", req.requestedByName || req.requestedBy || "—")}
+                        {req.createdAt ? ` · ${new Date(req.createdAt).toLocaleString()}` : ""}
+                      </span>
+                    </div>
+                    <table className={styles.changeCompare}>
+                      <thead>
+                        <tr>
+                          <th />
+                          <th>{t("assignmentChanges.oldValue")}</th>
+                          <th>{t("assignmentChanges.newValue")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {diff.map((row) => (
+                          <tr key={row.key}>
+                            <td>{t(row.labelKey)}</td>
+                            <td>{row.oldText}</td>
+                            <td>{row.newText}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {req.reason && (
+                      <div className={styles.changeRequestReason}>
+                        {t("assignmentChanges.reason")}: {req.reason}
+                      </div>
+                    )}
+                  </div>
+                  <div className={styles.changeRequestActions}>
+                    <input
+                      type="text"
+                      className={styles.inlineInput}
+                      aria-label={t("assignmentChanges.decisionNotePlaceholder")}
+                      placeholder={t("assignmentChanges.decisionNotePlaceholder")}
+                      value={changeRequestNotes[req.id] || ""}
+                      onChange={(e) => setChangeRequestNotes((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                      disabled={busy}
+                    />
+                    <button
+                      type="button"
+                      className={styles.approveBtn}
+                      disabled={busy}
+                      onClick={() => decideChangeRequest(req, "accept")}
+                    >
+                      {t("assignmentChanges.accept")}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.rejectBtn}
+                      disabled={busy}
+                      onClick={() => decideChangeRequest(req, "reject")}
+                    >
+                      {t("assignmentChanges.reject")}
+                    </button>
+                  </div>
+                  {changeRequestErrors[req.id] && (
+                    <div className={styles.statusError} role="alert">{changeRequestErrors[req.id]}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* D17: pending assignment approvals (proposed assignments) */}
       {approvalsError && (
         <div className={styles.approvalsError} role="status">{approvalsError}</div>
@@ -1268,7 +1720,12 @@ function DailyDispatchPageContent() {
                     {leg.assignedDriverCount === 0 ? (
                       <span className={styles.muted}>{t("trips.dispatch.unassigned")}</span>
                     ) : (
-                      leg.assignments.map((a: any) => <span key={a.id}>{a.driverName || "—"}</span>)
+                      leg.assignments.map((a: any) => (
+                        <span key={a.id}>
+                          {a.driverName || "—"}
+                          {a.secondDriverName ? ` + ${a.secondDriverName}` : ""}
+                        </span>
+                      ))
                     )}
                   </span>
                 </td>
@@ -1277,6 +1734,11 @@ function DailyDispatchPageContent() {
                   <span className={styles.statusLabel}>
                     {isLegOverdue(leg) ? t("trips.dispatch.statusOverdue") : t(legStatusKey(leg.status)) || statusFallback(leg.status)}
                   </span>
+                  {cancelledByLine(leg) && (
+                    <div className={styles.cancelledBy} data-testid="cancelled-by">
+                      {cancelledByLine(leg)}
+                    </div>
+                  )}
                 </td>
                 <td>{warningsHtml(leg)}</td>
                 <td>
@@ -1291,6 +1753,28 @@ function DailyDispatchPageContent() {
                     >
                       <Plus size={11} /> {t("trips.dispatch.assign")}
                     </button>
+                    <button
+                      type="button"
+                      className={styles.statusBtn}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openHistory(leg);
+                      }}
+                    >
+                      <History size={11} /> {t("assignmentChanges.history")}
+                    </button>
+                    {canCancel && (leg.assignments?.length || 0) > 0 && (
+                      <button
+                        type="button"
+                        className={styles.statusBtn}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openChangeRequest(leg);
+                        }}
+                      >
+                        <PencilLine size={11} /> {t("assignmentChanges.requestChange")}
+                      </button>
+                    )}
                     {step && paxEditLegId !== leg.id && (
                       <button
                         type="button"
@@ -1426,6 +1910,190 @@ function DailyDispatchPageContent() {
         onClose={() => setPlanOpen(false)}
         onApproved={() => { setPlanOpen(false); fetchLegs(); }}
       />
+
+      {/* D18: per-leg assignment history timeline */}
+      {historyLeg && (
+        <div className={styles.modalOverlay} onClick={() => setHistoryLeg(null)}>
+          <div
+            className={styles.modal}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("assignmentChanges.historyTitle")}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={styles.modalHeader}>
+              <h2 className={styles.modalTitle}>
+                {t("assignmentChanges.historyTitle")} — {historyLeg.legCode || historyLeg.id}
+              </h2>
+              <button
+                type="button"
+                className={styles.modalCloseBtn}
+                onClick={() => setHistoryLeg(null)}
+                aria-label={t("common.close")}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className={styles.modalBody}>
+              {historyLoading ? (
+                <div className={styles.muted}>{t("trips.dispatch.loading")}</div>
+              ) : historyError ? (
+                <div className={styles.statusError} role="alert">{historyError}</div>
+              ) : historyEntries.length === 0 ? (
+                <div className={styles.muted}>{t("assignmentChanges.historyEmpty")}</div>
+              ) : (
+                <ul className={styles.historyList}>
+                  {historyEntries.map((h) => {
+                    const summary = historyEntrySummary(h);
+                    return (
+                      <li key={h.id} className={styles.historyItem}>
+                        <div className={styles.historyHead}>
+                          <span className={styles.historyAction}>{t(historyActionLabelKey(h.action))}</span>
+                          <span className={styles.muted}>
+                            {(h.actorName || h.actorId || "—")}
+                            {h.createdAt ? ` · ${new Date(h.createdAt).toLocaleString()}` : ""}
+                          </span>
+                        </div>
+                        {summary && <div className={styles.historySummary}>{summary}</div>}
+                        {h.reason && (
+                          <div className={styles.historyReason}>
+                            {t("assignmentChanges.reason")}: {h.reason}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* D18: request a change to an assigned leg (old vs new side by side) */}
+      {changeFormLeg && (() => {
+        const payload = buildChangePayload(changeFormLeg, changeForm);
+        const previewRows = diffValues(payload.oldValues, payload.newValues);
+        const setField = (key: keyof ChangeFormState, value: string) => {
+          setChangeForm((prev) => ({ ...prev, [key]: value }));
+        };
+        return (
+          <div className={styles.modalOverlay} onClick={() => setChangeFormLeg(null)}>
+            <div
+              className={styles.modal}
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("assignmentChanges.requestChangeTitle")}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={styles.modalHeader}>
+                <h2 className={styles.modalTitle}>
+                  {t("assignmentChanges.requestChangeTitle")} — {changeFormLeg.legCode || changeFormLeg.id}
+                </h2>
+                <button
+                  type="button"
+                  className={styles.modalCloseBtn}
+                  onClick={() => setChangeFormLeg(null)}
+                  aria-label={t("common.close")}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <form onSubmit={submitChangeRequest}>
+                <div className={styles.modalBody}>
+                  <p className={styles.modalHint}>{t("assignmentChanges.requestChangeHint")}</p>
+                  <div className={styles.formGrid}>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-leg-date">{t("assignmentChanges.changeLegDate")}</label>
+                      <input id="change-leg-date" type="date" value={changeForm.legDate}
+                        onChange={(e) => setField("legDate", e.target.value)} />
+                    </div>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-departure-time">{t("assignmentChanges.changeDepartureTime")}</label>
+                      <input id="change-departure-time" type="time" value={changeForm.departureTime}
+                        onChange={(e) => setField("departureTime", e.target.value)} />
+                    </div>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-arrival-time">{t("assignmentChanges.changeArrivalTime")}</label>
+                      <input id="change-arrival-time" type="time" value={changeForm.arrivalTime}
+                        onChange={(e) => setField("arrivalTime", e.target.value)} />
+                    </div>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-pax-planned">{t("assignmentChanges.changePaxPlanned")}</label>
+                      <input id="change-pax-planned" type="number" min={1} value={changeForm.paxPlanned}
+                        onChange={(e) => setField("paxPlanned", e.target.value)} />
+                    </div>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-origin">{t("assignmentChanges.changeOrigin")}</label>
+                      <input id="change-origin" type="text" value={changeForm.origin}
+                        onChange={(e) => setField("origin", e.target.value)} />
+                    </div>
+                    <div className={styles.formField}>
+                      <label htmlFor="change-destination">{t("assignmentChanges.changeDestination")}</label>
+                      <input id="change-destination" type="text" value={changeForm.destination}
+                        onChange={(e) => setField("destination", e.target.value)} />
+                    </div>
+                    <div className={`${styles.formField} ${styles.formFieldWide}`}>
+                      <label htmlFor="change-pickup-point">{t("assignmentChanges.changePickupPoint")}</label>
+                      <input id="change-pickup-point" type="text" value={changeForm.pickupPoint}
+                        onChange={(e) => setField("pickupPoint", e.target.value)} />
+                    </div>
+                    <div className={`${styles.formField} ${styles.formFieldWide}`}>
+                      <label htmlFor="change-request-reason">{t("assignmentChanges.requestReason")}</label>
+                      <input id="change-request-reason" type="text" value={changeForm.reason}
+                        placeholder={t("assignmentChanges.requestReasonPlaceholder")}
+                        onChange={(e) => setField("reason", e.target.value)} />
+                    </div>
+                  </div>
+
+                  {previewRows.length > 0 && (
+                    <div className={styles.compareWrap}>
+                      <table className={styles.compareTable} aria-label="Old vs new values">
+                        <thead>
+                          <tr>
+                            <th />
+                            <th>{t("assignmentChanges.oldValue")}</th>
+                            <th>{t("assignmentChanges.newValue")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {previewRows.map((row) => (
+                            <tr key={row.key}>
+                              <td>{t(row.labelKey)}</td>
+                              <td data-testid={`old-${row.key}`}>{row.oldText}</td>
+                              <td data-testid={`new-${row.key}`}>{row.newText}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {changeFormError && (
+                    <div className={styles.statusError} role="alert">{changeFormError}</div>
+                  )}
+                </div>
+                <div className={styles.modalFooter}>
+                  <button
+                    type="button"
+                    className={styles.modalBtn}
+                    onClick={() => setChangeFormLeg(null)}
+                    disabled={changeFormBusy}
+                  >
+                    {t("trips.dispatch.cancelAction")}
+                  </button>
+                  <button
+                    type="submit"
+                    className={styles.modalPrimaryBtn}
+                    disabled={changeFormBusy || previewRows.length === 0}
+                  >
+                    {t("assignmentChanges.submitChangeRequest")}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

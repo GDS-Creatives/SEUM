@@ -214,3 +214,45 @@
 .nearestLabel { font-size: 11px; font-weight: 600; color: var(--color-text-secondary); }
 .nearestBtn { padding: 4px 10px; border: 1px solid var(--color-primary); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-primary); font-size: 11px; font-weight: 700; cursor: pointer; }
 .nearestBtn:hover { background: var(--color-primary); color: #fff; }
+
+/* D18: cancelled leg attribution, change requests, history + modals */
+.cancelledBy { margin-top: 3px; font-size: 10px; line-height: 1.35; color: #b91c1c; max-width: 190px; white-space: normal; }
+.changeRequestsCard { margin-bottom: 16px; padding: 12px 14px; background: var(--color-surface); border: 1px solid #fcd34d; border-radius: var(--radius-md); }
+.changeRequestsList { display: flex; flex-direction: column; gap: 8px; }
+.changeRequestRow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); }
+.changeRequestMain { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 6px; }
+.changeRequestTitle { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 11px; color: var(--color-text); }
+.changeRequestReason { font-size: 11px; color: var(--color-text-secondary); }
+.changeRequestActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.changeCompare, .compareTable { width: 100%; border-collapse: collapse; font-size: 11px; }
+.changeCompare th, .compareTable th { padding: 4px 8px; text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-tertiary); border-bottom: 1px solid var(--color-border); }
+.changeCompare td, .compareTable td { padding: 4px 8px; border-bottom: 1px solid var(--color-border); color: var(--color-text); }
+.changeCompare td:first-child, .compareTable td:first-child { font-weight: 600; color: var(--color-text-secondary); }
+
+.modalOverlay { position: fixed; inset: 0; z-index: 220; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(15, 23, 42, 0.55); }
+.modal { width: 100%; max-width: 600px; max-height: 88vh; display: flex; flex-direction: column; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden; }
+.modalHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--color-border); }
+.modalTitle { margin: 0; font-size: 14px; font-weight: 700; color: var(--color-text); }
+.modalCloseBtn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+.modalCloseBtn:hover { background: var(--color-hover); color: var(--color-text); }
+.modalBody { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.modalHint { margin: 0; font-size: 11px; color: var(--color-text-secondary); line-height: 1.45; }
+.modalFooter { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--color-border); }
+.modalBtn { padding: 7px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 12px; font-weight: 600; cursor: pointer; }
+.modalBtn:hover:not(:disabled) { background: var(--color-hover); }
+.modalPrimaryBtn { padding: 7px 14px; border: 1px solid var(--color-primary); border-radius: var(--radius-md); background: var(--color-primary); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.modalPrimaryBtn:disabled, .modalBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+@media (max-width: 560px) { .formGrid { grid-template-columns: 1fr; } }
+.formField { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.formFieldWide { grid-column: 1 / -1; }
+.formField label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-text-secondary); }
+.formField input { padding: 7px 9px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font-size: 12px; font-family: inherit; outline: none; }
+.formField input:focus { border-color: var(--color-primary); }
+.compareWrap { border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.historyList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.historyItem { padding: 10px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); display: flex; flex-direction: column; gap: 4px; }
+.historyHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.historyAction { font-size: 11px; font-weight: 700; color: var(--color-text); }
+.historySummary { font-size: 11px; color: var(--color-text); }
+.historyReason { font-size: 11px; color: var(--color-text-secondary); }

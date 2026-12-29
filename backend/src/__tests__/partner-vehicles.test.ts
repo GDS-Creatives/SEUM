@@ -22,6 +22,7 @@ jest.mock('../services/tripLegService', () => ({
   getLegById: (...args: any[]) => mockGetLegById(...args),
   syncLegAssignmentStatus: (...args: any[]) => mockSyncLegAssignmentStatus(...args),
   syncTripRollup: (...args: any[]) => mockSyncTripRollup(...args),
+  recordAssignmentHistory: jest.fn(async () => undefined),
   isFullyAssigned: jest.requireActual('../services/tripLegService').isFullyAssigned,
 }));
 

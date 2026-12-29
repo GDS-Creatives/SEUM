@@ -22,6 +22,9 @@ export const createBusSchema = z.object({
   purchaseDate: z.string().nullable().optional(),
   purchasePrice: z.number().positive().nullable().optional(),
   assignedDepot: z.string().max(255).nullable().optional(),
+  /** D20: default drivers filled in when the bus is chosen for a leg. */
+  defaultDriverId: z.string().uuid().nullable().optional(),
+  defaultSecondDriverId: z.string().uuid().nullable().optional(),
 });
 
 export const updateBusSchema = createBusSchema.partial();

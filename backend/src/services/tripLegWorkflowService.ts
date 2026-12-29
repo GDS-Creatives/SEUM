@@ -407,17 +407,34 @@ function allowanceLegType(leg: StatusLeg): string {
  * Completing a leg creates one pending allowance per assigned driver, using
  * the best matching rule (city pair first, then leg type, then broadest).
  * Safe to re-run: the (leg_id, driver_id) unique key prevents duplicates.
+ *
+ * D20: when a slot has a second driver, the company's
+ * dualDriverAllowancePolicy decides the amounts:
+ *   - 'split'      → the computed allowance is split 50/50 (remainder on primary)
+ *   - 'full_both'  → both drivers get the full allowance
+ *   - 'first_only' → only the primary driver gets it (legacy behaviour)
  */
 export async function createAllowancesForLeg(tenantId: string, leg: StatusLeg): Promise<number> {
-  const drivers = await query<{ driver_id: string }>(
-    `SELECT DISTINCT d.id AS driver_id
+  const assignments = await query<{ driver_id: string; second_driver_id?: string | null }>(
+    `SELECT d.id AS driver_id, sd.id AS second_driver_id
        FROM trip_leg_assignments a
        JOIN drivers d ON d.user_id = a.driver_id AND d.deleted_at IS NULL
+       LEFT JOIN drivers sd ON sd.user_id = a.second_driver_id AND sd.deleted_at IS NULL
       WHERE a.trip_leg_id = $1 AND a.driver_id IS NOT NULL
         AND COALESCE(a.approval_status, 'approved') = 'approved'`,
     [leg.id]
   );
-  if (drivers.length === 0) return 0;
+  if (assignments.length === 0) return 0;
+
+  const hasSecondDriver = assignments.some((row) => Boolean(row.second_driver_id));
+  let policy: 'split' | 'full_both' | 'first_only' = 'first_only';
+  if (hasSecondDriver) {
+    const settings = await getTripSettings(tenantId);
+    const configured = (settings as any)?.dualDriverAllowancePolicy;
+    policy = configured === 'full_both' || configured === 'first_only' || configured === 'split'
+      ? configured
+      : 'split';
+  }
 
   const cities = await queryOne<{ from_city: string | null; to_city: string | null }>(
     `SELECT COALESCE(ol.city, tl.origin) AS from_city,
@@ -451,16 +468,38 @@ export async function createAllowancesForLeg(tenantId: string, leg: StatusLeg): 
   );
   if (!rule) return 0;
 
+  const fullAmount = Number(rule.amount);
+  // Split 50/50; the rounding remainder (if any) stays with the primary driver.
+  const secondHalfCents = Number.isFinite(fullAmount) ? Math.floor((fullAmount * 100) / 2) : 0;
+  const secondAmount = (secondHalfCents / 100).toFixed(2);
+  const primarySplitAmount = (Math.round((fullAmount * 100 - secondHalfCents)) / 100).toFixed(2);
+
   let inserted = 0;
-  for (const driver of drivers) {
+  const insertAllowance = async (driverId: string, amount: string) => {
     const result = await query<{ id: string }>(
       `INSERT INTO driver_allowances (tenant_id, driver_id, leg_id, amount, rule_id, status)
        VALUES ($1, $2, $3, $4, $5, 'pending')
        ON CONFLICT (leg_id, driver_id) DO NOTHING
        RETURNING id`,
-      [tenantId, driver.driver_id, leg.id, rule.amount, rule.id]
+      [tenantId, driverId, leg.id, amount, rule.id]
     );
     inserted += result.length;
+  };
+
+  for (const row of assignments) {
+    if (!row.driver_id) continue;
+    if (policy === 'first_only' || !row.second_driver_id) {
+      await insertAllowance(row.driver_id, rule.amount);
+      continue;
+    }
+    if (policy === 'full_both') {
+      await insertAllowance(row.driver_id, rule.amount);
+      await insertAllowance(row.second_driver_id, rule.amount);
+      continue;
+    }
+    // split
+    await insertAllowance(row.driver_id, primarySplitAmount);
+    await insertAllowance(row.second_driver_id, secondAmount);
   }
   return inserted;
 }
