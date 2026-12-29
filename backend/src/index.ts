@@ -51,6 +51,7 @@ import vehicleRoutes from './routes/vehicle';
 import dispatchBoardRoutes from './routes/dispatchBoard';
 import tripTemplateRoutes from './routes/tripTemplates';
 import tripPlanningRoutes from './routes/tripPlanning';
+import legDocumentRoutes from './routes/legDocuments';
 import liveOperationsRoutes from './routes/liveOperations';
 import vehicleCheckRoutes from './routes/vehicleChecks';
 import uploadRoutes from './routes/uploads';
@@ -124,6 +125,7 @@ app.use('/api/v1/live-operations', liveOperationsRoutes);
 app.use('/api/v1/dispatch-board', dispatchBoardRoutes);
 app.use('/api/v1/trip-templates', tripTemplateRoutes);
 app.use('/api/v1/trip-planning', tripPlanningRoutes);
+app.use('/api/v1/leg-documents', legDocumentRoutes);
 app.use('/api/v1/vehicle-checks', vehicleCheckRoutes);
 
 app.use(errorHandler);

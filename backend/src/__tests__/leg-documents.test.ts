@@ -597,6 +597,8 @@ jest.mock('../services/notificationService', () => ({ createNotification: jest.f
 jest.mock('../services/emailService', () => ({ sendEmail: jest.fn(), sendEmailAsync: jest.fn() }));
 jest.mock('../services/companySettingsService', () => ({ getTripSettings: jest.fn() }));
 
+export {};
+
 // Required after the mocks + fake state above are initialised.
 const docService = require('../services/legDocumentService');
 const msgService = require('../services/legMessageService');

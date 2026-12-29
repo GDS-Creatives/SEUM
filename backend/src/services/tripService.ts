@@ -15,6 +15,7 @@ import * as rateCardService from './rateCardService';
 import { routeTypeForLeg, pricingLegType, resolvePlaceCity, splitVat } from '@seum/shared';
 import { parseJsonArray, normalizeStops, normalizeVehicleRequirements, recalcTripAutoLegs, applyLegTimestamps, toLegDrafts, type TripLegDraftWithId } from './tripAutoLegService';
 import { assertTripCanBeConfirmed } from './tripSaveCheckService';
+import { notifyLegEvent } from './legMessageService';
 import type { CreateTripInput, UpdateTripInput, DelayTripInput, CancelTripInput, TripQuery, AddPassengerInput, ProgramStatusInput } from '../validators/operations';
 
 // Default usable seat capacities per vehicle type (minus 1 guide seat on Bus/Coaster for assignment)
@@ -1244,6 +1245,25 @@ async function notifyLegScheduleChanges(tenantId: string, tripId: string, change
   });
 }
 
+/**
+ * D23: after a trip save moved leg schedules, refresh each changed leg's work
+ * order and send the automatic "time changed" message to the agent + drivers.
+ * Best-effort: a messaging failure must never fail the trip update.
+ */
+async function notifyLegDocumentScheduleChanges(
+  tenantId: string,
+  legIds: string[],
+  actorId: string | null,
+): Promise<void> {
+  for (const legId of Array.from(new Set(legIds))) {
+    try {
+      await notifyLegEvent(tenantId, { legId, eventType: 'time_changed', actorId });
+    } catch (err) {
+      logger.warn({ err, tenantId, legId }, 'Failed to send leg time-changed message');
+    }
+  }
+}
+
 export async function updateTrip(
   tenantId: string,
   tripId: string,
@@ -1355,6 +1375,8 @@ export async function updateTrip(
   // and still preserves manual legs, assignments and leg history.
   const flightsChanged = input.flights !== undefined || input.hotels !== undefined;
   let scheduleConflicts: ScheduleConflict[] = [];
+  // D23: legs whose date/departure changed in applyTripLegs; messaged after all writes.
+  const rescheduledLegIds: string[] = [];
   if (input.legs !== undefined || flightsChanged) {
     let legsToApply: any[] = input.legs || [];
     let recalculated = false;
@@ -1403,6 +1425,7 @@ export async function updateTrip(
     }
 
     const applied = await applyTripLegs(tenantId, tripId, legsToApply);
+    for (const change of applied.changes) rescheduledLegIds.push(change.legId);
     if (recalculated) {
       await notifyLegScheduleChanges(tenantId, tripId, applied.changes);
       if (applied.changes.length > 0) {
@@ -1451,6 +1474,7 @@ export async function updateTrip(
 
   if (fields.length === 0 && !actor?.userId) {
     const tripData = await getTripById(tenantId, tripId);
+    await notifyLegDocumentScheduleChanges(tenantId, rescheduledLegIds, actor?.userId ?? null);
     const withInvoiceSync = { ...tripData, invoiceSync: undefined as TripInvoiceSyncResult | undefined };
     return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
   }
@@ -1481,13 +1505,21 @@ export async function updateTrip(
   }
 
   const updatedTrip = await getTripById(tenantId, tripId);
+  // All trip + leg writes are committed; now issue versioned work orders and
+  // automatic messages for any leg whose schedule changed (best-effort).
+  await notifyLegDocumentScheduleChanges(tenantId, rescheduledLegIds, actor?.userId ?? null);
   // `invoiceSync` stays undefined (and is omitted from JSON) when the price was
   // not part of this edit; the type always exposes it for API consumers.
   const withInvoiceSync = { ...updatedTrip, invoiceSync };
   return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
 }
 
-export async function cancelTrip(tenantId: string, tripId: string, input: CancelTripInput) {
+export async function cancelTrip(
+  tenantId: string,
+  tripId: string,
+  input: CancelTripInput,
+  actor?: { userId?: string | null },
+) {
   const existing = await queryOne<TripRow>(
     'SELECT id, status, closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL', [tripId, tenantId]
   );
@@ -1503,6 +1535,19 @@ export async function cancelTrip(tenantId: string, tripId: string, input: Cancel
   emitToTenant(tenantId, REALTIME_EVENTS.TRIP_STATUS_CHANGED, {
     tenantId, tripId, status: cancelled.status, rejectionReason: input.rejectionReason,
   });
+  // D23: every open leg of the cancelled trip sends the automatic cancellation
+  // message (with that leg's current work order version attached).
+  const cancelledLegs: any[] = Array.isArray((cancelled as any)?.legs) ? (cancelled as any).legs : [];
+  const cancelledLegIds: string[] = cancelledLegs
+    .filter((leg: any) => leg && leg.id && leg.status !== 'completed' && leg.status !== 'cancelled')
+    .map((leg: any) => String(leg.id));
+  for (const legId of Array.from(new Set(cancelledLegIds))) {
+    try {
+      await notifyLegEvent(tenantId, { legId, eventType: 'leg_cancelled', actorId: actor?.userId ?? null });
+    } catch (err) {
+      logger.warn({ err, tenantId, legId }, 'Failed to send leg cancelled message');
+    }
+  }
   return cancelled;
 }
 

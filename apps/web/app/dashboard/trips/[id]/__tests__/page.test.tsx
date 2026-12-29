@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import TripDetailPage from "@/app/dashboard/trips/[id]/page";
 import { translate } from "@/lib/i18n";
@@ -915,5 +915,317 @@ describe("TripDetailPage trip action errors (B26)", () => {
 
   it("provides Arabic label for open legs", () => {
     expect(translate("ar", "trips.detail.openLegsTitle")).toBe("المراحل المفتوحة");
+  });
+});
+
+describe("TripDetailPage D23 work orders, programme confirmation and automatic messages", () => {
+  const docLeg = {
+    id: "leg-1",
+    legNo: 1,
+    legCode: "TR-2026-0035-S1",
+    origin: "Jeddah Airport",
+    destination: "Makkah Hotel",
+    legDate: "2026-12-20",
+    departureTime: "08:00",
+    arrivalTime: "10:00",
+    routeType: "transfer",
+    status: "scheduled",
+    paxPlanned: 40,
+    assignments: [],
+  };
+
+  const docTripResponse = {
+    success: true,
+    data: {
+      trip: {
+        id: "trip-1",
+        tripNumber: "TR-2026-0035",
+        tripTitle: "D23 documents trip",
+        status: "scheduled",
+        legs: [docLeg],
+      },
+      passengers: [],
+    },
+  };
+
+  const driverSentMessage = {
+    id: "msg-driver",
+    tripId: "trip-1",
+    tripLegId: "leg-1",
+    eventKey: "time_changed:leg:leg-1:wo2:2026-12-20T06:00:00.000Z",
+    eventType: "time_changed",
+    recipientType: "driver",
+    recipientKey: "user:driver-1",
+    recipientName: "Driver One",
+    channel: "in_app",
+    status: "sent",
+    error: null,
+    language: "en",
+    documentVersion: 2,
+    payload: {},
+    createdAt: "2026-12-29T10:00:00.000Z",
+    attempts: 1,
+  };
+
+  const agentFailedMessage = {
+    id: "msg-agent",
+    tripId: "trip-1",
+    tripLegId: "leg-1",
+    eventKey: "time_changed:leg:leg-1:wo2:2026-12-20T06:00:00.000Z",
+    eventType: "time_changed",
+    recipientType: "agent",
+    recipientKey: "customer:agent-1",
+    recipientName: "ABC Travel Co",
+    channel: "email",
+    status: "failed",
+    error: "Email delivery failed",
+    language: "en",
+    documentVersion: 2,
+    payload: {},
+    createdAt: "2026-12-29T10:01:00.000Z",
+    attempts: 1,
+  };
+
+  function pdfFileResponse(filename?: string) {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          filename && String(name).toLowerCase() === "content-disposition"
+            ? `attachment; filename="${filename}"`
+            : null,
+      },
+      blob: () => Promise.resolve(new Blob(["%PDF-1.4"])),
+    });
+  }
+
+  function jsonOk(data: any) {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: () => Promise.resolve({ success: true, data }),
+    });
+  }
+
+  function jsonFail(message: string, status = 500) {
+    return Promise.resolve({
+      ok: false,
+      status,
+      headers: { get: () => "application/json" },
+      json: () => Promise.resolve({ success: false, error: { message } }),
+    });
+  }
+
+  function installDocFetch(opts: {
+    messages?: () => any;
+    resend?: () => any;
+    workOrderPdf?: () => any;
+    programmePdf?: () => any;
+  } = {}) {
+    mockFetch.mockImplementation((url: any, init?: any) => {
+      const u = String(url);
+      if (u.includes("/trip-profitability/")) {
+        return Promise.resolve({ json: () => Promise.resolve(financialsResponse) });
+      }
+      if (u.endsWith("/leg-documents/legs/leg-1/work-order/pdf")) {
+        return opts.workOrderPdf ? opts.workOrderPdf() : pdfFileResponse();
+      }
+      if (u.endsWith("/leg-documents/trips/trip-1/programme-confirmation/pdf")) {
+        return opts.programmePdf ? opts.programmePdf() : pdfFileResponse();
+      }
+      if (u.endsWith("/leg-documents/legs/leg-1/messages")) {
+        return opts.messages ? opts.messages() : jsonOk([]);
+      }
+      if (/\/leg-documents\/messages\/[^/]+\/resend$/.test(u) && init?.method === "POST") {
+        return opts.resend ? opts.resend() : jsonOk({});
+      }
+      return Promise.resolve({ json: () => Promise.resolve(docTripResponse) });
+    });
+  }
+
+  let clickSpy: any;
+  let clickedDownload = "";
+
+  beforeEach(() => {
+    clickedDownload = "";
+    (URL as any).createObjectURL = vi.fn(() => "blob:doc");
+    (URL as any).revokeObjectURL = vi.fn();
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clickedDownload = this.download;
+    });
+  });
+
+  afterEach(() => {
+    clickSpy.mockRestore();
+  });
+
+  it("downloads the leg work order PDF with the fallback filename", async () => {
+    installDocFetch();
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Work order PDF" }));
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) => String(url).endsWith("/leg-documents/legs/leg-1/work-order/pdf")),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    expect(clickedDownload).toBe("work-order-TR-2026-0035-S1.pdf");
+    expect((URL as any).createObjectURL).toHaveBeenCalled();
+    expect((URL as any).revokeObjectURL).toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("downloads the programme confirmation PDF from the trip header", async () => {
+    installDocFetch();
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Programme confirmation PDF" }));
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) =>
+          String(url).endsWith("/leg-documents/trips/trip-1/programme-confirmation/pdf"),
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+    expect(clickedDownload).toBe("programme-confirmation-TR-2026-0035.pdf");
+    expect((URL as any).createObjectURL).toHaveBeenCalled();
+  });
+
+  it("shows an inline error when a PDF download fails", async () => {
+    installDocFetch({
+      workOrderPdf: () => Promise.resolve({ ok: false, status: 500, headers: { get: () => null } }),
+    });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Work order PDF" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not download the PDF.");
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
+
+  it("toggles the message log, fetches messages and renders recipient, status and version", async () => {
+    installDocFetch({ messages: () => jsonOk([driverSentMessage, agentFailedMessage]) });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Messages" }));
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(([url]) => String(url).endsWith("/leg-documents/legs/leg-1/messages")),
+      ).toBe(true),
+    );
+
+    const panel = await screen.findByTestId("leg-messages-leg-1");
+    expect(within(panel).getByText("Automatic messages")).toBeInTheDocument();
+    expect(within(panel).getAllByText("Time changed")).toHaveLength(2);
+    expect(within(panel).getByText("Driver")).toBeInTheDocument();
+    expect(within(panel).getByText("Driver One")).toBeInTheDocument();
+    expect(within(panel).getByText("Agent")).toBeInTheDocument();
+    expect(within(panel).getByText("ABC Travel Co")).toBeInTheDocument();
+    expect(within(panel).getByText("In-app")).toBeInTheDocument();
+    expect(within(panel).getByText("Email")).toBeInTheDocument();
+    expect(within(panel).getAllByText("Version 2")).toHaveLength(2);
+    expect(within(panel).getByText("Sent")).toBeInTheDocument();
+    expect(within(panel).getByText("Failed")).toBeInTheDocument();
+    expect(within(panel).getByText("Email delivery failed")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Resend" })).toBeInTheDocument();
+
+    // The toggle closes the panel again.
+    fireEvent.click(screen.getByRole("button", { name: "Hide messages" }));
+    expect(screen.queryByTestId("leg-messages-leg-1")).not.toBeInTheDocument();
+  });
+
+  it("shows the empty state when no messages have been sent", async () => {
+    installDocFetch({ messages: () => jsonOk([]) });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Messages" }));
+
+    const panel = await screen.findByTestId("leg-messages-leg-1");
+    expect(await within(panel).findByText("No messages have been sent for this leg yet.")).toBeInTheDocument();
+  });
+
+  it("shows an inline error when the message log fails to load", async () => {
+    installDocFetch({ messages: () => jsonFail("boom") });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Messages" }));
+
+    const panel = await screen.findByTestId("leg-messages-leg-1");
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("Could not load the message log.");
+  });
+
+  it("resends a failed message, posts to the resend endpoint and refreshes the log", async () => {
+    let messagesCalls = 0;
+    const resentMessage = {
+      ...agentFailedMessage,
+      status: "sent",
+      error: null,
+      attempts: 2,
+      payload: { attempts: [{ at: "2026-12-29T10:05:00.000Z", by: "manager-1", status: "sent" }] },
+    };
+    installDocFetch({
+      messages: () => {
+        messagesCalls += 1;
+        return jsonOk(messagesCalls === 1 ? [agentFailedMessage] : [resentMessage]);
+      },
+      resend: () => jsonOk(resentMessage),
+    });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Messages" }));
+    const panel = await screen.findByTestId("leg-messages-leg-1");
+    const resendButton = await within(panel).findByRole("button", { name: "Resend" });
+    expect(within(panel).getByText("Failed")).toBeInTheDocument();
+
+    fireEvent.click(resendButton);
+
+    await waitFor(() => {
+      const post = mockFetch.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/leg-documents/messages/msg-agent/resend") && init?.method === "POST",
+      );
+      expect(post).toBeTruthy();
+      expect(JSON.parse(post![1].body)).toEqual({});
+    });
+
+    await waitFor(() => expect(messagesCalls).toBe(2));
+    await waitFor(() =>
+      expect(within(panel).queryByRole("button", { name: "Resend" })).not.toBeInTheDocument(),
+    );
+    expect(within(panel).getByText("Sent again")).toBeInTheDocument();
+    expect(within(panel).getByText("2 attempts")).toBeInTheDocument();
+    expect(within(panel).queryByText("Email delivery failed")).not.toBeInTheDocument();
+  });
+
+  it("keeps the failed row and shows an inline error when resend fails", async () => {
+    installDocFetch({
+      messages: () => jsonOk([agentFailedMessage]),
+      resend: () => jsonFail("Mail server down"),
+    });
+    render(<TripDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Messages" }));
+    const panel = await screen.findByTestId("leg-messages-leg-1");
+    fireEvent.click(await within(panel).findByRole("button", { name: "Resend" }));
+
+    expect(await within(panel).findByText("Could not resend the message.")).toBeInTheDocument();
+    expect(within(panel).getByText("Failed")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Resend" })).toBeInTheDocument();
+  });
+
+  it("provides Arabic labels for D23 document actions and the message log", () => {
+    expect(translate("ar", "legDocuments.workOrderPdf")).toBe("ملف أمر العمل PDF");
+    expect(translate("ar", "legDocuments.programmeConfirmationPdf")).toBe("ملف تأكيد البرنامج PDF");
+    expect(translate("ar", "legDocuments.messagesButton")).toBe("الرسائل");
+    expect(translate("ar", "legDocuments.messagesTitle")).toBe("الرسائل التلقائية");
+    expect(translate("ar", "legDocuments.statusFailed")).toBe("فشلت");
+    expect(translate("ar", "legDocuments.eventTimeChanged")).toBe("تغيير الوقت");
   });
 });

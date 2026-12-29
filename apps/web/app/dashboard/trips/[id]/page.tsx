@@ -3,14 +3,15 @@
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil, Bus, Plus, ClipboardList } from "lucide-react";
+import { ArrowLeft, FileText, UserPlus, Trash2, Play, CheckCircle, XCircle, AlertTriangle, UserCheck, Route, Users, Plane, Hotel, Printer, X, Pencil, Bus, Plus, ClipboardList, Download, MessageSquare } from "lucide-react";
 import TripTimeline from "@/components/TripTimeline";
 import ProgressRing from "@/components/ProgressRing";
 import BulkAssignModal from "@/components/BulkAssignModal";
 import VehicleManifestModal from "./VehicleManifestModal";
 import PartnerAssignModal from "./PartnerAssignModal";
 import { useSocketEvent } from "@/components/SocketProvider";
-import { useLanguage, formatDate, formatNumber, formatCurrency } from "@/lib/i18n";
+import { useLanguage, formatDate, formatDateTime, formatNumber, formatCurrency } from "@/lib/i18n";
+import { api } from "@/services/api";
 import { takeTripScheduleWarnings } from "@/lib/tripScheduleWarnings";
 import { takeTripInvoiceSync, type TripInvoiceSyncFlash } from "@/lib/tripInvoiceSync";
 import styles from "./page.module.css";
@@ -108,6 +109,57 @@ function invoiceVatBasisKey(priceIncludesVat: boolean | null | undefined): strin
   return priceIncludesVat ? "trips.detail.vatIncluded" : "trips.detail.vatAdded";
 }
 
+// D23: labels for the per-leg automatic message log.
+function legEventLabel(eventType: string | null | undefined, t: (key: string) => string): string {
+  switch (eventType) {
+    case "assignment_approved":
+      return t("legDocuments.eventAssignmentApproved");
+    case "time_changed":
+      return t("legDocuments.eventTimeChanged");
+    case "assignment_changed":
+      return t("legDocuments.eventAssignmentChanged");
+    case "leg_cancelled":
+      return t("legDocuments.eventLegCancelled");
+    default:
+      return t("legDocuments.eventLegUpdated");
+  }
+}
+
+function legChannelLabel(channel: string | null | undefined, t: (key: string) => string): string {
+  switch (channel) {
+    case "in_app":
+      return t("legDocuments.channelInApp");
+    case "email":
+      return t("legDocuments.channelEmail");
+    case "log":
+      return t("legDocuments.channelLog");
+    default:
+      return channel || "—";
+  }
+}
+
+function legRecipientTypeLabel(recipientType: string | null | undefined, t: (key: string) => string): string {
+  switch (recipientType) {
+    case "driver":
+      return t("legDocuments.recipientDriver");
+    case "agent":
+      return t("legDocuments.recipientAgent");
+    default:
+      return recipientType || "—";
+  }
+}
+
+function legMessageStatusLabel(
+  status: string | null | undefined,
+  attempts: number | null | undefined,
+  t: (key: string) => string,
+): string {
+  if (status === "failed") return t("legDocuments.statusFailed");
+  if (status === "pending") return t("legDocuments.statusPending");
+  if (Number(attempts || 1) > 1) return t("legDocuments.statusResent");
+  return t("legDocuments.statusSent");
+}
+
 export default function TripDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
@@ -162,6 +214,85 @@ export default function TripDetailPage() {
   const [confirmCheck, setConfirmCheck] = useState<null | { ok: boolean; issues: any[] }>(null);
   const [checkingConfirm, setCheckingConfirm] = useState(false);
   const [confirmCheckError, setConfirmCheckError] = useState("");
+  // D23: work order / programme confirmation PDFs + per-leg automatic message log
+  const [documentLoading, setDocumentLoading] = useState("");
+  const [documentErrors, setDocumentErrors] = useState<Record<string, boolean>>({});
+  const [programmeDownloadError, setProgrammeDownloadError] = useState(false);
+  const [openMessagesLegId, setOpenMessagesLegId] = useState<string | null>(null);
+  const [legMessages, setLegMessages] = useState<Record<string, any[]>>({});
+  const [legMessagesLoading, setLegMessagesLoading] = useState<string | null>(null);
+  const [legMessagesError, setLegMessagesError] = useState<Record<string, boolean>>({});
+  const [resendingMessageId, setResendingMessageId] = useState<string | null>(null);
+  const [resendError, setResendError] = useState<Record<string, boolean>>({});
+
+  async function downloadWorkOrderPdf(leg: any) {
+    const legId = String(leg?.id || "");
+    if (!legId) return;
+    const key = `work-order:${legId}`;
+    setDocumentLoading(key);
+    setDocumentErrors((prev) => ({ ...prev, [key]: false }));
+    try {
+      await api.download(
+        `/leg-documents/legs/${legId}/work-order/pdf`,
+        `work-order-${leg.legCode || legId.slice(0, 8)}.pdf`,
+      );
+    } catch {
+      setDocumentErrors((prev) => ({ ...prev, [key]: true }));
+    } finally {
+      setDocumentLoading("");
+    }
+  }
+
+  async function downloadProgrammeConfirmationPdf() {
+    const tripId = String(trip?.id || id);
+    setDocumentLoading("programme-confirmation");
+    setProgrammeDownloadError(false);
+    try {
+      await api.download(
+        `/leg-documents/trips/${tripId}/programme-confirmation/pdf`,
+        `programme-confirmation-${trip?.tripNumber || tripId.slice(0, 8)}.pdf`,
+      );
+    } catch {
+      setProgrammeDownloadError(true);
+    } finally {
+      setDocumentLoading("");
+    }
+  }
+
+  async function fetchLegMessages(legId: string) {
+    setLegMessagesLoading(legId);
+    setLegMessagesError((prev) => ({ ...prev, [legId]: false }));
+    try {
+      const rows = await api.get<any[]>(`/leg-documents/legs/${legId}/messages`);
+      setLegMessages((prev) => ({ ...prev, [legId]: Array.isArray(rows) ? rows : [] }));
+    } catch {
+      setLegMessagesError((prev) => ({ ...prev, [legId]: true }));
+    } finally {
+      setLegMessagesLoading((cur) => (cur === legId ? null : cur));
+    }
+  }
+
+  function toggleLegMessages(legId: string) {
+    if (openMessagesLegId === legId) {
+      setOpenMessagesLegId(null);
+      return;
+    }
+    setOpenMessagesLegId(legId);
+    void fetchLegMessages(legId);
+  }
+
+  async function resendLegMessage(legId: string, logId: string) {
+    setResendingMessageId(logId);
+    setResendError((prev) => ({ ...prev, [logId]: false }));
+    try {
+      await api.post(`/leg-documents/messages/${logId}/resend`, {});
+      await fetchLegMessages(legId);
+    } catch {
+      setResendError((prev) => ({ ...prev, [logId]: true }));
+    } finally {
+      setResendingMessageId((cur) => (cur === logId ? null : cur));
+    }
+  }
 
   async function runConfirmCheck() {
     setCheckingConfirm(true);
@@ -524,6 +655,17 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           </button>
           <button
             type="button"
+            className={styles.editBtn}
+            onClick={downloadProgrammeConfirmationPdf}
+            disabled={documentLoading === "programme-confirmation"}
+          >
+            <Download size={13} />{" "}
+            {documentLoading === "programme-confirmation"
+              ? t("legDocuments.downloading")
+              : t("legDocuments.programmeConfirmationPdf")}
+          </button>
+          <button
+            type="button"
             className={styles.manifestBtn}
             onClick={() => { setShowSaveTemplate((v) => !v); setTemplateError(""); }}
           >
@@ -554,6 +696,12 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
           </span>
         </div>
       </div>
+
+      {programmeDownloadError && (
+        <div className={styles.legDocError} role="alert" style={{ marginBottom: 10 }}>
+          {t("legDocuments.downloadFailed")}
+        </div>
+      )}
 
       {templateSavedNote && (
         <div className={styles.scheduleWarning} role="status">
@@ -854,6 +1002,138 @@ t("trips.detail.titleFallback")} <span className={styles.tripId}>#{trip.tripNumb
                                   {t("common.cancel")}
                                 </button>
                               </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <div className={styles.legDocActions}>
+                        <button
+                          type="button"
+                          className={styles.legDocBtn}
+                          onClick={() => downloadWorkOrderPdf(leg)}
+                          disabled={documentLoading === `work-order:${leg.id}`}
+                        >
+                          <Download size={11} />{" "}
+                          {documentLoading === `work-order:${leg.id}`
+                            ? t("legDocuments.downloading")
+                            : t("legDocuments.workOrderPdf")}
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.legDocBtn} ${openMessagesLegId === leg.id ? styles.legDocBtnActive : ""}`}
+                          onClick={() => toggleLegMessages(String(leg.id))}
+                          aria-expanded={openMessagesLegId === leg.id}
+                        >
+                          <MessageSquare size={11} />{" "}
+                          {openMessagesLegId === leg.id
+                            ? t("legDocuments.hideMessages")
+                            : t("legDocuments.messagesButton")}
+                        </button>
+                        {documentErrors[`work-order:${leg.id}`] && (
+                          <span className={styles.legDocError} role="alert">{t("legDocuments.downloadFailed")}</span>
+                        )}
+                      </div>
+                      {openMessagesLegId === leg.id && (
+                        <div
+                          className={styles.legMessagesPanel}
+                          role="region"
+                          aria-label={t("legDocuments.messagesTitle")}
+                          data-testid={`leg-messages-${leg.id}`}
+                        >
+                          <h4 className={styles.legMessagesTitle}>
+                            <MessageSquare size={12} /> {t("legDocuments.messagesTitle")}
+                          </h4>
+                          {legMessagesLoading === leg.id ? (
+                            <div className={styles.legMessagesEmpty}>{t("legDocuments.messagesLoading")}</div>
+                          ) : legMessagesError[String(leg.id)] ? (
+                            <div className={styles.legDocError} role="alert">{t("legDocuments.messagesLoadFailed")}</div>
+                          ) : (legMessages[String(leg.id)] || []).length === 0 ? (
+                            <div className={styles.legMessagesEmpty}>{t("legDocuments.noMessages")}</div>
+                          ) : (
+                            <div className={styles.legMessagesScroll}>
+                              <table className={styles.legMessagesTable}>
+                                <thead>
+                                  <tr>
+                                    <th>{t("legDocuments.event")}</th>
+                                    <th>{t("legDocuments.recipient")}</th>
+                                    <th>{t("legDocuments.channel")}</th>
+                                    <th>{t("legDocuments.status")}</th>
+                                    <th>{t("legDocuments.versionLabel")}</th>
+                                    <th>{t("legDocuments.sentAt")}</th>
+                                    <th>{t("legDocuments.error")}</th>
+                                    <th>{t("common.actions")}</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {(legMessages[String(leg.id)] || []).map((msg: any) => (
+                                    <tr key={msg.id} data-testid={`leg-message-row-${msg.id}`}>
+                                      <td>{legEventLabel(msg.eventType, t)}</td>
+                                      <td>
+                                        <span className={styles.legMessageRecipientType}>
+                                          {legRecipientTypeLabel(msg.recipientType, t)}
+                                        </span>{" "}
+                                        <span>{msg.recipientName || msg.recipientKey || "—"}</span>
+                                        {msg.recipientName && msg.recipientKey && msg.recipientName !== msg.recipientKey && (
+                                          <div className={styles.legMessageKey}>{msg.recipientKey}</div>
+                                        )}
+                                      </td>
+                                      <td>{legChannelLabel(msg.channel, t)}</td>
+                                      <td>
+                                        <span
+                                          className={`${styles.legMessageStatus} ${
+                                            msg.status === "failed"
+                                              ? styles.legMessageStatusFailed
+                                              : styles.legMessageStatusSent
+                                          }`}
+                                        >
+                                          {legMessageStatusLabel(msg.status, msg.attempts, t)}
+                                        </span>
+                                        {Number(msg.attempts || 1) > 1 && (
+                                          <div className={styles.legMessageAttempts}>
+                                            {t("legDocuments.attemptsCount").replace("{count}", String(msg.attempts))}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td>
+                                        {msg.documentVersion != null
+                                          ? t("legDocuments.version").replace("{version}", String(msg.documentVersion))
+                                          : "—"}
+                                      </td>
+                                      <td>{msg.createdAt ? formatDateTime(msg.createdAt, lang) : "—"}</td>
+                                      <td>
+                                        {msg.error ? (
+                                          <span className={styles.legDocError}>{msg.error}</span>
+                                        ) : (
+                                          "—"
+                                        )}
+                                      </td>
+                                      <td>
+                                        {msg.status === "failed" ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className={styles.legResendBtn}
+                                              onClick={() => resendLegMessage(String(leg.id), String(msg.id))}
+                                              disabled={resendingMessageId === msg.id}
+                                            >
+                                              {resendingMessageId === msg.id
+                                                ? t("legDocuments.resending")
+                                                : t("legDocuments.resend")}
+                                            </button>
+                                            {resendError[String(msg.id)] && (
+                                              <div className={styles.legDocError} role="alert">
+                                                {t("legDocuments.resendFailed")}
+                                              </div>
+                                            )}
+                                          </>
+                                        ) : (
+                                          "—"
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
                             </div>
                           )}
                         </div>

@@ -26,6 +26,8 @@ export const legDocumentsEn: Record<string, string> = {
   "legDocuments.agentPortalNote":
     "The agent's programme confirmation is versioned together with the trip.",
 
+  "legDocuments.messagesButton": "Messages",
+  "legDocuments.hideMessages": "Hide messages",
   "legDocuments.messagesTitle": "Automatic messages",
   "legDocuments.messagesSubtitle":
     "Messages sent to the agent and drivers. Each event is sent once per recipient.",
@@ -87,6 +89,8 @@ export const legDocumentsAr: Record<string, string> = {
   "legDocuments.noPriceNote": "لا تتضمن أوامر العمل أي أسعار.",
   "legDocuments.agentPortalNote": "يُصدَر تأكيد البرنامج الخاص بالوكيل بإصدارات متزامنة مع الرحلة.",
 
+  "legDocuments.messagesButton": "الرسائل",
+  "legDocuments.hideMessages": "إخفاء الرسائل",
   "legDocuments.messagesTitle": "الرسائل التلقائية",
   "legDocuments.messagesSubtitle":
     "الرسائل المرسلة إلى الوكيل والسائقين. تُرسل كل واقعة مرة واحدة لكل مستلم.",
