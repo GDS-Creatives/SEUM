@@ -1,7 +1,9 @@
 import { v4 as uuid } from 'uuid';
 import { query, queryOne } from '../db';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
+import { logger } from '../utils/logger';
 import { recordAssignmentHistory, syncTripRollup } from './tripLegService';
+import { notifyLegEvent } from './legMessageService';
 
 /**
  * D18: change requests for approved/assigned legs.
@@ -412,6 +414,17 @@ export async function acceptLegChangeRequest(
       decisionNote,
     },
   });
+
+  // D23: accepted changes are committed → refresh the work order and notify.
+  try {
+    await notifyLegEvent(tenantId, {
+      legId: requestRow.trip_leg_id,
+      eventType: 'time_changed',
+      actorId: actor?.userId ?? null,
+    });
+  } catch (err) {
+    logger.warn({ err, tenantId, legId: requestRow.trip_leg_id }, 'Failed to send leg change-request message');
+  }
 
   return getRequestById(tenantId, requestId);
 }

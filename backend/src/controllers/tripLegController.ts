@@ -105,7 +105,7 @@ export async function saveVehiclePassengerAllocations(req: Request, res: Respons
 export async function updateLeg(req: Request, res: Response, next: NextFunction) {
   try {
     const input = updateTripLegSchema.parse(req.body);
-    const leg = await legService.updateLeg(req.user!.tenantId, req.params.id, input);
+    const leg = await legService.updateLeg(req.user!.tenantId, req.params.id, input, actorOf(req));
     sendSuccess(res, leg, 'Trip leg updated');
   } catch (err) { next(err); }
 }

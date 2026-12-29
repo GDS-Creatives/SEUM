@@ -70,7 +70,7 @@ export async function delayTrip(req: Request, res: Response, next: NextFunction)
 export async function cancelTrip(req: Request, res: Response, next: NextFunction) {
   try {
     const data = cancelTripSchema.parse(req.body);
-    const trip = await tripService.cancelTrip(req.user!.tenantId, req.params.id, data);
+    const trip = await tripService.cancelTrip(req.user!.tenantId, req.params.id, data, { userId: req.user!.userId });
     return sendSuccess(res, trip, 'Trip cancelled');
   } catch (err) { next(err); }
 }

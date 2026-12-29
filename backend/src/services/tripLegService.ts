@@ -10,7 +10,9 @@ import {
   scheduleIntervalsOverlap,
 } from '../utils/time';
 import { createAuditLog } from '../middleware/audit';
+import { logger } from '../utils/logger';
 import { createNotification } from './notificationService';
+import { notifyLegEvent } from './legMessageService';
 import {
   assertLegTransition,
   createAllowancesForLeg,
@@ -157,6 +159,39 @@ export async function recordAssignmentHistory(record: AssignmentHistoryRecord) {
       record.snapshot === undefined || record.snapshot === null ? null : JSON.stringify(record.snapshot),
     ],
   );
+}
+
+type LegDocumentEventType = 'assignment_approved' | 'time_changed' | 'assignment_changed' | 'leg_cancelled';
+
+/**
+ * D23: best-effort automatic document refresh + message after a committed leg
+ * or assignment change. Deduplicates leg ids (strongest event wins) and never
+ * lets a messaging failure break the underlying operation.
+ */
+async function notifyLegDocumentEvents(
+  tenantId: string,
+  events: Array<{ legId: string; eventType: LegDocumentEventType }>,
+  actorId: string | null,
+): Promise<void> {
+  const rank: Record<LegDocumentEventType, number> = {
+    assignment_approved: 1,
+    assignment_changed: 2,
+    time_changed: 3,
+    leg_cancelled: 4,
+  };
+  const merged = new Map<string, LegDocumentEventType>();
+  for (const { legId, eventType } of events) {
+    if (!legId) continue;
+    const current = merged.get(legId);
+    if (!current || rank[eventType] > rank[current]) merged.set(legId, eventType);
+  }
+  for (const [legId, eventType] of merged) {
+    try {
+      await notifyLegEvent(tenantId, { legId, eventType, actorId });
+    } catch (err) {
+      logger.warn({ err, tenantId, legId, eventType }, 'Failed to send leg document message');
+    }
+  }
 }
 
 function mapAssignment(a: any) {
@@ -861,7 +896,12 @@ async function getLegRow(tenantId: string, legId: string) {
   return row;
 }
 
-export async function updateLeg(tenantId: string, legId: string, input: UpdateTripLegInput) {
+export async function updateLeg(
+  tenantId: string,
+  legId: string,
+  input: UpdateTripLegInput,
+  actor?: StatusActor,
+) {
   const leg = await getLegRow(tenantId, legId);
   assertLegTripWritable(leg);
   if (['completed', 'cancelled'].includes(leg.trip_status)) {
@@ -950,7 +990,33 @@ export async function updateLeg(tenantId: string, legId: string, input: UpdateTr
       [legId, tenantId],
     );
   }
-  return getLegById(tenantId, legId);
+  // D23: a leg detail that appears on the work order changed → new version + message.
+  const normText = (value: any) => {
+    if (value === null || value === undefined) return null;
+    const trimmed = String(value).trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+  const normStamp = (value: any) => {
+    if (!value) return null;
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? String(value) : d.toISOString();
+  };
+  const documentRelevantChange =
+    (input.legDate !== undefined && normDate(input.legDate) !== normDate(leg.leg_date)) ||
+    (input.departureTime !== undefined && normTime(input.departureTime) !== normTime(leg.departure_time)) ||
+    (input.arrivalTime !== undefined && normTime(input.arrivalTime) !== normTime(leg.arrival_time)) ||
+    (input.pickupPoint !== undefined && normText(input.pickupPoint) !== normText(leg.pickup_point)) ||
+    ((input as any).pickupAt !== undefined && normStamp((input as any).pickupAt) !== normStamp(leg.pickup_at)) ||
+    (input.origin !== undefined && normText(input.origin) !== normText(leg.origin)) ||
+    (input.destination !== undefined && normText(input.destination) !== normText(leg.destination)) ||
+    (input.flightTerminal !== undefined && normText(input.flightTerminal) !== normText(leg.flight_terminal)) ||
+    (input.flightNumber !== undefined && normText(input.flightNumber) !== normText(leg.flight_number));
+
+  const updatedLeg = await getLegById(tenantId, legId);
+  if (documentRelevantChange) {
+    await notifyLegDocumentEvents(tenantId, [{ legId, eventType: 'time_changed' }], actor?.userId ?? null);
+  }
+  return updatedLeg;
 }
 
 export async function updateLegStatus(
@@ -1186,7 +1252,12 @@ export async function updateLegStatus(
     userAgent: null,
   });
 
-  return getLegById(tenantId, legId);
+  const updatedLeg = await getLegById(tenantId, legId);
+  // D23: cancellation is committed (assignments freed, history written) → notify.
+  if (status === 'cancelled') {
+    await notifyLegDocumentEvents(tenantId, [{ legId, eventType: 'leg_cancelled' }], actor?.userId ?? null);
+  }
+  return updatedLeg;
 }
 
 /** IATA code from a city name or a literal 3-letter airport code. */
@@ -1374,6 +1445,11 @@ export async function updateLegFlight(
     || oldDepartureTime !== nextDepartureTime
     || oldPickupMs !== nextPickupMs
   );
+  // D23: any pickup/landing/flight detail visible on the work order changed.
+  const flightDetailsChanged = timeChanged
+    || (!isDepartureLeg && timeProvided && rawTime === null && leg.landing_time != null)
+    || (input.flightNumber !== undefined && (input.flightNumber || null) !== (leg.flight_number || null))
+    || (input.flightAirline !== undefined && (input.flightAirline || null) !== (leg.flight_airline || null));
 
   const fields: string[] = [];
   const values: any[] = [];
@@ -1537,6 +1613,9 @@ export async function updateLegFlight(
         arrivalTime: leg.arrival_time,
       })
     : [];
+  if (flightDetailsChanged) {
+    await notifyLegDocumentEvents(tenantId, [{ legId, eventType: 'time_changed' }], actor?.userId ?? null);
+  }
   return {
     ...updatedLeg,
     warnings: [...(updatedLeg.warnings || []), ...scheduleConflicts],
@@ -2689,6 +2768,10 @@ export async function addLegAssignment(
   const tripSettings = await getTripSettings(tenantId);
   const approvalRequired = Boolean(tripSettings.assignmentApprovalRequired);
   const changeReason = input.changeReason?.trim() || null;
+  const hadActiveBefore = currentAssignments.some((a: any) => {
+    const st = a?.approvalStatus ?? a?.approval_status ?? 'approved';
+    return st !== 'rejected' && st !== 'withdrawn';
+  });
   const assignmentId = uuid();
   const approvalStatus = approvalRequired ? 'proposed' : 'approved';
   if (approvalRequired) {
@@ -2761,6 +2844,14 @@ export async function addLegAssignment(
   }
 
   const updated = await getLegById(tenantId, legId);
+  // D23: only approved rows trigger the automatic assignment message.
+  if (!approvalRequired) {
+    await notifyLegDocumentEvents(
+      tenantId,
+      [{ legId, eventType: hadActiveBefore ? 'assignment_changed' : 'assignment_approved' }],
+      actor?.userId ?? null,
+    );
+  }
   return { leg: updated, warnings: updated.warnings };
 }
 
@@ -3311,6 +3402,20 @@ export async function assignLegSlots(
     await autoRecordTurnSkips(tenantId, legId, driverIds, actor?.userId ?? null, input.turnSkipReason);
   }
 
+  // D23: approved assignment changes notify the agent + drivers. Proposed rows
+  // (approval required) stay silent until approveAssignment() runs.
+  const ownSlotsChanged = input.slots.length > 0 && (priorOwn.length === 0 || !sameAsPrior);
+  if (!approvalRequired && ownSlotsChanged) {
+    await notifyLegDocumentEvents(
+      tenantId,
+      [{
+        legId,
+        eventType: priorOwn.length > 0 ? 'assignment_changed' : 'assignment_approved',
+      }],
+      actor?.userId ?? null,
+    );
+  }
+
   return { leg: updated, warnings: updated.warnings, slots: input.slots.length };
 }
 
@@ -3782,6 +3887,30 @@ export async function assignTripLegsBulk(
     }
   }
 
+  // D23: approved bulk assignments notify the agent + drivers per affected leg.
+  // Proposed rows (approval required) stay silent until approval; unchanged
+  // legs (same bus/driver/second driver) are skipped.
+  if (toAssign.length > 0 && !bulkApprovalRequired) {
+    const events: Array<{ legId: string; eventType: LegDocumentEventType }> = [];
+    for (const item of toAssign) {
+      const sourceLeg = legs.find((l: any) => l.id === item.legId);
+      const prior = parseJsonArray(sourceLeg?.existing_assignments).filter((a: any) => {
+        const st = a?.approvalStatus ?? a?.approval_status ?? 'approved';
+        return st !== 'rejected' && st !== 'withdrawn';
+      });
+      const sameAsPrior = prior.length === 1
+        && prior[0].busId === input.busId
+        && prior[0].driverId === input.driverId
+        && (prior[0].secondDriverId ?? null) === bulkSecondDriverId;
+      if (prior.length > 0 && sameAsPrior) continue;
+      events.push({
+        legId: item.legId,
+        eventType: prior.length > 0 ? 'assignment_changed' : 'assignment_approved',
+      });
+    }
+    await notifyLegDocumentEvents(tenantId, events, actor?.userId ?? null);
+  }
+
   return {
     results,
     assigned: toAssign.length,
@@ -3981,6 +4110,18 @@ export async function updateLegAssignment(
   }
 
   const updated = await getLegById(tenantId, legId);
+  // D23: only actual bus/driver/second-driver changes on approved rows notify;
+  // notes-only updates and proposals stay silent.
+  if (!updateApprovalRequired && changed) {
+    await notifyLegDocumentEvents(
+      tenantId,
+      [{
+        legId,
+        eventType: existingActive ? 'assignment_changed' : 'assignment_approved',
+      }],
+      actor?.userId ?? null,
+    );
+  }
   return { leg: updated, warnings: updated.warnings };
 }
 
@@ -4554,7 +4695,8 @@ export async function approveAssignment(
   actor?: StatusActor,
 ) {
   const row = await queryOne<any>(
-    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.second_driver_id, a.approval_status, a.notes,
+    `SELECT a.id, a.trip_leg_id, a.bus_id, a.driver_id, a.second_driver_id, a.approval_status,
+            a.change_reason, a.proposed_at, a.notes,
             tl.trip_id, tl.leg_no, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
             tl.origin, tl.destination, tl.origin_location_id, tl.destination_location_id,
             tl.status AS leg_status, tl.required_vehicle_count, tl.trip_vehicles_required,
@@ -4708,6 +4850,34 @@ export async function approveAssignment(
       resourceId: leg.id,
     });
   }
+
+  // D23: approval is committed and drivers are notified → tell agent + drivers.
+  // A proposal that replaced a prior assignment is an 'assignment_changed'.
+  let replacedPrior = String(row.change_reason || '').trim().length > 0;
+  if (!replacedPrior) {
+    try {
+      const replacedRow = await queryOne<{ found: number }>(
+        `SELECT 1 AS found
+           FROM trip_leg_assignment_history
+          WHERE tenant_id = $1 AND trip_leg_id = $2
+            AND action = 'replaced'
+            AND (assignment_id = $3 OR ($4::timestamptz IS NOT NULL AND created_at >= $4::timestamptz))
+          LIMIT 1`,
+        [tenantId, row.trip_leg_id, assignmentId, row.proposed_at ?? null],
+      );
+      replacedPrior = Boolean(replacedRow);
+    } catch (err) {
+      logger.warn(
+        { err, tenantId, legId: row.trip_leg_id, assignmentId },
+        'Failed to check assignment replacement history',
+      );
+    }
+  }
+  await notifyLegDocumentEvents(
+    tenantId,
+    [{ legId: row.trip_leg_id, eventType: replacedPrior ? 'assignment_changed' : 'assignment_approved' }],
+    actor?.userId ?? null,
+  );
 
   return leg;
 }
