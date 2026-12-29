@@ -354,6 +354,8 @@ describe("BreakdownsPage", () => {
     const dialog = screen.getByRole("dialog");
     const selects = dialog.querySelectorAll("select");
     fireEvent.change(selects[0], { target: { value: "b2" } });
+    // D18: replacing an existing assignment now requires a reason.
+    fireEvent.change(document.getElementById("leg-assign-change-reason")!, { target: { value: "breakdown" } });
     fireEvent.click(screen.getByRole("button", { name: "Assign" }));
 
     await waitFor(() => {
@@ -361,7 +363,8 @@ describe("BreakdownsPage", () => {
       expect(call).toBeDefined();
       expect(call![1]).toEqual(expect.objectContaining({ method: "POST" }));
       expect(JSON.parse(call![1].body)).toEqual({
-        slots: [{ slotIndex: 0, busId: "b2", driverId: "drv1" }],
+        slots: [{ slotIndex: 0, busId: "b2", driverId: "drv1", secondDriverId: null }],
+        changeReason: "Breakdown",
       });
     });
   });
