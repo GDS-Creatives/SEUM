@@ -285,7 +285,7 @@ const DAY_LEGS_SQL = `
          tl.leg_date, tl.departure_time, tl.arrival_time, tl.pickup_at,
          tl.route_type, tl.leg_type, tl.status, tl.pax_planned,
          tl.required_vehicle_count, tl.vehicle_type,
-         t.trip_number, t.trip_title, t.group_no,
+         t.trip_number, t.trip_title, t.group_no, t.status AS trip_status,
          c.name AS agent_name
     FROM trip_legs tl
     JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
@@ -293,6 +293,7 @@ const DAY_LEGS_SQL = `
    WHERE tl.tenant_id = $1
      AND tl.leg_date = $2
      AND tl.status <> 'cancelled'
+     AND t.status <> 'cancelled'
    ORDER BY tl.leg_date, tl.departure_time NULLS LAST, tl.leg_no, tl.id
 `;
 
@@ -370,11 +371,13 @@ const NEAREST_DAYS_SQL = `
     (SELECT MAX(tl.leg_date)
        FROM trip_legs tl
        JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
-      WHERE tl.tenant_id = $1 AND tl.leg_date < $2 AND tl.status <> 'cancelled') AS previous_date,
+      WHERE tl.tenant_id = $1 AND tl.leg_date < $2 AND tl.status <> 'cancelled'
+        AND t.status <> 'cancelled') AS previous_date,
     (SELECT MIN(tl.leg_date)
        FROM trip_legs tl
        JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
-      WHERE tl.tenant_id = $1 AND tl.leg_date > $2 AND tl.status <> 'cancelled') AS next_date
+      WHERE tl.tenant_id = $1 AND tl.leg_date > $2 AND tl.status <> 'cancelled'
+        AND t.status <> 'cancelled') AS next_date
 `;
 
 // ─── row mappers ───
@@ -500,7 +503,12 @@ export async function getDispatchBoard(
     query<any>(NEAREST_DAYS_SQL, [tenantId, selectedDate]),
   ]);
 
-  const legRows = Array.isArray(legRowsRaw) ? legRowsRaw : [];
+  // FIX 14: cancelTrip only flips trips.status to 'cancelled', so that trip's
+  // legs must never reach the board (legs, counters, blocks or availability).
+  // DAY_LEGS_SQL excludes them at SQL level; keep the same guard while mapping
+  // so cancelled-trip rows can never leak into the board payload.
+  const legRows = (Array.isArray(legRowsRaw) ? legRowsRaw : [])
+    .filter((row: any) => String(row?.trip_status ?? '') !== 'cancelled');
   const busRows = Array.isArray(busRowsRaw) ? busRowsRaw : [];
   const maintenanceRows = Array.isArray(maintenanceRowsRaw) ? maintenanceRowsRaw : [];
   const driverRows = Array.isArray(driverRowsRaw) ? driverRowsRaw : [];

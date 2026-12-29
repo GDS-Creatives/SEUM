@@ -57,6 +57,7 @@ const {
   updateLegFlight,
   updateLegStatus,
   updateLegAssignment,
+  removeLegAssignment,
 } = require('../services/tripLegService');
 const { acceptLegChangeRequest } = require('../services/legChangeRequestService');
 
@@ -227,6 +228,30 @@ function setup(overrides: Record<string, any> = {}) {
     historyReplaced: false,
     bulkLegs: [],
     notifyReject: false,
+    removalRow: {
+      id: 'as-1',
+      bus_id: 'bus-1',
+      driver_id: DRIVER_A,
+      second_driver_id: null,
+      partner_company_id: null,
+      partner_vehicle_id: null,
+      partner_driver_id: null,
+      notes: null,
+      approval_status: 'approved',
+      trip_id: 'trip-1',
+      leg_no: 1,
+      leg_code: 'TR-1-L1',
+      leg_date: '2027-01-15',
+      departure_time: '10:00',
+      origin: 'Jeddah',
+      destination: 'Makkah',
+      leg_status: 'scheduled',
+      trip_closing_status: 'open',
+      plate_number: 'ABC 123',
+      driver_name: 'Driver A',
+      second_driver_name: null,
+      partner_driver_name: null,
+    },
     ...overrides,
   };
 
@@ -271,6 +296,10 @@ function setup(overrides: Record<string, any> = {}) {
     // updateLegAssignment existing row
     if (s.includes('FROM trip_leg_assignments WHERE id = $1')) {
       return Promise.resolve(state.existingAssignment);
+    }
+    // removeLegAssignment row
+    if (s.includes('FROM trip_leg_assignments a') && s.includes('JOIN trip_legs l')) {
+      return Promise.resolve(state.removalRow);
     }
     // addLegAssignment bus lookup
     if (s.includes('FROM buses WHERE id = $1 AND tenant_id = $2')) {
@@ -713,6 +742,160 @@ describe('D23 hook — updateLeg', () => {
       'Failed to send leg document message',
     );
   });
+
+  it('sends time_changed when luggage, special requests, stops, pax or vehicle requirements change', async () => {
+    const baseOverrides = {
+      luggage: '1 bag',
+      special_requests: 'none',
+      stops: [{ name: 'A' }],
+      vehicle_requirements: [{ vehicleType: 'Bus', count: 1 }],
+      vehicle_type: 'Bus',
+      required_vehicle_count: 1,
+      pax_planned: 30,
+    };
+    const patches: Array<Record<string, any>> = [
+      { luggage: '2 bags' },
+      { specialRequests: 'wheelchair' },
+      { stops: [{ name: 'B' }] },
+      { vehicleRequirements: [{ vehicleType: 'Hiace', count: 1 }] },
+      { paxPlanned: 45 },
+    ];
+    for (const patch of patches) {
+      setup({ legOverrides: baseOverrides });
+      const leg = await updateLeg(TID, 'leg-1', patch as any, ACTOR);
+      expect(leg.id).toBe('leg-1');
+      expect(notifyCalls()).toHaveLength(1);
+      expect(notifyCalls()[0]).toEqual([
+        TID,
+        { legId: 'leg-1', eventType: 'time_changed', actorId: 'dispatcher-1' },
+      ]);
+    }
+  });
+
+  it('does not notify when work-order fields are unchanged or only notes change', async () => {
+    setup({
+      legOverrides: {
+        luggage: '1 bag',
+        special_requests: 'none',
+        stops: [{ name: 'A' }],
+        vehicle_requirements: [{ vehicleType: 'Bus', count: 1 }],
+        pax_planned: 30,
+      },
+    });
+    await updateLeg(TID, 'leg-1', {
+      luggage: '1 bag',
+      specialRequests: 'none',
+      stops: [{ name: 'A' }],
+      vehicleRequirements: [{ vehicleType: 'Bus', count: 1 }],
+      paxPlanned: 30,
+      notes: 'Call group leader',
+    } as any, ACTOR);
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+});
+
+// ─── removeLegAssignment (Review fix 10) ───
+
+describe('Review fix 10 — removeLegAssignment reason, history and messaging', () => {
+  function historyInserts() {
+    return mockQ.mock.calls
+      .filter(([sql]) => String(sql).includes('INSERT INTO trip_leg_assignment_history'))
+      .map(([, params]) => ({
+        action: params[4], busId: params[5], driverId: params[6],
+        reason: params[10], actorId: params[11],
+        snapshot: params[12] ? JSON.parse(params[12]) : null,
+      }));
+  }
+
+  it('requires a reason to remove an approved assignment and records nothing without one', async () => {
+    setup();
+    await expect(removeLegAssignment(TID, 'leg-1', 'as-1', ACTOR)).rejects.toMatchObject({
+      statusCode: 422,
+      errors: [{ field: 'changeReason', message: 'A reason is required to remove an assignment' }],
+    });
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM trip_leg_assignments'))).toBe(false);
+    expect(historyInserts()).toHaveLength(0);
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+
+  it('removes an approved assignment with a reason, writes removed history and sends assignment_changed', async () => {
+    setup();
+    const leg = await removeLegAssignment(TID, 'leg-1', 'as-1', ACTOR, 'Driver sick');
+    expect(leg.id).toBe('leg-1');
+    const del = mockQ.mock.calls.find(([sql]) => String(sql).includes('DELETE FROM trip_leg_assignments'));
+    expect(del).toBeTruthy();
+    expect(del[1]).toEqual(['as-1', 'leg-1', TID]);
+
+    const rows = historyInserts();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: 'removed', busId: 'bus-1', driverId: DRIVER_A,
+      reason: 'Driver sick', actorId: 'dispatcher-1',
+    });
+    expect(rows[0].snapshot).toMatchObject({
+      legCode: 'TR-1-L1',
+      legDate: '2027-01-15',
+      old: {
+        busPlate: 'ABC 123', driverName: 'Driver A', approvalStatus: 'approved',
+      },
+      new: null,
+    });
+
+    expect(notifyCalls()).toHaveLength(1);
+    expect(notifyCalls()[0]).toEqual([
+      TID,
+      { legId: 'leg-1', eventType: 'assignment_changed', actorId: 'dispatcher-1' },
+    ]);
+  });
+
+  it('allows removing a proposed assignment without a reason and sends no message', async () => {
+    setup();
+    state.removalRow = { ...state.removalRow, approval_status: 'proposed' };
+    const leg = await removeLegAssignment(TID, 'leg-1', 'as-1', ACTOR);
+    expect(leg.id).toBe('leg-1');
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM trip_leg_assignments'))).toBe(true);
+    const rows = historyInserts();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ action: 'removed', reason: null, actorId: 'dispatcher-1' });
+    expect(rows[0].snapshot.old.approvalStatus).toBe('proposed');
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+});
+
+// ─── assignLegSlots empty-slot clear (Review fix 10) ───
+
+describe('Review fix 10 — assignLegSlots empty slots messaging', () => {
+  it('sends assignment_changed when clearing approved own-fleet slots', async () => {
+    setup({
+      approvalRequired: false,
+      legAssignments: [priorOwnAssignment({ approvalStatus: 'approved' })],
+    });
+    await assignLegSlots(
+      TID,
+      'leg-1',
+      { slots: [], changeReason: 'Partner vehicle covers the leg', overrideReason: 'Partner covers the leg' } as any,
+      ACTOR,
+    );
+    expect(notifyCalls()).toHaveLength(1);
+    expect(notifyCalls()[0]).toEqual([
+      TID,
+      { legId: 'leg-1', eventType: 'assignment_changed', actorId: 'dispatcher-1' },
+    ]);
+  });
+
+  it('does not notify when clearing only proposed own-fleet slots', async () => {
+    setup({
+      approvalRequired: false,
+      legAssignments: [priorOwnAssignment({ approvalStatus: 'proposed' })],
+    });
+    await assignLegSlots(
+      TID,
+      'leg-1',
+      { slots: [], changeReason: 'Withdrawing proposal', overrideReason: 'Withdrawing proposal' } as any,
+      ACTOR,
+    );
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
 });
 
 // ─── updateLegFlight ───
@@ -900,35 +1083,35 @@ describe('D23 hook — acceptLegChangeRequest', () => {
     trip_status: 'confirmed',
   };
 
-  it('sends time_changed after accepting a change request', async () => {
-    setup();
-    let requestReads = 0;
+  function setupAcceptTx(leg: any = legForChange, request: any = changeRow()) {
+    mockTx.mockImplementation(async (fn: any) => fn({
+      query: jest.fn(async (sql: string) => {
+        const s = String(sql);
+        if (s.includes('SELECT * FROM trip_leg_change_requests')) return { rows: [request] };
+        if (s.includes('FROM trip_legs tl') && s.includes('tl.pax_planned')) return { rows: [leg] };
+        if (s.includes('UPDATE trip_leg_change_requests')) return { rows: [{ id: 'req-1' }] };
+        return { rows: [] };
+      }),
+      queryOne: jest.fn(async () => null),
+    }));
     mockQ1.mockImplementation((sql: string) => {
       const s = String(sql);
       if (s.includes('FROM trip_leg_change_requests r')) {
-        requestReads += 1;
         return Promise.resolve(
-          requestReads === 1
-            ? changeRow()
-            : changeRow({
-                status: 'accepted',
-                decided_by: APPROVER.userId,
-                decided_at: '2027-01-10T10:00:00Z',
-                decision_note: 'Approved',
-              }),
+          changeRow({ status: 'accepted', decided_by: APPROVER.userId, decision_note: 'Approved' }),
         );
       }
-      if (s.includes('tl.pax_planned') && s.includes('tl.pickup_point')) {
-        return Promise.resolve(legForChange);
-      }
-      if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
       return Promise.resolve(null);
     });
     mockQ.mockImplementation((sql: string) => {
-      const s = String(sql);
-      if (s.includes('UPDATE trip_leg_change_requests')) return Promise.resolve([{ id: 'req-1' }]);
+      if (String(sql).includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
       return Promise.resolve([]);
     });
+  }
+
+  it('sends time_changed after accepting a change request', async () => {
+    setup();
+    setupAcceptTx();
 
     const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
 
@@ -942,26 +1125,7 @@ describe('D23 hook — acceptLegChangeRequest', () => {
 
   it('still accepts the request when notifyLegEvent throws', async () => {
     setup({ notifyReject: true });
-    let requestReads = 0;
-    mockQ1.mockImplementation((sql: string) => {
-      const s = String(sql);
-      if (s.includes('FROM trip_leg_change_requests r')) {
-        requestReads += 1;
-        return Promise.resolve(
-          requestReads === 1
-            ? changeRow()
-            : changeRow({ status: 'accepted', decided_by: APPROVER.userId, decision_note: 'Approved' }),
-        );
-      }
-      if (s.includes('tl.pax_planned') && s.includes('tl.pickup_point')) {
-        return Promise.resolve(legForChange);
-      }
-      return Promise.resolve(null);
-    });
-    mockQ.mockImplementation((sql: string) => {
-      if (String(sql).includes('UPDATE trip_leg_change_requests')) return Promise.resolve([{ id: 'req-1' }]);
-      return Promise.resolve([]);
-    });
+    setupAcceptTx();
 
     const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
 

@@ -45,6 +45,7 @@ function legRow(over: Record<string, any> = {}) {
     trip_number: 'TR-2026-0001',
     trip_title: 'Umrah Group',
     group_no: 'GRP-7',
+    trip_status: 'active',
     agent_name: 'Agent Co',
     ...over,
   };
@@ -819,7 +820,9 @@ describe('D19 dispatch board nearest days, validation and tenant scoping', () =>
     const legsCall = calls.find((c) => c.sql.includes('LEFT JOIN customers c'))!;
     expect(legsCall.params).toEqual([TID, DATE]);
     expect(legsCall.sql).toContain("tl.status <> 'cancelled'");
+    expect(legsCall.sql).toContain("t.status <> 'cancelled'");
     expect(legsCall.sql).toContain('t.deleted_at IS NULL');
+    expect(legsCall.sql).toContain('t.status AS trip_status');
 
     const maintCall = calls.find((c) => c.sql.includes('FROM maintenance_tasks m'))!;
     expect(maintCall.params).toEqual([TID, DATE]);
@@ -833,6 +836,9 @@ describe('D19 dispatch board nearest days, validation and tenant scoping', () =>
     const nearestCall = calls.find((c) => c.sql.includes('AS previous_date'))!;
     expect(nearestCall.params).toEqual([TID, DATE]);
     expect(nearestCall.sql).toContain("tl.status <> 'cancelled'");
+    // Both nearest-day subqueries must ignore legs whose trip was cancelled.
+    expect((nearestCall.sql.match(/t\.status <> 'cancelled'/g) || []).length).toBe(2);
+    expect(nearestCall.sql).toContain('t.deleted_at IS NULL');
 
     const driversCall = calls.find((c) => c.sql.includes('FROM users u'))!;
     expect(driversCall.params).toEqual([TID]);
@@ -842,5 +848,99 @@ describe('D19 dispatch board nearest days, validation and tenant scoping', () =>
     const busesCall = calls.find((c) => c.sql.includes('FROM buses b'))!;
     expect(busesCall.params).toEqual([TID]);
     expect(busesCall.sql).toContain('b.is_active = true');
+  });
+});
+
+// ─── cancelled trips (FIX 14) ───
+
+describe('D19 dispatch board cancelled trips (FIX 14)', () => {
+  it('excludes legs of a cancelled trip from legs, counters, blocks and availability while keeping completed trips', async () => {
+    const db = installDb({
+      legs: [
+        legRow({ id: 'leg-live', leg_code: 'TR-1-S1', trip_id: 'trip-1', trip_status: 'confirmed', departure_time: '09:00:00', arrival_time: '10:00:00', status: 'scheduled' }),
+        legRow({ id: 'leg-cx', leg_code: 'TR-CANCELLED-S1', trip_id: 'trip-cx', trip_number: 'TR-2026-0099', trip_status: 'cancelled', departure_time: '09:30:00', arrival_time: '10:30:00', status: 'scheduled' }),
+        legRow({ id: 'leg-done', leg_code: 'TR-3-S1', trip_id: 'trip-3', trip_number: 'TR-2026-0003', trip_status: 'completed', departure_time: '11:00:00', arrival_time: '12:00:00', status: 'completed' }),
+      ],
+      assignments: [
+        asgRow({ id: 'as-live', trip_leg_id: 'leg-live', bus_id: 'bus-1', driver_id: 'user-driver-1', bus_plate_number: 'BUS-101', driver_name: 'Ahmed Ali' }),
+        asgRow({ id: 'as-cx', trip_leg_id: 'leg-cx', bus_id: 'bus-1', driver_id: 'user-driver-1', bus_plate_number: 'BUS-101', driver_name: 'Ahmed Ali' }),
+        asgRow({ id: 'as-cx-2', trip_leg_id: 'leg-cx', bus_id: 'bus-2', driver_id: 'user-driver-2', bus_plate_number: 'BUS-202', driver_name: 'Saeed' }),
+        asgRow({ id: 'as-done', trip_leg_id: 'leg-done', bus_id: 'bus-3', driver_id: 'user-driver-3', bus_plate_number: 'BUS-303', driver_name: 'Khalid' }),
+      ],
+      buses: [
+        busRow({ id: 'bus-1', plate_number: 'BUS-101' }),
+        busRow({ id: 'bus-2', plate_number: 'BUS-202' }),
+        busRow({ id: 'bus-3', plate_number: 'BUS-303' }),
+        busRow({ id: 'bus-4', plate_number: 'BUS-404' }),
+      ],
+      drivers: [
+        driverRow({ id: 'user-driver-1', name: 'Ahmed Ali', driver_id: 'drv-1' }),
+        driverRow({ id: 'user-driver-2', name: 'Saeed', driver_id: 'drv-2' }),
+        driverRow({ id: 'user-driver-3', name: 'Khalid', driver_id: 'drv-3' }),
+      ],
+    });
+    expect(db.legs).toHaveLength(3);
+
+    const board = await getDispatchBoard(TID, { date: DATE, now: NOW });
+
+    // Cancelled-trip leg is absent from the board legs and unassigned list.
+    expect(board.legs.map((l) => l.legId)).toEqual(['leg-live', 'leg-done']);
+    expect(board.legs.some((l) => l.legCode === 'TR-CANCELLED-S1')).toBe(false);
+    expect(board.unassignedLegs).toEqual([]);
+
+    // Counters ignore the cancelled leg; the completed trip's completed leg stays.
+    expect(board.counters).toEqual({
+      all: 2,
+      unassigned: 0,
+      partly: 0,
+      waitingApproval: 0,
+      conflicts: 0,
+      inProgress: 0,
+      completed: 1,
+    });
+
+    // Bus/driver blocks come only from the two live legs: no assignment or
+    // conflict from the cancelled-trip leg (which would have overlapped leg-live
+    // on bus-1/driver-1 if it had been included).
+    const bus1 = board.buses.find((b) => b.id === 'bus-1')!;
+    expect(bus1.blocks.map((b) => b.legId)).toEqual(['leg-live']);
+    expect(bus1.blocks[0].kind).toBe('leg');
+    const bus2 = board.buses.find((b) => b.id === 'bus-2')!;
+    expect(bus2.blocks).toEqual([]);
+    expect(bus2.available).toBe(true);
+    const bus4 = board.buses.find((b) => b.id === 'bus-4')!;
+    expect(bus4.available).toBe(true);
+
+    const driver1 = board.drivers.find((d) => d.id === 'user-driver-1')!;
+    expect(driver1.blocks.map((b) => b.legId)).toEqual(['leg-live']);
+    expect(driver1.blocks[0].kind).toBe('leg');
+    const driver2 = board.drivers.find((d) => d.id === 'user-driver-2')!;
+    expect(driver2.blocks).toEqual([]);
+    expect(driver2.available).toBe(true);
+
+    // Stats: no remaining slots / shortfall from the cancelled-trip leg.
+    expect(board.stats).toMatchObject({
+      remainingVehicleSlots: 0,
+      remainingDriverSlots: 0,
+      shortVehicles: 0,
+      shortDrivers: 0,
+    });
+
+    // The assignments lookup never asks for the cancelled leg id.
+    const assignmentCall = mockQ.mock.calls.find(([sql]) => String(sql).includes('FROM trip_leg_assignments a'));
+    expect(assignmentCall?.[1]).toEqual([TID, ['leg-live', 'leg-done']]);
+  });
+
+  it('filters cancelled trips in SQL for day legs and both nearest-day subqueries', async () => {
+    installDb({ legs: [legRow({ trip_status: 'cancelled' })] });
+    const board = await getDispatchBoard(TID, { date: DATE, now: NOW });
+    expect(board.legs).toEqual([]);
+
+    const dayLegsSql = String(mockQ.mock.calls.find(([sql]) => String(sql).includes('LEFT JOIN customers c'))?.[0] || '');
+    expect(dayLegsSql).toContain("t.status <> 'cancelled'");
+    expect(dayLegsSql).toContain('t.status AS trip_status');
+
+    const nearestSql = String(mockQ.mock.calls.find(([sql]) => String(sql).includes('AS previous_date'))?.[0] || '');
+    expect((nearestSql.match(/t\.status <> 'cancelled'/g) || []).length).toBe(2);
   });
 });

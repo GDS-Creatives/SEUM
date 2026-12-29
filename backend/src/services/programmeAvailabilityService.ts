@@ -156,6 +156,20 @@ interface EvalResult {
   partnerCount: number;
 }
 
+/**
+ * Fleet/driver capacity consumed by an earlier leg of the SAME programme.
+ * `checkProgrammeAvailability` evaluates legs sequentially and passes the
+ * accumulated entries as an overlay so overlapping legs of one programme
+ * cannot both claim the same free buses/drivers.
+ */
+export interface ProgrammeConsumption {
+  legDate: string;
+  start: number;
+  end: number;
+  busIds: string[];
+  driverIds: string[];
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STATUS_RANK: Record<LegAvailabilityStatus, number> = {
@@ -314,11 +328,23 @@ export function evaluateLeg(
   leg: AvailabilityLegInput,
   context: AvailabilityContext,
   settings: TripSettings,
+  overlay: ProgrammeConsumption[] = [],
 ): EvalResult {
   const legDate = isoDay(leg.legDate);
   const window = legWindow(leg);
   const required = resolveRequiredVehicles(leg, settings);
   const legType = normalizeTypeKey(leg.vehicleType) ? String(leg.vehicleType).trim() : null;
+
+  // Capacity already claimed by earlier legs of this same programme whose
+  // window overlaps the current leg's window.
+  const consumedBusIds = new Set<string>();
+  const consumedDriverIds = new Set<string>();
+  for (const entry of overlay) {
+    if (entry.legDate !== legDate) continue;
+    if (!windowsOverlap(window.start, window.end, entry.start, entry.end)) continue;
+    for (const id of entry.busIds) consumedBusIds.add(id);
+    for (const id of entry.driverIds) consumedDriverIds.add(id);
+  }
 
   const otherLegs = context.openLegs.filter((other) => {
     if (other.legDate !== legDate) return false;
@@ -340,7 +366,9 @@ export function evaluateLeg(
       if (assignment.secondDriverId) busyDriverIds.add(assignment.secondDriverId);
     }
   }
-  let freeBuses = poolBuses.filter((bus) => !busyBusIds.has(bus.id)).length;
+  let freeBuses = poolBuses.filter(
+    (bus) => !busyBusIds.has(bus.id) && !consumedBusIds.has(bus.id),
+  ).length;
 
   // Temporary holds (D13) on overlapping windows reduce the free fleet.
   let heldCount = 0;
@@ -379,7 +407,9 @@ export function evaluateLeg(
 
   // Drivers: active drivers, not on leave, valid documents, not already driving.
   const eligibleDrivers = context.drivers.filter((driver) => !isDriverBlocked(driver, legDate, context.leaves));
-  const freeDrivers = eligibleDrivers.filter((driver) => !busyDriverIds.has(driver.id)).length;
+  const freeDrivers = eligibleDrivers.filter(
+    (driver) => !busyDriverIds.has(driver.id) && !consumedDriverIds.has(driver.id),
+  ).length;
   const driversAvailable = Math.max(0, freeDrivers - unassignedDriverDemand);
 
   const partnerCount = context.partnerVehicles.filter((pv) => vehicleTypeMatches(pv.vehicleType, legType)).length;
@@ -396,12 +426,77 @@ export function evaluateLeg(
   };
 }
 
+/**
+ * After a leg has been evaluated, reserve up to `required` free buses and
+ * drivers for its window so later legs of the same programme whose windows
+ * overlap see that capacity as used. Buses matching the leg's vehicle type are
+ * preferred; when the leg has no type any usable bus is consumed.
+ */
+function computeProgrammeConsumption(
+  leg: AvailabilityLegInput,
+  context: AvailabilityContext,
+  overlay: ProgrammeConsumption[],
+  evaluation: EvalResult,
+): ProgrammeConsumption {
+  const legDate = isoDay(leg.legDate);
+  const window = legWindow(leg);
+  const required = evaluation.required;
+  const legType = normalizeTypeKey(leg.vehicleType) ? String(leg.vehicleType).trim() : null;
+
+  const overlappingOther = context.openLegs.filter((other) => {
+    if (other.legDate !== legDate) return false;
+    if (context.excludeTripId && other.tripId === context.excludeTripId) return false;
+    if (leg.id && other.id === leg.id) return false;
+    const otherWindow = legWindow(other);
+    return windowsOverlap(window.start, window.end, otherWindow.start, otherWindow.end);
+  });
+  const busyBusIds = new Set<string>();
+  const busyDriverIds = new Set<string>();
+  for (const other of overlappingOther) {
+    for (const assignment of other.assignments) {
+      if (!isCountedAssignment(assignment)) continue;
+      if (assignment.busId) busyBusIds.add(assignment.busId);
+      if (assignment.driverId) busyDriverIds.add(assignment.driverId);
+      if (assignment.secondDriverId) busyDriverIds.add(assignment.secondDriverId);
+    }
+  }
+  const consumedBusIds = new Set<string>();
+  const consumedDriverIds = new Set<string>();
+  for (const entry of overlay) {
+    if (entry.legDate !== legDate) continue;
+    if (!windowsOverlap(window.start, window.end, entry.start, entry.end)) continue;
+    for (const id of entry.busIds) consumedBusIds.add(id);
+    for (const id of entry.driverIds) consumedDriverIds.add(id);
+  }
+
+  const matchingBusIds = context.buses
+    .filter((bus) => bus.usable && vehicleTypeMatches(bus.vehicleType, legType))
+    .filter((bus) => !busyBusIds.has(bus.id) && !consumedBusIds.has(bus.id))
+    .map((bus) => bus.id);
+  const busIds = matchingBusIds.slice(0, Math.min(required, matchingBusIds.length));
+
+  const freeDriverIds = context.drivers
+    .filter((driver) => !isDriverBlocked(driver, legDate, context.leaves))
+    .filter((driver) => !busyDriverIds.has(driver.id) && !consumedDriverIds.has(driver.id))
+    .map((driver) => driver.id);
+  const driverIds = freeDriverIds.slice(0, Math.min(required, freeDriverIds.length));
+
+  return {
+    legDate,
+    start: window.start,
+    end: window.end,
+    busIds,
+    driverIds,
+  };
+}
+
 function buildAlternatives(
   leg: AvailabilityLegInput,
   base: LegAvailability,
   baseEval: EvalResult,
   context: AvailabilityContext,
   settings: TripSettings,
+  overlay: ProgrammeConsumption[] = [],
 ): LegAlternative[] {
   if (base.status === 'available') return [];
   const baseRank = STATUS_RANK[base.status];
@@ -422,7 +517,7 @@ function buildAlternatives(
       if (arrivalMinutes >= 1440) continue;
       candidate.arrivalTime = minutesToTime(arrivalMinutes);
     }
-    const result = evaluateLeg(candidate, context, settings);
+    const result = evaluateLeg(candidate, context, settings, overlay);
     if (improves(result)) {
       alternatives.push({
         type: 'time',
@@ -443,7 +538,7 @@ function buildAlternatives(
     if (dateCount >= 2) break;
     const candidateDate = shiftDate(baseDate, offset);
     if (!DATE_RE.test(candidateDate) || candidateDate < context.today) continue;
-    const result = evaluateLeg({ ...leg, legDate: candidateDate }, context, settings);
+    const result = evaluateLeg({ ...leg, legDate: candidateDate }, context, settings, overlay);
     if (statusFromEval(result) === 'available') {
       alternatives.push({
         type: 'date',
@@ -468,7 +563,7 @@ function buildAlternatives(
     if (leg.vehicleType && vehicleTypesEqual(typeName, leg.vehicleType)) continue;
     const seats = resolveSeatCapacity(settings, typeName);
     if (pax > 0 && seats != null && seats < pax) continue;
-    const result = evaluateLeg({ ...leg, vehicleType: typeName }, context, settings);
+    const result = evaluateLeg({ ...leg, vehicleType: typeName }, context, settings, overlay);
     if (statusFromEval(result) === 'available') {
       alternatives.push({
         type: 'vehicle_type',
@@ -734,8 +829,11 @@ export async function checkProgrammeAvailability(
     input.excludeBookingId ? String(input.excludeBookingId) : null,
   );
 
+  // Legs are evaluated sequentially so each leg's consumption is visible to
+  // later legs of the same programme whose windows overlap (FIX 9).
+  const overlay: ProgrammeConsumption[] = [];
   const results: LegAvailability[] = legs.map((leg, index) => {
-    const evaluation = evaluateLeg(leg, context, settings);
+    const evaluation = evaluateLeg(leg, context, settings, overlay);
     const status = statusFromEval(evaluation);
     const base: LegAvailability = {
       index: leg.index ?? index,
@@ -758,7 +856,10 @@ export async function checkProgrammeAvailability(
       reason: status === 'available' ? null : shortageReason(leg, evaluation),
       alternatives: [],
     };
-    base.alternatives = buildAlternatives(leg, base, evaluation, context, settings);
+    // Alternatives are checked against previous legs' consumption but not
+    // against this leg's own consumption.
+    base.alternatives = buildAlternatives(leg, base, evaluation, context, settings, overlay);
+    overlay.push(computeProgrammeConsumption(leg, context, overlay, evaluation));
     return base;
   });
 

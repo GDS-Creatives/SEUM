@@ -12,6 +12,10 @@ export const QUEUE_PREFIX = "seum_driver_queue_v1:";
 export const USER_STORAGE_KEY = "seum_user";
 /** Receipt photos up to ~1.5 MB are kept inline as data URLs; larger ones are omitted. */
 export const MAX_RECEIPT_BYTES = 1.5 * 1024 * 1024;
+/** Cross-tab flush lock (Web Locks name + localStorage fallback key/TTL). */
+export const FLUSH_LOCK_NAME = "seum-driver-queue-flush";
+export const FLUSH_LOCK_STORAGE_KEY = "seum_driver_flush_lock_v1";
+export const FLUSH_LOCK_TTL_MS = 30_000;
 
 export interface LegsSnapshot<T = unknown> {
   savedAt: string;
@@ -83,9 +87,16 @@ export interface ExpensePayload {
   leg_id: string;
 }
 
+/** POST body for a queued expense: carries the stable idempotency key. */
+export interface ExpenseCreatePayload extends ExpensePayload {
+  clientEventId: string;
+}
+
 export interface QueuedExpenseItem extends QueueItemBase {
   kind: "expense";
   payload: ExpensePayload;
+  /** Stable idempotency key sent as `clientEventId` so a lost response never duplicates. */
+  clientEventId?: string;
   receipt?: ReceiptData;
   receiptOmitted?: boolean;
   createdExpenseId?: string;
@@ -361,7 +372,7 @@ export interface FlushOptions<L extends OfflineLeg = OfflineLeg> {
   loadLegs?: () => Promise<L[]>;
   sendStatus: (legId: string, body: FlushStatusBody) => Promise<unknown>;
   sendReceived: (legId: string, body: { occurredAt: string }) => Promise<{ driverReceivedAt?: string } | void>;
-  sendExpense: (payload: ExpensePayload) => Promise<{ id: string }>;
+  sendExpense: (payload: ExpenseCreatePayload) => Promise<{ id: string }>;
   sendReceipt: (expenseId: string, receipt: ReceiptData) => Promise<unknown>;
   messages?: Partial<FlushMessages>;
 }
@@ -372,6 +383,8 @@ export interface FlushResult {
   failed: number;
   aborted: boolean;
   error?: string;
+  /** True when another tab holds the flush lock; nothing was sent. */
+  skipped?: boolean;
 }
 
 export function effectiveStatus(leg: Pick<OfflineLeg, "status" | "preDelayStatus">): string {
@@ -414,6 +427,80 @@ function applyStatusLocally(leg: OfflineLeg, item: QueuedStatusItem): void {
   }
 }
 
+function skippedFlushResult(): FlushResult {
+  return { sent: 0, conflicts: 0, failed: 0, aborted: false, skipped: true };
+}
+
+interface LockManagerLike {
+  request?: (
+    name: string,
+    options: { ifAvailable: boolean },
+    callback: (lock: unknown) => Promise<FlushResult>,
+  ) => Promise<FlushResult>;
+}
+
+function parseFlushLock(raw: string | null): { id: string; at: number } | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { id?: unknown; at?: unknown } | null;
+    if (!parsed || typeof parsed.id !== "string" || typeof parsed.at !== "number" || !Number.isFinite(parsed.at)) {
+      return null;
+    }
+    return { id: parsed.id, at: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+/** Fallback cross-tab lock in localStorage: free when missing or older than 30s. */
+function tryAcquireStorageFlushLock(lockId: string): boolean {
+  const store = getStorage();
+  if (!store) return true;
+  try {
+    const existing = parseFlushLock(store.getItem(FLUSH_LOCK_STORAGE_KEY));
+    if (existing && Date.now() - existing.at <= FLUSH_LOCK_TTL_MS) return false;
+    store.setItem(FLUSH_LOCK_STORAGE_KEY, JSON.stringify({ id: lockId, at: Date.now() }));
+    const verify = parseFlushLock(store.getItem(FLUSH_LOCK_STORAGE_KEY));
+    return !verify || verify.id === lockId;
+  } catch {
+    return true;
+  }
+}
+
+function releaseStorageFlushLock(lockId: string): void {
+  const store = getStorage();
+  if (!store) return;
+  try {
+    const current = parseFlushLock(store.getItem(FLUSH_LOCK_STORAGE_KEY));
+    if (current && current.id === lockId) store.removeItem(FLUSH_LOCK_STORAGE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * Cross-tab exclusive flush: Web Locks when available (skip when another tab
+ * holds it), otherwise a localStorage lock with a 30s stale takeover.
+ */
+async function executeWithFlushLock<L extends OfflineLeg>(options: FlushOptions<L>): Promise<FlushResult> {
+  const locks = typeof navigator !== "undefined"
+    ? (navigator as Navigator & { locks?: LockManagerLike }).locks
+    : undefined;
+  if (locks && typeof locks.request === "function") {
+    return locks.request(FLUSH_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+      if (!lock) return skippedFlushResult();
+      return runFlush(options);
+    });
+  }
+  const lockId = newQueueId();
+  if (!tryAcquireStorageFlushLock(lockId)) return skippedFlushResult();
+  try {
+    return await runFlush(options);
+  } finally {
+    releaseStorageFlushLock(lockId);
+  }
+}
+
 let activeFlush: Promise<FlushResult> | null = null;
 
 /** True while a flush is running (single-flight). */
@@ -423,12 +510,13 @@ export function isFlushInProgress(): boolean {
 
 /**
  * Send queued actions once, in createdAt order. Concurrent callers share the
- * same promise so nothing is ever sent twice. Each success is removed from
+ * same promise (same tab) and a cross-tab lock ensures only one tab flushes
+ * at a time so nothing is ever sent twice. Each success is removed from
  * storage immediately; conflicts are parked (never auto-retried).
  */
 export function flushQueue<L extends OfflineLeg = OfflineLeg>(options: FlushOptions<L>): Promise<FlushResult> {
   if (activeFlush) return activeFlush;
-  const run = runFlush(options).catch((err: unknown): FlushResult => ({
+  const run = executeWithFlushLock(options).catch((err: unknown): FlushResult => ({
     sent: 0,
     conflicts: 0,
     failed: 0,
@@ -561,11 +649,18 @@ async function runFlush<L extends OfflineLeg>(options: FlushOptions<L>): Promise
       continue;
     }
 
-    // Expense: create once, remember createdExpenseId before uploading, then
-    // remove. A failed upload retries only the receipt photo.
-    const payload: ExpensePayload = { ...item.payload, date: item.occurredAt.slice(0, 10) };
+    // Expense: create once (idempotent by clientEventId), remember
+    // createdExpenseId before uploading, then remove. A failed upload retries
+    // only the receipt photo; a lost create response replays the same key.
+    const basePayload: ExpensePayload = { ...item.payload, date: item.occurredAt.slice(0, 10) };
     let expenseId = item.createdExpenseId;
     if (!expenseId) {
+      let clientEventId = item.clientEventId;
+      if (!clientEventId) {
+        clientEventId = newQueueId();
+        updateQueueItem(item.id, { clientEventId });
+      }
+      const payload: ExpenseCreatePayload = { ...basePayload, clientEventId };
       try {
         const created = await options.sendExpense(payload);
         expenseId = created && created.id ? String(created.id) : "";

@@ -18,6 +18,39 @@ function sendPdf(res: Response, buffer: Buffer, filename: string): void {
   res.send(buffer);
 }
 
+/** GET /driver/legs/:legId/work-order/pdf — recipient-scoped driver PDF (automatic-message links). */
+export async function downloadDriverWorkOrderPdf(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { buffer, document } = await legDocumentService.generateDriverWorkOrderPdfFile(
+      req.user!.tenantId,
+      req.params.legId,
+      req.user!.userId,
+    );
+    const legCode = safeFilenamePart(
+      document.snapshot.legCode,
+      document.tripLegId || req.params.legId,
+    );
+    sendPdf(res, buffer, `work-order-${legCode}-v${document.version}.pdf`);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /agent/trips/:tripId/programme-confirmation/pdf — recipient-scoped agent PDF. */
+export async function downloadAgentProgrammeConfirmationPdf(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { buffer, document } = await legDocumentService.generateAgentProgrammeConfirmationPdfFile(
+      req.user!.tenantId,
+      req.params.tripId,
+      req.user!.userId,
+    );
+    const tripNumber = safeFilenamePart(document.snapshot.tripNumber, req.params.tripId);
+    sendPdf(res, buffer, `programme-confirmation-${tripNumber}-v${document.version}.pdf`);
+  } catch (err) {
+    next(err);
+  }
+}
+
 /** GET /legs/:legId/work-order — ensure and return the latest work order. */
 export async function getWorkOrder(req: Request, res: Response, next: NextFunction) {
   try {

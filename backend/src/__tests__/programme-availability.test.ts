@@ -452,6 +452,126 @@ describe('programme availability — partner vehicles and alternatives', () => {
   });
 });
 
+describe('programme availability — same-programme leg accumulation (FIX 9)', () => {
+  it('compounds bus and driver usage across overlapping legs of the same programme', async () => {
+    setupDb({
+      buses: [bus('b1'), bus('b2'), bus('b3')],
+      drivers: [driver('u1'), driver('u2'), driver('u3')],
+    });
+
+    const result = await checkProgrammeAvailability(TID, {
+      legs: [
+        baseLeg({ departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+        baseLeg({ departureTime: '09:00', arrivalTime: '11:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    const [first, second] = result.legs;
+    // Leg 1 sees the full free fleet.
+    expect(first.status).toBe('available');
+    expect(first.vehiclesAvailable).toBe(3);
+    expect(first.driversAvailable).toBe(3);
+    // Leg 2 must not double-book the 2 buses + 2 drivers claimed by leg 1.
+    expect(second.vehiclesAvailable).toBe(1);
+    expect(second.driversAvailable).toBe(1);
+    expect(second.vehiclesShort).toBe(1);
+    expect(second.driversShort).toBe(1);
+    expect(second.status).toBe('not_available');
+    expect(second.reason).toContain('Only 1 of 2 vehicles and 1 of 2 drivers are free on');
+  });
+
+  it('reports reduced but sufficient capacity for a second overlapping leg when the fleet is large enough', async () => {
+    setupDb({
+      buses: [bus('b1'), bus('b2'), bus('b3'), bus('b4')],
+      drivers: [driver('u1'), driver('u2'), driver('u3'), driver('u4')],
+    });
+
+    const result = await checkProgrammeAvailability(TID, {
+      legs: [
+        baseLeg({ departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+        baseLeg({ departureTime: '08:30', arrivalTime: '10:30', requiredVehicleCount: 2, paxPlanned: 40 }),
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.legs[0].vehiclesAvailable).toBe(4);
+    expect(result.legs[0].driversAvailable).toBe(4);
+    expect(result.legs[1].status).toBe('available');
+    expect(result.legs[1].vehiclesAvailable).toBe(2);
+    expect(result.legs[1].driversAvailable).toBe(2);
+    expect(result.legs[1].vehiclesShort).toBe(0);
+    expect(result.legs[1].driversShort).toBe(0);
+  });
+
+  it('does not compound non-overlapping same-day legs', async () => {
+    setupDb({
+      buses: [bus('b1'), bus('b2')],
+      drivers: [driver('u1'), driver('u2')],
+    });
+
+    const result = await checkProgrammeAvailability(TID, {
+      legs: [
+        baseLeg({ departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+        baseLeg({ departureTime: '12:00', arrivalTime: '14:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    for (const leg of result.legs) {
+      expect(leg.status).toBe('available');
+      expect(leg.vehiclesAvailable).toBe(2);
+      expect(leg.driversAvailable).toBe(2);
+    }
+  });
+
+  it('does not compound legs on different dates', async () => {
+    setupDb({
+      buses: [bus('b1'), bus('b2')],
+      drivers: [driver('u1'), driver('u2')],
+    });
+
+    const result = await checkProgrammeAvailability(TID, {
+      legs: [
+        baseLeg({ legDate: BASE_DATE, departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+        baseLeg({ legDate: shiftDate(BASE_DATE, 1), departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    for (const leg of result.legs) {
+      expect(leg.status).toBe('available');
+      expect(leg.vehiclesAvailable).toBe(2);
+      expect(leg.driversAvailable).toBe(2);
+    }
+  });
+
+  it('keeps alternatives consistent with earlier programme-leg consumption', async () => {
+    setupDb({
+      buses: [bus('b1'), bus('b2')],
+      drivers: [driver('u1'), driver('u2')],
+    });
+
+    const result = await checkProgrammeAvailability(TID, {
+      legs: [
+        baseLeg({ departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 2, paxPlanned: 40 }),
+        baseLeg({ departureTime: '08:00', arrivalTime: '10:00', requiredVehicleCount: 1, paxPlanned: 20 }),
+      ],
+    });
+
+    expect(result.legs[0].status).toBe('available');
+    const second = result.legs[1];
+    expect(second.status).toBe('not_available');
+    expect(second.vehiclesAvailable).toBe(0);
+    expect(second.driversAvailable).toBe(0);
+    // Moving to 10:00–12:00 no longer overlaps leg 1 → full free fleet returns.
+    const timeAlt = second.alternatives.find((a: any) => a.type === 'time');
+    expect(timeAlt).toBeTruthy();
+    expect(timeAlt.departureTime).toBe('10:00');
+    expect(timeAlt.available).toBe(2);
+  });
+});
+
 describe('programme availability — exported helpers', () => {
   it('computes overlaps, times and required vehicles', () => {
     expect(windowsOverlap(480, 600, 600, 720)).toBe(false);

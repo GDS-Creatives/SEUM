@@ -46,6 +46,7 @@ router.post('/trip-legs/:id/assign-slots', authenticate, requireRole(...OPS_WRIT
 router.post('/trips/:id/assign-legs-bulk', authenticate, requireRole(...OPS_WRITE), tripLegController.assignTripLegsBulk);
 router.get('/buses/availability', authenticate, requireRole(...OPS_READ), tripLegController.busAvailability);
 router.patch('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.updateAssignment);
+// Optional changeReason in body or query (required for approved rows).
 router.delete('/trip-legs/:id/assignments/:assignmentId', authenticate, requireRole(...OPS_WRITE), tripLegController.removeAssignment);
 
 // ─── D8: Partner (rented) companies, vehicles, drivers and leg costs ───

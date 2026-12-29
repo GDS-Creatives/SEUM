@@ -340,3 +340,139 @@ describe('D27 driver receipt reminder and escalation job', () => {
     expect(getTripSettings).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('Review fix 4 — per-driver receipts and alerts', () => {
+  const DRIVER_B = 'user-driver-b';
+
+  it('primary driver confirmation only updates driver_received_at and stops there', async () => {
+    jest.resetAllMocks();
+    mockQ1.mockImplementation((sql: string) => {
+      if (String(sql).includes('WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_id = $3')) {
+        return Promise.resolve({ id: 'as-1', driver_received_at: '2027-01-14T08:00:00.000Z' });
+      }
+      return Promise.resolve(null);
+    });
+    const result = await markLegReceived(TID, 'leg-1', DRIVER_A);
+    expect(result).toEqual({ legId: 'leg-1', driverReceivedAt: '2027-01-14T08:00:00.000Z' });
+    expect(mockQ1).toHaveBeenCalledTimes(1);
+    const sql = String(mockQ1.mock.calls[0][0]);
+    expect(sql).toContain('SET driver_received_at = COALESCE(driver_received_at');
+    expect(sql).not.toContain('second_driver_received_at');
+  });
+
+  it('second driver confirmation updates only second_driver_received_at', async () => {
+    jest.resetAllMocks();
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_id = $3')) {
+        return Promise.resolve(null);
+      }
+      if (s.includes('WHERE trip_leg_id = $1 AND tenant_id = $2 AND second_driver_id = $3')) {
+        return Promise.resolve({ id: 'as-1', driver_received_at: '2026-12-28T09:30:00.000Z' });
+      }
+      return Promise.resolve(null);
+    });
+    const result = await markLegReceived(TID, 'leg-1', DRIVER_B, '2026-12-28T09:30:00.000Z');
+    expect(result).toEqual({ legId: 'leg-1', driverReceivedAt: '2026-12-28T09:30:00.000Z' });
+    expect(mockQ1).toHaveBeenCalledTimes(2);
+    const primarySql = String(mockQ1.mock.calls[0][0]);
+    expect(primarySql).toContain('SET driver_received_at = COALESCE(driver_received_at');
+    const secondSql = String(mockQ1.mock.calls[1][0]);
+    expect(secondSql).toContain('SET second_driver_received_at = COALESCE(second_driver_received_at');
+    expect(secondSql).toContain('RETURNING id, second_driver_received_at AS driver_received_at');
+    expect(mockQ1.mock.calls[1][1]).toEqual(['leg-1', TID, DRIVER_B, '2026-12-28T09:30:00.000Z']);
+  });
+
+  it('getDriverLegs reads the receipt belonging to the signed-in driver (primary vs second)', async () => {
+    jest.resetAllMocks();
+    mockQ.mockImplementation((sql: string, params?: any[]) => {
+      if (!String(sql).includes('FROM trip_leg_assignments a')) return Promise.resolve([]);
+      return Promise.resolve([{
+        id: 'leg-1', trip_id: 'trip-1', leg_code: 'TR-1-L1', leg_date: '2027-01-15',
+        status: 'assigned', primary_driver_id: DRIVER_A, second_driver_id: DRIVER_B,
+        primary_driver_name: 'Driver A', second_driver_name: 'Driver B',
+        driver_received_at: params?.[0] === DRIVER_A ? '2027-01-14T08:00:00.000Z' : null,
+        bus_plate: 'ABC 123',
+      }]);
+    });
+    const forPrimary = await getDriverLegs(TID, DRIVER_A);
+    expect(forPrimary[0].driverReceivedAt).toBe('2027-01-14T08:00:00.000Z');
+    expect(forPrimary[0].role).toBe('primary');
+    const sql = String(mockQ.mock.calls[0][0]);
+    expect(sql).toContain('CASE WHEN a.driver_id = $1 THEN a.driver_received_at ELSE a.second_driver_received_at END AS driver_received_at');
+
+    const forSecond = await getDriverLegs(TID, DRIVER_B);
+    expect(forSecond[0].driverReceivedAt).toBeNull();
+    expect(forSecond[0].role).toBe('second');
+  });
+
+  it('queries candidates for both the primary and second driver when either receipt is missing', async () => {
+    setupAlertMocks({ candidates: [] });
+    await runDriverReceiptAlertsForTenant(TID);
+    const candidateSql = String(mockQ.mock.calls[0][0]);
+    expect(candidateSql).toContain('a.second_driver_id AS driver_id');
+    expect(candidateSql).toContain('a.second_driver_id IS NOT NULL');
+    expect(candidateSql).toContain('a.second_driver_received_at IS NULL');
+    expect(candidateSql).toContain('UNION ALL');
+    expect(candidateSql).toContain('a.driver_received_at IS NULL');
+  });
+
+  it('dual-driver leg reminds and escalates for each unreceived driver separately', async () => {
+    setupAlertMocks({
+      candidates: [
+        candidateRow({ driver_id: DRIVER_A, driver_name: 'Driver A', hoursUntilPickup: 1 }),
+        candidateRow({ driver_id: DRIVER_B, driver_name: 'Driver B', hoursUntilPickup: 1 }),
+      ],
+    });
+    const result = await runDriverReceiptAlertsForTenant(TID);
+    expect(result).toEqual({ legsChecked: 2, remindersSent: 2, escalationsSent: 4 });
+
+    const calls = (createNotification as jest.Mock).mock.calls.map(([arg]: any[]) => arg);
+    const reminders = calls.filter((c: any) => c.type === DRIVER_RECEIPT_REMINDER_TYPE);
+    expect(reminders).toHaveLength(2);
+    expect(reminders.map((c: any) => c.userId).sort()).toEqual([DRIVER_A, DRIVER_B]);
+    const escalations = calls.filter((c: any) => c.type === DRIVER_RECEIPT_ESCALATION_TYPE);
+    expect(escalations).toHaveLength(4);
+    expect(escalations.filter((c: any) => c.data.driverId === DRIVER_A)).toHaveLength(2);
+    expect(escalations.filter((c: any) => c.data.driverId === DRIVER_B)).toHaveLength(2);
+    expect(escalations.find((c: any) => c.data.driverId === DRIVER_B).message).toContain('Driver B');
+
+    const dedupeCalls = mockQ.mock.calls.filter(([sql]) => String(sql).includes('FROM notifications n'));
+    expect(dedupeCalls.length).toBeGreaterThanOrEqual(2);
+    expect(String(dedupeCalls[0][0])).toContain("n.data->>'driverId'");
+    const escalationDedupe = dedupeCalls.find(([, params]) => params[1] === DRIVER_RECEIPT_ESCALATION_TYPE);
+    expect(escalationDedupe[1][6]).toBeTruthy();
+  });
+
+  it('a reminder already sent for the primary driver does not suppress the second driver reminder', async () => {
+    setupAlertMocks({
+      candidates: [
+        candidateRow({ driver_id: DRIVER_A, driver_name: 'Driver A', hoursUntilPickup: 8 }),
+        candidateRow({ driver_id: DRIVER_B, driver_name: 'Driver B', hoursUntilPickup: 8 }),
+      ],
+      settings: { driverReceiptReminderHours: 12, driverReceiptEscalationHours: 0 },
+    });
+    // Simulate the primary already reminded (dedupe row only for driver A),
+    // while the second driver still gets his own reminder.
+    mockQ.mockImplementation((sql: string, params?: any[]) => {
+      const s = String(sql);
+      if (s.includes('a.driver_received_at IS NULL')) {
+        return Promise.resolve([
+          candidateRow({ driver_id: DRIVER_A, driver_name: 'Driver A', hoursUntilPickup: 8 }),
+          candidateRow({ driver_id: DRIVER_B, driver_name: 'Driver B', hoursUntilPickup: 8 }),
+        ]);
+      }
+      if (s.includes('FROM notifications n')) {
+        return Promise.resolve(params?.[4] === DRIVER_A ? [{ one: 1 }] : []);
+      }
+      return Promise.resolve([]);
+    });
+    const result = await runDriverReceiptAlertsForTenant(TID);
+    expect(result.remindersSent).toBe(1);
+    const reminders = (createNotification as jest.Mock).mock.calls
+      .map(([arg]: any[]) => arg)
+      .filter((c: any) => c.type === DRIVER_RECEIPT_REMINDER_TYPE);
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0].userId).toBe(DRIVER_B);
+  });
+});

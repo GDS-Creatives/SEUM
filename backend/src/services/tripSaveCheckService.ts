@@ -67,8 +67,7 @@ export async function checkDuplicateTrip(
   input: DuplicateCheckInput,
 ): Promise<{ duplicates: DuplicateTripMatch[] }> {
   const agentId = input.agentId ? String(input.agentId).trim() : '';
-  if (!agentId) return { duplicates: [] };
-
+  const anyAgent = !agentId;
   const groupNo = String(input.groupNo || '').trim();
   const nusukGroupNo = String(input.nusukGroupNo || '').trim();
   const arrivalFlight = String(input.arrivalFlight || '').trim();
@@ -77,6 +76,7 @@ export async function checkDuplicateTrip(
     return { duplicates: [] };
   }
 
+  const excludeTripId = input.excludeTripId || null;
   const rows = await query<any>(
     `SELECT t.id, t.trip_number, t.trip_title, t.group_no, t.scheduled_date, t.agent,
             COALESCE(c.company_name, c.name) AS agent_name,
@@ -96,26 +96,27 @@ export async function checkDuplicateTrip(
       WHERE t.tenant_id = $1
         AND t.deleted_at IS NULL
         AND t.status NOT IN ('cancelled', 'completed')
-        AND t.agent_id = $2
-        AND ($3::uuid IS NULL OR t.id <> $3::uuid)
+        ${agentId ? 'AND t.agent_id = $2' : ''}
+        AND ($${agentId ? 3 : 2}::uuid IS NULL OR t.id <> $${agentId ? 3 : 2}::uuid)
       ORDER BY t.scheduled_date DESC
       LIMIT 100`,
-    [tenantId, agentId, input.excludeTripId || null],
+    agentId ? [tenantId, agentId, excludeTripId] : [tenantId, excludeTripId],
   );
 
   const duplicates: DuplicateTripMatch[] = [];
   for (const row of rows || []) {
     const reasons: string[] = [];
+    const agentTag = anyAgent ? ', any agent' : '';
 
     if (groupNo && row.group_no && String(row.group_no).trim().toLowerCase() === groupNo.toLowerCase()) {
-      reasons.push(`Same group number (${String(row.group_no).trim()})`);
+      reasons.push(`Same group number (${String(row.group_no).trim()}${agentTag})`);
     }
 
     if (nusukGroupNo) {
       const nusuk = parseJsonObject(row.nusuk_info);
       const candidate = nusuk.groupNo ?? nusuk.nusukGroupNo ?? nusuk.group_no ?? nusuk.nusuk_group_no ?? null;
       if (candidate != null && String(candidate).trim().toLowerCase() === nusukGroupNo.toLowerCase()) {
-        reasons.push(`Same Nusuk number (${nusukGroupNo})`);
+        reasons.push(`Same Nusuk number (${nusukGroupNo}${agentTag})`);
       }
     }
 
@@ -140,7 +141,7 @@ export async function checkDuplicateTrip(
         return dateOnly(f.date ?? f.departureDate ?? f.departure_date) === arrivalDate;
       });
       if (legMatch || flightMatch) {
-        reasons.push(`Same arrival flight ${arrivalFlight} on ${arrivalDate}`);
+        reasons.push(`Same arrival flight ${arrivalFlight} on ${arrivalDate}${anyAgent ? ' (any agent)' : ''}`);
       }
     }
 

@@ -231,8 +231,35 @@ export async function getMyVehicleCheck(tenantId: string, userId: string, date?:
   return { date: checkDate, bus, leg, checklist, check };
 }
 
-function isValidPhotoUrl(value: string): boolean {
-  return value.startsWith('/uploads/') || /^https?:\/\//i.test(value);
+const PHOTO_UPLOAD_MESSAGE = 'Upload the photo through the vehicle check form';
+
+/**
+ * Check photos must be uploads registered for this tenant (and, when a user is
+ * known, uploaded by that user or by an unowned legacy row). External URLs and
+ * files uploaded by another tenant/user are rejected.
+ */
+async function isOwnedVehiclePhoto(
+  tenantId: string,
+  photoUrl: string,
+  userId?: string,
+): Promise<boolean> {
+  if (!photoUrl.startsWith('/uploads/')) return false;
+  const row = await queryOne<{ url?: string; tenant_id?: string; uploaded_by?: string | null }>(
+    userId
+      ? `SELECT url, tenant_id, uploaded_by
+           FROM upload_uploads
+          WHERE url = $1 AND tenant_id = $2 AND (uploaded_by = $3 OR uploaded_by IS NULL)
+          LIMIT 1`
+      : `SELECT url, tenant_id, uploaded_by
+           FROM upload_uploads
+          WHERE url = $1 AND tenant_id = $2
+          LIMIT 1`,
+    userId ? [photoUrl, tenantId, userId] : [photoUrl, tenantId],
+  );
+  if (!row) return false;
+  if (row.tenant_id !== undefined && row.tenant_id !== tenantId) return false;
+  if (userId && row.uploaded_by && row.uploaded_by !== userId) return false;
+  return true;
 }
 
 type MaintenanceTaskType =
@@ -346,19 +373,32 @@ export async function submitVehicleCheck(
       });
       continue;
     }
-    if (answer.ok !== false) continue;
     const note = typeof answer.note === 'string' ? answer.note.trim() : '';
     const photoUrl = typeof answer.photoUrl === 'string' ? answer.photoUrl.trim() : '';
-    if (!note) {
-      errors.push({
-        field: `items.${item.key}`,
-        message: `A note is required for failed item "${item.label}"`,
-      });
+    if (answer.ok === false) {
+      if (!note) {
+        errors.push({
+          field: `items.${item.key}`,
+          message: `A note is required for failed item "${item.label}"`,
+        });
+      }
+      if (!photoUrl) {
+        errors.push({
+          field: `items.${item.key}`,
+          message: `A photo is required for failed item "${item.label}"`,
+        });
+      } else if (!(await isOwnedVehiclePhoto(tenantId, photoUrl, userId))) {
+        errors.push({
+          field: `items.${item.key}`,
+          message: PHOTO_UPLOAD_MESSAGE,
+        });
+      }
+      continue;
     }
-    if (!photoUrl || !isValidPhotoUrl(photoUrl)) {
+    if (photoUrl && !(await isOwnedVehiclePhoto(tenantId, photoUrl, userId))) {
       errors.push({
         field: `items.${item.key}`,
-        message: `A photo is required for failed item "${item.label}"`,
+        message: PHOTO_UPLOAD_MESSAGE,
       });
     }
   }
@@ -488,21 +528,54 @@ export async function clearVehicleCheck(
     [checkId, tenantId],
   );
   if (!existing) throw new NotFoundError('Vehicle check not found');
-  if (existing.cleared_at) throw new ConflictError('This check has already been cleared');
 
   const note = typeof input?.note === 'string' ? input.note.trim() || null : null;
   const updated = await queryOne<any>(
     `UPDATE vehicle_checks
-        SET cleared_at = NOW(), cleared_by = $1, clear_note = $2, updated_at = NOW()
-      WHERE id = $3 AND tenant_id = $4
+        SET cleared_at = NOW(), cleared_by = $3, clear_note = $4, updated_at = NOW()
+      WHERE id = $1 AND tenant_id = $2 AND cleared_at IS NULL
       RETURNING *`,
-    [actorId, note, checkId, tenantId],
+    [checkId, tenantId, actorId, note],
   );
-  if (!updated) throw new NotFoundError('Vehicle check not found');
+  if (!updated) {
+    const stillExists = await queryOne<{ id: string }>(
+      `SELECT id FROM vehicle_checks WHERE id = $1 AND tenant_id = $2`,
+      [checkId, tenantId],
+    );
+    if (stillExists) throw new ConflictError('This check has already been cleared');
+    throw new NotFoundError('Vehicle check not found');
+  }
 
-  const items = parseItems(existing.items);
+  const items = parseItems(updated.items ?? existing.items);
+  const hadCriticalFailure = items.some((item) => Boolean(item.critical) && item.ok === false);
+  if (!hadCriticalFailure) {
+    // Nothing critical was failed by this check, so the bus state is untouched.
+    return mapCheck(updated);
+  }
+
+  // Do not re-enable the bus if another uncleared check still has a critical failure.
+  const remainingCritical = await queryOne<{ blocker?: number }>(
+    `SELECT 1 AS blocker
+       FROM vehicle_checks vc
+      WHERE vc.tenant_id = $1
+        AND vc.bus_id = $2
+        AND vc.cleared_at IS NULL
+        AND vc.overall_status = 'failed'
+        AND EXISTS (
+          SELECT 1
+            FROM jsonb_array_elements(vc.items) it
+           WHERE COALESCE((it->>'critical')::boolean, false)
+             AND NOT COALESCE((it->>'ok')::boolean, true)
+        )
+      LIMIT 1`,
+    [tenantId, existing.bus_id],
+  );
+  if (remainingCritical) {
+    return mapCheck(updated);
+  }
+
   const criticalLabels = items
-    .filter((item) => item.ok === false && item.critical)
+    .filter((item) => item.ok === false && Boolean(item.critical))
     .map((item) => item.label || item.key)
     .join(', ');
   const readyNote = `Cleared after daily vehicle check (${criticalLabels || 'check'})`;

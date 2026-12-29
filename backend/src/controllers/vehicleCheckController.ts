@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import * as fs from 'fs';
 import { z } from 'zod';
 import * as vehicleCheckService from '../services/vehicleCheckService';
+import { query } from '../db';
 import { sendSuccess } from '../utils/response';
 import { ValidationError } from '../utils/errors';
 
@@ -89,7 +90,23 @@ export async function uploadPhoto(req: Request, res: Response, next: NextFunctio
         },
       ]);
     }
-    return sendSuccess(res, { url: `/uploads/${file.filename}` }, 'Photo uploaded');
+    const url = `/uploads/${file.filename}`;
+    try {
+      await query(
+        `INSERT INTO upload_uploads (url, tenant_id, uploaded_by)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (url) DO NOTHING`,
+        [url, req.user!.tenantId, req.user!.userId],
+      );
+    } catch (err) {
+      try {
+        fs.unlinkSync(file.path);
+      } catch {
+        // The temp file may already be gone; surface the original database error.
+      }
+      throw err;
+    }
+    return sendSuccess(res, { url }, 'Photo uploaded');
   } catch (err) {
     next(err);
   }

@@ -1,4 +1,4 @@
-import { query, queryOne } from '../db';
+import { pool, query, queryOne } from '../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
 import { offerWaitlistedCustomers } from './waitlistService';
 import { sendBookingConfirmationEmail, sendPaymentReceipt, sendCancellationNotification } from './customerCommunicationService';
@@ -862,12 +862,62 @@ export async function getProgrammeAvailability(tenantId: string, bookingId: stri
   });
 }
 
+async function cleanupOrphanProgrammeTrip(tenantId: string, tripId: string) {
+  try {
+    await query('DELETE FROM trip_legs WHERE trip_id = $1 AND tenant_id = $2', [tripId, tenantId]);
+    await query('DELETE FROM trips WHERE id = $1 AND tenant_id = $2', [tripId, tenantId]);
+  } catch (cleanupErr) {
+    console.error('Failed to clean up orphan programme trip', { tenantId, tripId, cleanupErr });
+  }
+}
+
+function updatedRowCount(result: any): number {
+  if (Array.isArray(result)) return result.length;
+  if (result && typeof result.rowCount === 'number') return result.rowCount;
+  if (Array.isArray(result?.rows)) return result.rows.length;
+  return 0;
+}
+
 export async function confirmProgrammeBooking(
   tenantId: string,
   bookingId: string,
   actor: ProgrammeActor,
   opts?: { shortageOverrideReason?: string },
 ) {
+  const lockKey = `programme-confirm:${tenantId}:${bookingId}`;
+  // Serialise concurrent confirms for the same booking: the second caller
+  // waits here, then re-reads the booking (now confirmed) inside the locked
+  // section and is rejected instead of creating a duplicate trip. A session
+  // advisory lock belongs to one connection, so it must be taken, held and
+  // released on the SAME dedicated client (pool.query could pick different ones).
+  const lockClient = await pool.connect();
+  try {
+    await lockClient.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+  } catch (lockErr) {
+    lockClient.release();
+    throw lockErr;
+  }
+  try {
+    return await confirmProgrammeBookingLocked(tenantId, bookingId, actor, opts);
+  } finally {
+    try {
+      await lockClient.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]);
+    } catch (unlockErr) {
+      console.error('Failed to release programme confirm advisory lock', unlockErr);
+    } finally {
+      lockClient.release();
+    }
+  }
+}
+
+async function confirmProgrammeBookingLocked(
+  tenantId: string,
+  bookingId: string,
+  actor: ProgrammeActor,
+  opts?: { shortageOverrideReason?: string },
+) {
+  // Re-read AFTER acquiring the advisory lock so a waiting second request sees
+  // the confirmed status / linked trip and throws ConflictError.
   const booking = await requireBooking(tenantId, bookingId);
   if (((booking as any).booking_type || 'seat') !== 'programme') {
     throw new ConflictError('Only programme bookings can be confirmed with this action');
@@ -959,28 +1009,48 @@ export async function confirmProgrammeBooking(
   const trip = await tripService.createTrip(tenantId, actor.userId, tripInput);
   const tripId = trip.id;
 
-  // Link both ways: trip.booking_id → booking, booking.trip_id → trip.
-  await query(
-    `UPDATE trips SET booking_id = $1, program_status = 'confirmed', updated_at = NOW()
-      WHERE id = $2 AND tenant_id = $3`,
-    [booking.id, tripId, tenantId],
-  );
+  // Link both ways: trip.booking_id → booking, booking.trip_id → trip. Any
+  // failure here removes the just-created trip best-effort so it can never
+  // remain as an orphan / duplicate in Dispatch.
+  try {
+    await query(
+      `UPDATE trips SET booking_id = $1, program_status = 'confirmed', updated_at = NOW()
+        WHERE id = $2 AND tenant_id = $3`,
+      [booking.id, tripId, tenantId],
+    );
 
-  const updateParams: any[] = [tripId, booking.id, tenantId, actor.userId];
-  let overrideSql = '';
-  if (overrideReason) {
-    overrideSql = `, shortage_override_reason = $5, shortage_override_by = $6, shortage_override_at = NOW()`;
-    updateParams.push(overrideReason, actor.userId);
+    const updateParams: any[] = [tripId, booking.id, tenantId, actor.userId];
+    let overrideSql = '';
+    if (overrideReason) {
+      overrideSql = `, shortage_override_reason = $5, shortage_override_by = $6, shortage_override_at = NOW()`;
+      updateParams.push(overrideReason, actor.userId);
+    }
+    const updated = await query<any>(
+      `UPDATE bookings
+          SET trip_id = $1, status = 'confirmed', approved_at = NOW(), approved_by = $4, updated_at = NOW()${overrideSql}
+        WHERE id = $2 AND tenant_id = $3 AND deleted_at IS NULL
+          AND status IN ('draft', 'pending', 'pending_approval')
+          AND trip_id IS NULL
+        RETURNING id`,
+      updateParams,
+    );
+    if (updatedRowCount(updated) === 0) {
+      throw new ConflictError('Programme booking was already confirmed');
+    }
+  } catch (linkErr: any) {
+    await cleanupOrphanProgrammeTrip(tenantId, tripId);
+    if (linkErr?.code === '23505') {
+      throw new ConflictError('Programme booking was already confirmed');
+    }
+    throw linkErr;
   }
-  await query(
-    `UPDATE bookings
-        SET trip_id = $1, status = 'confirmed', approved_at = NOW(), approved_by = $4, updated_at = NOW()${overrideSql}
-      WHERE id = $2 AND tenant_id = $3 AND deleted_at IS NULL`,
-    updateParams,
-  );
 
   // D13 — active holds for this booking become confirmed holds on the new trip.
-  await convertHoldsForBooking(tenantId, booking.id, tripId);
+  try {
+    await convertHoldsForBooking(tenantId, booking.id, tripId);
+  } catch (holdErr) {
+    console.error('Failed to convert vehicle holds for confirmed programme booking', { tenantId, bookingId, tripId, holdErr });
+  }
 
   await recordStatusHistory(
     tenantId,

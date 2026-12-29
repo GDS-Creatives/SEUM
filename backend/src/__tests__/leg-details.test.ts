@@ -202,7 +202,7 @@ describe("D15 leg details persistence (tripService)", () => {
     mockTxClientQuery.mockImplementation((sql: string, params: any[]) => {
       const s = String(sql);
       if (s.includes("FROM trip_legs")) return Promise.resolve([existingLeg]);
-      if (s.includes("UPDATE trip_legs") && s.includes("luggage = COALESCE")) { legUpdates.push(params); return Promise.resolve({}); }
+      if (s.includes("UPDATE trip_legs") && s.includes("luggage = CASE WHEN")) { legUpdates.push(params); return Promise.resolve({}); }
       return Promise.resolve({});
     });
     mockQuery.mockImplementation((sql: string) => {
@@ -230,11 +230,11 @@ describe("D15 leg details persistence (tripService)", () => {
     } as any);
 
     expect(legUpdates).toHaveLength(1);
-    const sql = String(mockTxClientQuery.mock.calls.find(([s]) => String(s).includes("luggage = COALESCE"))?.[0]);
-    expect(sql).toContain("luggage = COALESCE($22, luggage)");
-    expect(sql).toContain("special_requests = COALESCE($23, special_requests)");
-    expect(sql).toContain("stops = COALESCE($24::jsonb, stops)");
-    expect(sql).toContain("vehicle_requirements = COALESCE($28::jsonb, vehicle_requirements)");
+    const sql = String(mockTxClientQuery.mock.calls.find(([s]) => String(s).includes("luggage = CASE WHEN"))?.[0]);
+    expect(sql).toContain("luggage = CASE WHEN $30 THEN $22 ELSE luggage END");
+    expect(sql).toContain("special_requests = CASE WHEN $31 THEN $23 ELSE special_requests END");
+    expect(sql).toContain("stops = CASE WHEN $32 THEN $24::jsonb ELSE stops END");
+    expect(sql).toContain("vehicle_requirements = CASE WHEN $36 THEN $28::jsonb ELSE vehicle_requirements END");
     expect(sql).toContain("edited_manually = (edited_manually OR $29::boolean)");
     const p = legUpdates[0];
     expect(p[12]).toBe("Bus");
@@ -247,6 +247,104 @@ describe("D15 leg details persistence (tripService)", () => {
     expect(p[26]).toBe("T2");
     expect(JSON.parse(p[27])).toEqual([{ vehicleType: "Bus", count: 1 }, { vehicleType: "Hiace", count: 1 }]);
     expect(p[28]).toBe(true);
+    // Provided flags: detail keys present; notes omitted; pickup computed; landing omitted.
+    expect(p.slice(29, 36)).toEqual([true, true, true, true, true, true, true]);
+    expect(p[36]).toBe(false);
+    expect(p[37]).toBe(true);
+    expect(p[38]).toBe(false);
+    expect(p[39]).toBe("leg-1");
+  });
+
+  it("clears provided leg detail fields (null / '' / []) while preserving omitted keys", async () => {
+    mockQueryOne.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("SELECT id, status, closing_status, vehicle_type, flights, hotels")) {
+        return { id: "trip-1", status: "scheduled", closing_status: "open", vehicle_type: "Bus", flights: null, hotels: null, updated_at: "2026-12-20T08:00:00Z" };
+      }
+      if (s.includes("SELECT trip_number, no_of_pax, vehicle_type FROM trips")) {
+        return { trip_number: "TR-2026-0005", no_of_pax: 60, vehicle_type: "Bus" };
+      }
+      if (s.includes("FROM trips t")) return tripRow();
+      return null;
+    });
+    const existingLeg = {
+      id: "leg-1", leg_no: 1, leg_code: "TR-2026-0005-S1", origin: "Jeddah", destination: "Makkah",
+      leg_date: "2026-12-20", departure_time: "10:00", arrival_time: null, route_type: "arrival",
+      status: "scheduled", assignment_count: 0,
+    };
+    const capturedSql: string[] = [];
+    const capturedParams: any[] = [];
+    mockTxClientQuery.mockImplementation((sql: string, params: any[]) => {
+      const s = String(sql);
+      if (s.includes("FROM trip_legs")) return Promise.resolve([existingLeg]);
+      if (s.includes("UPDATE trip_legs") && s.includes("luggage = CASE WHEN")) {
+        capturedSql.push(s);
+        capturedParams.push(params);
+        return Promise.resolve({});
+      }
+      return Promise.resolve({});
+    });
+    mockQuery.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("FROM trip_legs") && s.includes("SELECT tl.id")) return Promise.resolve([existingLeg]);
+      return Promise.resolve([]);
+    });
+
+    // 1) Explicit clears: null fields, empty stops/requirements, null pickup/landing.
+    await updateTrip(TID, "trip-1", {
+      legs: [{
+        id: "leg-1", origin: "Makkah", destination: "Madinah", legDate: "2026-12-21", departureTime: "09:00",
+        routeType: "arrival",
+        luggage: null,
+        specialRequests: "",
+        stops: [],
+        pickupPoint: null,
+        pickupMapLink: "",
+        flightTerminal: null,
+        vehicleRequirements: [],
+        notes: null,
+        pickupAt: null,
+        landingTime: null,
+      }],
+      confirmLegTimeChanges: true,
+    } as any);
+
+    expect(capturedParams).toHaveLength(1);
+    const clearSql = capturedSql[0]!;
+    expect(clearSql).toContain("notes = CASE WHEN $37 THEN $10 ELSE notes END");
+    expect(clearSql).toContain("pickup_at = CASE WHEN $38 THEN $19 ELSE pickup_at END");
+    expect(clearSql).toContain("landing_time = CASE WHEN $39 THEN $20 ELSE landing_time END");
+    const clear = capturedParams[0];
+    expect(clear[9]).toBeNull(); // notes cleared
+    expect(clear[18]).toBeNull(); // pickup_at cleared
+    expect(clear[19]).toBeNull(); // landing_time cleared
+    expect(clear[21]).toBeNull(); // luggage cleared (was provided)
+    expect(clear[22]).toBe(""); // empty string clears
+    expect(clear[23]).toBe("[]"); // stops cleared to []
+    expect(clear[24]).toBeNull();
+    expect(clear[25]).toBe("");
+    expect(clear[26]).toBeNull();
+    expect(clear[27]).toBeNull(); // vehicle_requirements cleared to NULL
+    expect(clear.slice(29, 39)).toEqual(new Array(10).fill(true));
+    expect(clear[39]).toBe("leg-1");
+
+    // 2) Omitted detail keys must preserve existing values (flags false).
+    capturedSql.length = 0;
+    capturedParams.length = 0;
+    await updateTrip(TID, "trip-1", {
+      legs: [{
+        id: "leg-1", origin: "Makkah", destination: "Madinah", legDate: "2026-12-21", departureTime: "09:00",
+      }],
+      confirmLegTimeChanges: true,
+    } as any);
+
+    expect(capturedParams).toHaveLength(1);
+    const keep = capturedParams[0];
+    // notes / luggage / special / stops / pickupPoint / pickupMapLink / flightTerminal / reqs flags
+    expect(keep.slice(29, 37)).toEqual([false, false, false, false, false, false, false, false]);
+    // pickup_at computed by applyLegTimestamps is still persisted; landing omitted.
+    expect(keep[37]).toBe(true);
+    expect(keep[38]).toBe(false);
   });
 
   it("syncVehicleRequirementsForTrip leaves legs with explicit mixed requirements untouched", async () => {

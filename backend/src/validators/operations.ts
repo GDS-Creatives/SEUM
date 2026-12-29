@@ -336,6 +336,11 @@ export const legAssignmentSchema = z.object({
 
 export const updateLegAssignmentSchema = legAssignmentSchema.partial();
 
+/** D18: removing an approved assignment requires a reason. */
+export const removeAssignmentSchema = z.object({
+  changeReason: z.string().trim().max(500, 'Reason must be 500 characters or less').optional(),
+});
+
 /** D17: rejecting a proposed assignment requires a reason. */
 export const rejectAssignmentSchema = z.object({
   reason: z.string().trim().min(1, 'Rejection reason is required').max(500),

@@ -7,6 +7,15 @@ jest.mock("../db", () => ({
   transaction: (fn: any) => fn({ query: mockQuery, queryOne: mockQueryOne }),
 }));
 
+const mockEmitToTenant = jest.fn();
+jest.mock("../realtime/socket", () => {
+  const actual = jest.requireActual("../realtime/socket");
+  return {
+    ...actual,
+    emitToTenant: (...args: any[]) => mockEmitToTenant(...args),
+  };
+});
+
 import {
   checkDuplicateTrip,
   validateTripForConfirm,
@@ -24,10 +33,46 @@ beforeEach(() => {
 });
 
 describe("D16 duplicate trip check", () => {
-  it("requires an agent before checking", async () => {
-    const res = await checkDuplicateTrip(TID, { groupNo: "G-1" });
+  it("returns no duplicates when no matching criteria are supplied", async () => {
+    const res = await checkDuplicateTrip(TID, {});
     expect(res).toEqual({ duplicates: [] });
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it("matches open trips across all agents when agentId is missing", async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        id: "trip-any",
+        trip_number: "TR-2026-0010",
+        trip_title: "Other agency group",
+        group_no: "G-7",
+        scheduled_date: "2026-12-20",
+        agent_name: "Other Agency",
+        nusuk_info: { groupNo: "N-7" },
+        flights: [{ flightType: "arrival", flightNo: "SV9", date: "2026-12-20" }],
+        legs: [],
+      },
+    ]);
+    const res = await checkDuplicateTrip(TID, {
+      agentId: null,
+      groupNo: "g-7",
+      nusukGroupNo: "n-7",
+      arrivalFlight: "SV9",
+      arrivalDate: "2026-12-20",
+    });
+    expect(res.duplicates).toHaveLength(1);
+    expect(res.duplicates[0]).toMatchObject({
+      tripId: "trip-any",
+      agentName: "Other Agency",
+    });
+    expect(res.duplicates[0].reasons).toEqual([
+      "Same group number (G-7, any agent)",
+      "Same Nusuk number (n-7, any agent)",
+      "Same arrival flight SV9 on 2026-12-20 (any agent)",
+    ]);
+    const sql = String(mockQuery.mock.calls[0][0]);
+    expect(sql).not.toContain("AND t.agent_id =");
+    expect(mockQuery.mock.calls[0][1]).toEqual([TID, null]);
   });
 
   it("matches same agent + group no / Nusuk no / arrival flight + date", async () => {
@@ -211,5 +256,118 @@ describe("D16 concurrent edit conflict + confirm gate", () => {
       message: "Trip has missing or conflicting leg details",
     });
     expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("UPDATE trips SET program_status"))).toBe(false);
+  });
+});
+
+describe("FIX 7 updateTrip programStatus gating", () => {
+  const validLeg = {
+    id: "leg-1", leg_no: 1, leg_code: "TR-1-S1", origin: "Jeddah", destination: "Makkah",
+    leg_date: "2026-12-20", departure_time: "10:00", arrival_time: "12:00", overnight_flag: false,
+    route_type: "intercity", status: "scheduled", pax_planned: 10, required_vehicle_count: 1,
+    flight_terminal: null,
+  };
+  const validConfirmTrip = {
+    id: TRIP_ID, trip_number: "TR-1", trip_title: "Group", no_of_pax: 10, vehicle_count: 1,
+    vehicle_type: "Bus", flights: [], hotels: [], scheduled_date: "2026-12-20", status: "scheduled",
+  };
+
+  function setupStatusUpdate(opts: { currentStatus: string; legs?: any[]; finalStatus?: string }) {
+    mockQueryOne.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("SELECT id, status, closing_status, vehicle_type, flights, hotels")) {
+        return Promise.resolve({
+          id: TRIP_ID, status: "scheduled", closing_status: "open", program_status: opts.currentStatus,
+          updated_at: "2026-12-20T08:00:00Z", vehicle_type: "Bus", flights: null, hotels: null,
+        });
+      }
+      if (s.includes("SELECT id, program_status, trip_number, closing_status")) {
+        return Promise.resolve({ id: TRIP_ID, program_status: opts.currentStatus, trip_number: "TR-1", closing_status: "open" });
+      }
+      if (s.includes("SELECT id, trip_number, trip_title, no_of_pax")) {
+        return Promise.resolve(validConfirmTrip);
+      }
+      if (s.includes("FROM trips t")) {
+        return Promise.resolve({
+          id: TRIP_ID, tenant_id: TID, trip_type: "regular", scheduled_date: "2026-12-20",
+          scheduled_start_time: "08:00", status: "scheduled", trip_number: "TR-1",
+          program_status: opts.finalStatus ?? opts.currentStatus,
+        });
+      }
+      return Promise.resolve(null);
+    });
+    mockQuery.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("SELECT * FROM trip_legs")) return Promise.resolve(opts.legs ?? [validLeg]);
+      return Promise.resolve([]);
+    });
+  }
+
+  it("routes programStatus through setProgramStatus (draft → confirmed on valid legs) and returns the new status", async () => {
+    setupStatusUpdate({ currentStatus: "draft", finalStatus: "confirmed" });
+    const result: any = await updateTrip(
+      TID,
+      TRIP_ID,
+      { programStatus: "confirmed", notes: "Ready" } as any,
+      { userId: "user-1", roles: ["operations_manager"] },
+    );
+
+    expect(result.programStatus).toBe("confirmed");
+    const normalUpdate = mockQuery.mock.calls.find(([sql]) => String(sql).includes("UPDATE trips SET") && !String(sql).includes("program_status = $1"));
+    expect(normalUpdate).toBeTruthy();
+    expect(String(normalUpdate![0])).not.toContain("program_status");
+    const statusUpdate = mockQuery.mock.calls.find(([sql]) => String(sql).includes("UPDATE trips SET program_status = $1"));
+    expect(statusUpdate).toBeTruthy();
+    expect(statusUpdate![1]).toEqual(["confirmed", TRIP_ID, TID]);
+    const auditCall = mockQuery.mock.calls.find(([sql]) => String(sql).includes("INSERT INTO audit_logs"));
+    expect(auditCall).toBeTruthy();
+    expect(JSON.stringify(auditCall![1] || [])).toContain("trip.program_status_changed");
+    expect(mockEmitToTenant).toHaveBeenCalledWith(TID, "trip:status_changed", expect.objectContaining({
+      tripId: TRIP_ID, programStatus: "confirmed",
+    }));
+  });
+
+  it("invalid legs block confirming with 422 and leave program_status unchanged", async () => {
+    const invalidLeg = { ...validLeg, origin: "" };
+    setupStatusUpdate({ currentStatus: "draft", legs: [invalidLeg] });
+
+    await expect(updateTrip(
+      TID,
+      TRIP_ID,
+      { programStatus: "confirmed" } as any,
+      { userId: "user-1", roles: ["operations_manager"] },
+    )).rejects.toMatchObject({
+      statusCode: 422,
+      message: "Trip has missing or conflicting leg details",
+    });
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("SET program_status"))).toBe(false);
+    expect(mockEmitToTenant).not.toHaveBeenCalled();
+  });
+
+  it("rejects confirming a closed trip with an invalid-transition error instead of bypassing", async () => {
+    setupStatusUpdate({ currentStatus: "closed" });
+    await expect(updateTrip(
+      TID,
+      TRIP_ID,
+      { programStatus: "confirmed" } as any,
+      { userId: "user-1", roles: ["operations_manager"] },
+    )).rejects.toMatchObject({
+      code: "INVALID_PROGRAM_TRANSITION",
+      statusCode: 409,
+    });
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("SET program_status"))).toBe(false);
+  });
+
+  it("treats programStatus equal to the current status as a no-op", async () => {
+    setupStatusUpdate({ currentStatus: "confirmed" });
+    const result: any = await updateTrip(
+      TID,
+      TRIP_ID,
+      { programStatus: "confirmed" } as any,
+      { userId: "user-1", roles: ["operations_manager"] },
+    );
+    expect(result.programStatus).toBe("confirmed");
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("SET program_status"))).toBe(false);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO audit_logs"))).toBe(false);
+    expect(mockEmitToTenant).not.toHaveBeenCalled();
   });
 });

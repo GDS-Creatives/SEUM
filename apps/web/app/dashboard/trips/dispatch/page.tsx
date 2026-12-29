@@ -1013,12 +1013,29 @@ function DailyDispatchPageContent() {
               {a.driverReceivedAt ? (
                 <span
                   className={styles.receivedChip}
+                  data-receipt="primary"
                   title={new Date(a.driverReceivedAt).toLocaleString()}
                 >
                   {t("trips.dispatch.received")}
                 </span>
               ) : (
-                <span className={styles.notReceivedChip}>{t("trips.dispatch.notReceived")}</span>
+                <span className={styles.notReceivedChip} data-receipt="primary">{t("trips.dispatch.notReceived")}</span>
+              )}
+              {/* Review fix 4: the second driver confirms receipt separately. */}
+              {a.secondDriverId && (
+                a.secondDriverReceivedAt ? (
+                  <span
+                    className={styles.receivedChip}
+                    data-receipt="second"
+                    title={new Date(a.secondDriverReceivedAt).toLocaleString()}
+                  >
+                    {t("trips.dispatch.received")}
+                  </span>
+                ) : (
+                  <span className={styles.notReceivedChip} data-receipt="second">
+                    {t("trips.dispatch.notReceived")}
+                  </span>
+                )
               )}
               {conflict && <span style={{ marginLeft: 6, fontSize: 10, color: "#f59e0b" }} title={conflict}>⚠ {t("trips.dispatch.busyWith").replace("{{leg}}", conflict)}</span>}
             </div>

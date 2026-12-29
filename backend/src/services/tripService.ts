@@ -949,6 +949,83 @@ const legTimeKey = (value: any): string | null => {
   return time.slice(0, 5) || null;
 };
 
+/**
+ * Which nullable/detail leg fields were explicitly present on the incoming raw
+ * leg object. `toLegDrafts` materialises omitted fields as null, so clearing a
+ * field (null / '' / []) can only be told apart from "omitted" using the raw
+ * request leg before it is normalised.
+ */
+const EMPTY_LEG_PROVIDED = {
+  luggage: false,
+  specialRequests: false,
+  stops: false,
+  pickupPoint: false,
+  pickupMapLink: false,
+  flightTerminal: false,
+  vehicleRequirements: false,
+  notes: false,
+  pickupAt: false,
+  landingTime: false,
+};
+
+const hasOwn = (obj: any, key: string) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+const ownDefined = (obj: any, key: string) => hasOwn(obj, key) && obj[key] !== undefined;
+
+function providedDetailFlagsOf(raw: any) {
+  return {
+    luggage: ownDefined(raw, 'luggage'),
+    specialRequests: ownDefined(raw, 'specialRequests') || ownDefined(raw, 'special_requests'),
+    stops: ownDefined(raw, 'stops'),
+    pickupPoint: ownDefined(raw, 'pickupPoint') || ownDefined(raw, 'pickup_point'),
+    pickupMapLink: ownDefined(raw, 'pickupMapLink') || ownDefined(raw, 'pickup_map_link'),
+    flightTerminal: ownDefined(raw, 'flightTerminal') || ownDefined(raw, 'flight_terminal'),
+    vehicleRequirements: ownDefined(raw, 'vehicleRequirements') || ownDefined(raw, 'vehicle_requirements'),
+    notes: ownDefined(raw, 'notes'),
+    pickupAt: ownDefined(raw, 'pickupAt') || ownDefined(raw, 'pickup_at'),
+    landingTime: ownDefined(raw, 'landingTime') || ownDefined(raw, 'landing_time'),
+  };
+}
+
+function legMatchKeys(leg: any): string[] {
+  const keys: string[] = [];
+  const id = leg?.id ?? leg?.legId ?? leg?.leg_id;
+  if (id) keys.push(`id:${id}`);
+  const srcId = leg?.srcId ?? leg?.src_id;
+  if (srcId) keys.push(`src:${srcId}`);
+  const autoKey = leg?.autoKey ?? leg?.auto_key;
+  if (autoKey) keys.push(`auto:${autoKey}`);
+  const legDate = String(leg?.legDate ?? leg?.leg_date ?? '').slice(0, 10);
+  const departure = String(leg?.departureTime ?? leg?.departure_time ?? '').slice(0, 5);
+  keys.push(`route:${leg?.origin ?? ''}|${leg?.destination ?? ''}|${legDate}|${departure}`);
+  return keys;
+}
+
+/** Attach raw-leg presence flags (+ raw reference for explicit pickup clears). */
+function attachProvidedDetailFlags(drafts: any[], rawLegs: any[] | null) {
+  if (!Array.isArray(rawLegs) || rawLegs.length === 0) {
+    for (const draft of drafts || []) {
+      draft.__provided = { ...EMPTY_LEG_PROVIDED };
+      draft.__rawLeg = null;
+    }
+    return;
+  }
+  const byKey = new Map<string, any>();
+  for (const raw of rawLegs) {
+    if (!raw || typeof raw !== 'object') continue;
+    for (const key of legMatchKeys(raw)) {
+      if (!byKey.has(key)) byKey.set(key, raw);
+    }
+  }
+  for (const draft of drafts || []) {
+    let matched: any = null;
+    for (const key of legMatchKeys(draft)) {
+      if (byKey.has(key)) { matched = byKey.get(key); break; }
+    }
+    draft.__rawLeg = matched;
+    draft.__provided = matched ? providedDetailFlagsOf(matched) : { ...EMPTY_LEG_PROVIDED };
+  }
+}
+
 /** Shared incoming→existing leg matcher (apply + B17 time-change preview). */
 function matchIncomingLeg(existingLegs: any[], used: Set<string>, leg: any) {
   const sameDate = (a: any, b: any) => String(a || '').slice(0, 10) === String(b || '').slice(0, 10);
@@ -1092,55 +1169,82 @@ async function applyTripLegs(tenantId: string, tripId: string, incomingLegs: any
             after,
           });
         }
+        const provided = leg.__provided || EMPTY_LEG_PROVIDED;
+        const rawLeg = leg.__rawLeg || null;
         const reqs = normalizeVehicleRequirements(leg.vehicleRequirements ?? leg.vehicle_requirements);
-        const hasReqs = (leg.vehicleRequirements !== undefined && leg.vehicleRequirements !== null)
-          || (leg.vehicle_requirements !== undefined && leg.vehicle_requirements !== null);
-        const effVehicleType = reqs.length > 0 ? reqs[0].vehicleType : legVehicleType;
+        const clearingReqs = Boolean(provided.vehicleRequirements) && reqs.length === 0;
+        const effVehicleType = reqs.length > 0
+          ? reqs[0].vehicleType
+          : clearingReqs
+            ? (leg.vehicleType ?? null)
+            : legVehicleType;
         const effVehiclesRequired = reqs.length > 0
           ? reqs.reduce((sum, r) => sum + r.count, 0)
-          : legVehiclesRequired;
-        const stopsJson = leg.stops !== undefined && leg.stops !== null ? JSON.stringify(normalizeStops(leg.stops)) : null;
-        const reqsJson = hasReqs
-          ? (reqs.length > 0 ? JSON.stringify(reqs) : JSON.stringify([]))
-          : null;
+          : clearingReqs
+            ? (leg.requiredVehicleCount ?? null)
+            : legVehiclesRequired;
+        const stopsJson = JSON.stringify(normalizeStops(leg.stops));
+        const reqsJson = reqs.length > 0 ? JSON.stringify(reqs) : null;
+        const rawPickupNull = Boolean(rawLeg) && (
+          (hasOwn(rawLeg, 'pickupAt') && rawLeg.pickupAt === null)
+          || (hasOwn(rawLeg, 'pickup_at') && rawLeg.pickup_at === null)
+        );
+        const rawLandingNull = Boolean(rawLeg) && (
+          (hasOwn(rawLeg, 'landingTime') && rawLeg.landingTime === null)
+          || (hasOwn(rawLeg, 'landing_time') && rawLeg.landing_time === null)
+        );
+        const pickupProvided = Boolean(provided.pickupAt) || leg.pickupAt !== undefined || leg.pickup_at !== undefined;
+        const landingProvided = Boolean(provided.landingTime) || leg.landingTime !== undefined || leg.landing_time !== undefined;
+        const pickupValue = rawPickupNull ? null : (leg.pickupAt ?? leg.pickup_at ?? null);
+        const landingValue = rawLandingNull ? null : (leg.landingTime ?? leg.landing_time ?? null);
         await client.query(
           `UPDATE trip_legs
               SET leg_no = $1, leg_code = COALESCE(leg_code, $2), origin = $3, destination = $4, leg_date = $5,
                   departure_time = $6, arrival_time = $7, overnight_flag = $8,
-                  route_type = $9, notes = $10,
+                  route_type = $9, notes = CASE WHEN $37 THEN $10 ELSE notes END,
                   status = CASE WHEN status = 'cancelled' THEN status ELSE COALESCE($11, status) END,
                   required_vehicle_count = COALESCE($12, required_vehicle_count),
                   vehicle_type = COALESCE($13, vehicle_type),
                   source = COALESCE($14, source), src_id = COALESCE($15, src_id),
                   auto_key = COALESCE($16, auto_key), auto_sig = COALESCE($17, auto_sig),
                   pax_planned = COALESCE($18, pax_planned),
-                  pickup_at = COALESCE($19, pickup_at),
-                  landing_time = COALESCE($20, landing_time),
+                  pickup_at = CASE WHEN $38 THEN $19 ELSE pickup_at END,
+                  landing_time = CASE WHEN $39 THEN $20 ELSE landing_time END,
                   updated_at = NOW(),
-                  luggage = COALESCE($22, luggage),
-                  special_requests = COALESCE($23, special_requests),
-                  stops = COALESCE($24::jsonb, stops),
-                  pickup_point = COALESCE($25, pickup_point),
-                  pickup_map_link = COALESCE($26, pickup_map_link),
-                  flight_terminal = COALESCE($27, flight_terminal),
-                  vehicle_requirements = COALESCE($28::jsonb, vehicle_requirements),
+                  luggage = CASE WHEN $30 THEN $22 ELSE luggage END,
+                  special_requests = CASE WHEN $31 THEN $23 ELSE special_requests END,
+                  stops = CASE WHEN $32 THEN $24::jsonb ELSE stops END,
+                  pickup_point = CASE WHEN $33 THEN $25 ELSE pickup_point END,
+                  pickup_map_link = CASE WHEN $34 THEN $26 ELSE pickup_map_link END,
+                  flight_terminal = CASE WHEN $35 THEN $27 ELSE flight_terminal END,
+                  vehicle_requirements = CASE WHEN $36 THEN $28::jsonb ELSE vehicle_requirements END,
                   edited_manually = (edited_manually OR $29::boolean)
-            WHERE id = $21 AND $30::uuid = id`,
+            WHERE id = $21 AND $40::uuid = id`,
           [i + 1, match.leg_code || `${parentNo}-S${i + 1}`, leg.origin, leg.destination, leg.legDate,
            leg.departureTime || null, leg.arrivalTime || null, leg.overnightFlag ?? false,
-           leg.routeType || null, leg.notes || null,
+           leg.routeType || null, leg.notes ?? null,
            leg.status || null, effVehiclesRequired,
            effVehicleType, leg.source || null, leg.srcId || null,
            leg.autoKey || null, leg.autoSig || null, legPax,
-           leg.pickupAt || null, leg.landingTime || null, match.id,
-           leg.luggage !== undefined ? leg.luggage : null,
-           leg.specialRequests !== undefined ? leg.specialRequests : null,
+           pickupValue, landingValue, match.id,
+           leg.luggage ?? null,
+           leg.specialRequests ?? null,
            stopsJson,
-           leg.pickupPoint !== undefined ? leg.pickupPoint : null,
-           leg.pickupMapLink !== undefined ? leg.pickupMapLink : null,
-           leg.flightTerminal !== undefined ? leg.flightTerminal : null,
+           leg.pickupPoint ?? null,
+           leg.pickupMapLink ?? null,
+           leg.flightTerminal ?? null,
            reqsJson,
            Boolean(leg.editedManually),
+           Boolean(provided.luggage),
+           Boolean(provided.specialRequests),
+           Boolean(provided.stops),
+           Boolean(provided.pickupPoint),
+           Boolean(provided.pickupMapLink),
+           Boolean(provided.flightTerminal),
+           Boolean(provided.vehicleRequirements),
+           Boolean(provided.notes),
+           pickupProvided,
+           landingProvided,
            match.id]
         );
         // D27: a time change asks the driver to confirm receipt again.
@@ -1304,7 +1408,6 @@ export async function updateTrip(
       );
     }
   }
-  const confirmRequested = (input as any).programStatus === 'confirmed';
 
   // Prevent reassignment to a non-ready bus
   const newBusId = (input as any).busId;
@@ -1347,7 +1450,6 @@ export async function updateTrip(
     nationality: 'nationality', agent: 'agent', groupNo: 'group_no',
     noOfPax: 'no_of_pax', sellingPrice: 'selling_price',
     nusukInfo: 'nusuk_info', groups: 'groups',
-    programStatus: 'program_status',
   };
   const fields: string[] = [];
   const params: any[] = [];
@@ -1377,6 +1479,9 @@ export async function updateTrip(
   let scheduleConflicts: ScheduleConflict[] = [];
   // D23: legs whose date/departure changed in applyTripLegs; messaged after all writes.
   const rescheduledLegIds: string[] = [];
+  // D16/FIX 7: program status is never written directly here — it goes through
+  // the gated setProgramStatus() after the normal trip + leg updates succeed.
+  const requestedProgramStatus = (input as any).programStatus as ProgramStatusInput['targetStatus'] | undefined;
   if (input.legs !== undefined || flightsChanged) {
     let legsToApply: any[] = input.legs || [];
     let recalculated = false;
@@ -1424,6 +1529,7 @@ export async function updateTrip(
       );
     }
 
+    attachProvidedDetailFlags(legsToApply, Array.isArray(input.legs) ? input.legs : null);
     const applied = await applyTripLegs(tenantId, tripId, legsToApply);
     for (const change of applied.changes) rescheduledLegIds.push(change.legId);
     if (recalculated) {
@@ -1467,25 +1573,15 @@ export async function updateTrip(
     }
   }
 
-  // D16: confirming a programme requires every leg detail + valid ordering.
-  if (confirmRequested) {
-    await assertTripCanBeConfirmed(tenantId, tripId);
+  if (fields.length > 0 || actor?.userId) {
+    if (actor?.userId) {
+      fields.push(`updated_by = $${idx++}`);
+      params.push(actor.userId);
+    }
+    fields.push('updated_at = NOW()');
+    params.push(tripId, tenantId);
+    await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
   }
-
-  if (fields.length === 0 && !actor?.userId) {
-    const tripData = await getTripById(tenantId, tripId);
-    await notifyLegDocumentScheduleChanges(tenantId, rescheduledLegIds, actor?.userId ?? null);
-    const withInvoiceSync = { ...tripData, invoiceSync: undefined as TripInvoiceSyncResult | undefined };
-    return scheduleConflicts.length > 0 ? { ...withInvoiceSync, scheduleWarnings: scheduleConflicts } : withInvoiceSync;
-  }
-
-  if (actor?.userId) {
-    fields.push(`updated_by = $${idx++}`);
-    params.push(actor.userId);
-  }
-  fields.push('updated_at = NOW()');
-  params.push(tripId, tenantId);
-  await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
 
   // Keep pax/type/count changes in step across the trip and its auto legs.
   if (input.noOfPax !== undefined || input.vehicleType !== undefined || input.vehicleCount !== undefined) {
@@ -1504,7 +1600,21 @@ export async function updateTrip(
     }
   }
 
-  const updatedTrip = await getTripById(tenantId, tripId);
+  // FIX 7: route program status through the gated transition (transitions,
+  // confirm validation, audit + realtime). No-op when unchanged.
+  let updatedTrip: any;
+  if (requestedProgramStatus) {
+    const currentProgramStatus = (existing as any).program_status || 'draft';
+    if (requestedProgramStatus !== currentProgramStatus) {
+      updatedTrip = await setProgramStatus(
+        tenantId,
+        tripId,
+        { targetStatus: requestedProgramStatus },
+        actor?.userId ? { userId: actor.userId, roles: actor.roles || [] } : undefined,
+      );
+    }
+  }
+  if (!updatedTrip) updatedTrip = await getTripById(tenantId, tripId);
   // All trip + leg writes are committed; now issue versioned work orders and
   // automatic messages for any leg whose schedule changed (best-effort).
   await notifyLegDocumentScheduleChanges(tenantId, rescheduledLegIds, actor?.userId ?? null);
@@ -1941,7 +2051,9 @@ function toMinutes(t: string | null): number {
 
 /** Allowed program status transitions. */
 const PROGRAM_TRANSITIONS: Record<string, string[]> = {
-  draft: ['quoted', 'cancelled'],
+  // Confirming a programme straight from draft is allowed; the confirm check
+  // still gates it. quoted → confirmed remains supported.
+  draft: ['quoted', 'confirmed', 'cancelled'],
   quoted: ['confirmed', 'cancelled'],
   confirmed: ['in_progress', 'cancelled'],
   in_progress: ['completed', 'cancelled'],

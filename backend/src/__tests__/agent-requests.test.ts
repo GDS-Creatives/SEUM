@@ -37,6 +37,11 @@ jest.mock('../services/bookingService', () => ({
   createBooking: (...args: any[]) => mockCreateBooking(...args),
 }));
 
+const mockCreateNotification = jest.fn((..._args: any[]) => Promise.resolve({ id: 'notif-1' }));
+jest.mock('../services/notificationService', () => ({
+  createNotification: (...args: any[]) => mockCreateNotification(...args),
+}));
+
 import {
   cancelAgentRequest,
   createAgentRequest,
@@ -179,6 +184,8 @@ beforeEach(() => {
   mockQueryOne.mockReset();
   mockQuery.mockReset();
   mockCreateBooking.mockReset();
+  mockCreateNotification.mockReset();
+  mockCreateNotification.mockResolvedValue({ id: 'notif-1' });
   mockCreateAuditLog.mockReset();
   mockCreateAuditLog.mockResolvedValue(undefined);
 });
@@ -361,8 +368,8 @@ describe('agent requests (office side)', () => {
 
   it('approving a new booking request creates a draft programme booking and links it', async () => {
     mockQueryOne.mockResolvedValueOnce(requestRow());
+    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID }); // atomic claim
     mockCreateBooking.mockResolvedValueOnce({ id: 'booking-created' });
-    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID });
     mockQueryOne.mockResolvedValueOnce({
       ...officeRow,
       status: 'approved',
@@ -386,7 +393,8 @@ describe('agent requests (office side)', () => {
     );
     const [updateSql, updateParams] = mockQueryOne.mock.calls[1];
     expect(updateSql).toContain("status = 'approved'");
-    expect(updateParams[4]).toBe('booking-created');
+    expect(updateSql).toContain("AND status = 'pending'");
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes('SET booking_id = $3'))).toBe(true);
     expect(mockCreateAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'agent.request.approve' }));
   });
 
@@ -400,12 +408,45 @@ describe('agent requests (office side)', () => {
 
   it('keeps the request pending when creating the draft booking fails', async () => {
     mockQueryOne.mockResolvedValueOnce(requestRow());
+    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID }); // atomic claim
     mockCreateBooking.mockRejectedValueOnce(new Error('Customer not found'));
     await expect(
       approveAgentRequest(TID, REQUEST_ID, { userId: 'admin-1' }, {}),
     ).rejects.toBeInstanceOf(ValidationError);
-    // Only the initial select ran; no UPDATE was issued.
-    expect(mockQueryOne).toHaveBeenCalledTimes(1);
+    // The claim was reverted back to pending so the request can be retried.
+    expect(mockQueryOne).toHaveBeenCalledTimes(2);
+    expect(mockQuery.mock.calls.some(([sql]) => String(sql).includes("SET status = 'pending'"))).toBe(true);
+  });
+
+  it('does not create a booking when the atomic claim fails (concurrent approver)', async () => {
+    mockQueryOne.mockResolvedValueOnce(requestRow());
+    mockQueryOne.mockResolvedValueOnce(null); // claim lost to another approver
+    await expect(
+      approveAgentRequest(TID, REQUEST_ID, { userId: 'admin-1' }, {}),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(mockCreateBooking).not.toHaveBeenCalled();
+  });
+
+  it('approving a change request appends the note to the booking and notifies the agent', async () => {
+    const changeRow = requestRow({
+      request_type: 'change_request',
+      booking_id: BOOKING_ID,
+      reason: 'Move pickup to 09:00',
+      payload: { changes: 'Move pickup to 09:00' },
+    });
+    mockQueryOne.mockResolvedValueOnce(changeRow);
+    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID }); // atomic claim
+    mockQueryOne.mockResolvedValueOnce({ ...officeRow, request_type: 'change_request', booking_id: BOOKING_ID, status: 'approved' });
+    mockQuery.mockImplementation((sql: string) => {
+      if (String(sql).includes('FROM users WHERE tenant_id')) return Promise.resolve([{ id: 'agent-user-1' }]);
+      return Promise.resolve([]);
+    });
+
+    const result = await approveAgentRequest(TID, REQUEST_ID, { userId: 'admin-1' }, { decisionNote: 'Done' });
+    expect(result).toMatchObject({ status: 'approved', bookingId: BOOKING_ID });
+    expect(mockQuery.mock.calls.some(([sql, params]) =>
+      String(sql).includes('UPDATE bookings') && String(params?.[2] || '').includes('Move pickup to 09:00'),
+    )).toBe(true);
   });
 
   it('rejecting requires a reason and records it', async () => {
@@ -414,7 +455,7 @@ describe('agent requests (office side)', () => {
     ).rejects.toBeInstanceOf(ValidationError);
     expect(mockQueryOne).not.toHaveBeenCalled();
 
-    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID, status: 'pending' });
+    mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID, status: 'pending', agent_id: AGENT_ID, booking_id: null, trip_id: null });
     mockQueryOne.mockResolvedValueOnce({ id: REQUEST_ID });
     mockQueryOne.mockResolvedValueOnce({ ...officeRow, status: 'rejected', decision_note: 'Duplicate' });
 

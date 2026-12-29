@@ -12,6 +12,8 @@ interface UploadSource {
 }
 
 const UPLOAD_SOURCES: readonly UploadSource[] = [
+  // D28: photos are registered at upload time, before any check row exists.
+  { table: 'upload_uploads', column: 'url', tenantColumn: 'tenant_id' },
   { table: 'expenses', column: 'receipt_url', tenantColumn: 'tenant_id' },
   { table: 'fuel_logs', column: 'receipt_url', tenantColumn: 'tenant_id' },
   // driver_documents has no tenant_id column: ownership comes from the driver.

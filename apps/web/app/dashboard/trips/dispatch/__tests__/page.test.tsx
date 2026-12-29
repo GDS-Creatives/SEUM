@@ -637,6 +637,50 @@ describe("DailyDispatchPage driver receipt chips (D27)", () => {
     expect(notReceivedRow.getByText("Not received")).toBeTruthy();
     expect(notReceivedRow.getByText("Proposed")).toBeTruthy();
   });
+
+  it("shows a separate receipt chip for the second driver (review fix 4)", async () => {
+    const leg = makeLeg({
+      id: "leg-dual-recv", legCode: "LEG-DUAL-RECV", status: "assigned",
+      assignments: [{
+        id: "a-dual", busId: "bus-1", plateNumber: "STU 9012",
+        driverId: "d-1", driverName: "Mohammed Ali",
+        secondDriverId: "d-2", secondDriverName: "Omar Hassan",
+        driverReceivedAt: "2026-12-29T09:00:00.000Z",
+        secondDriverReceivedAt: null,
+      }],
+      assignedBusCount: 1, assignedDriverCount: 1,
+    });
+    const legBoth = makeLeg({
+      id: "leg-dual-both", legCode: "LEG-DUAL-BOTH", legNo: 2, status: "assigned",
+      assignments: [{
+        id: "a-dual-2", busId: "bus-2", plateNumber: "STU 4455",
+        driverId: "d-3", driverName: "Ali",
+        secondDriverId: "d-4", secondDriverName: "Bilal",
+        driverReceivedAt: "2026-12-29T09:00:00.000Z",
+        secondDriverReceivedAt: "2026-12-29T09:15:00.000Z",
+      }],
+      assignedBusCount: 1, assignedDriverCount: 1,
+    });
+    mockFetch.mockReset();
+    mockFetch.mockImplementation((url: any) => {
+      if (String(url).includes("/operations/dispatch")) return Promise.resolve(dispatchResponse([leg, legBoth]));
+      return Promise.resolve(emptyResponse());
+    });
+
+    render(<DailyDispatchPage />);
+    await waitFor(() => expect(screen.getByText("LEG-DUAL-RECV")).toBeTruthy());
+
+    const mixedRow = screen.getByText("LEG-DUAL-RECV").closest("tr")!;
+    const mixedPrimary = mixedRow.querySelector('[data-receipt="primary"]') as HTMLElement;
+    const mixedSecond = mixedRow.querySelector('[data-receipt="second"]') as HTMLElement;
+    expect(mixedPrimary.textContent).toBe("Received");
+    expect(mixedSecond.textContent).toBe("Not received");
+    expect(within(mixedRow).getByText("Mohammed Ali + Omar Hassan")).toBeTruthy();
+
+    const bothRow = screen.getByText("LEG-DUAL-BOTH").closest("tr")!;
+    expect((bothRow.querySelector('[data-receipt="primary"]') as HTMLElement).textContent).toBe("Received");
+    expect((bothRow.querySelector('[data-receipt="second"]') as HTMLElement).textContent).toBe("Received");
+  });
 });
 
 describe("DailyDispatchPage pending assignment approvals (D17)", () => {

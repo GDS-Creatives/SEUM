@@ -307,15 +307,20 @@ describe('D20 second driver — assignment validation and persistence', () => {
       assignment_json: [{
         id: 'as-1', busId: 'bus-1', plateNumber: 'ABC 123', driverId: DRIVER_A,
         driverName: 'Driver A', secondDriverId: DRIVER_B, secondDriverName: 'Driver B',
-        secondDriverPhone: '+966500000001', approvalStatus: 'approved', capacitySeated: 45,
+        secondDriverPhone: '+966500000001', driverReceivedAt: '2026-12-29T08:00:00.000Z',
+        secondDriverReceivedAt: '2026-12-29T09:00:00.000Z',
+        approvalStatus: 'approved', capacitySeated: 45,
       }],
     })]);
     const result = await listDispatchLegs(TID, {});
     expect(result.data[0].assignments[0]).toMatchObject({
       secondDriverId: DRIVER_B, secondDriverName: 'Driver B', secondDriverPhone: '+966500000001',
+      driverReceivedAt: '2026-12-29T08:00:00.000Z',
+      secondDriverReceivedAt: '2026-12-29T09:00:00.000Z',
     });
     const sql = String(mockQ.mock.calls[0][0]);
     expect(sql).toContain("'secondDriverName', sd.name");
+    expect(sql).toContain("'secondDriverReceivedAt', a.second_driver_received_at");
     expect(sql).toContain('LEFT JOIN users sd ON sd.id = a.second_driver_id');
   });
 });
@@ -337,25 +342,40 @@ describe('D20 second driver — driver legs and receipt', () => {
     });
     const sql = String(mockQ.mock.calls[0][0]);
     expect(sql).toContain('(a.driver_id = $1 OR a.second_driver_id = $1)');
+    expect(sql).toContain('CASE WHEN a.driver_id = $1 THEN a.driver_received_at ELSE a.second_driver_received_at END AS driver_received_at');
 
     mockQ.mockResolvedValue([{
       id: 'leg-1', trip_id: 'trip-1', leg_code: 'TR-1-L1', leg_date: '2027-01-15',
       status: 'assigned', primary_driver_id: DRIVER_A, second_driver_id: DRIVER_B,
       primary_driver_name: 'Driver A', second_driver_name: 'Driver B',
-      driver_received_at: null, bus_plate: 'ABC 123',
+      driver_received_at: '2027-01-14T09:00:00.000Z', bus_plate: 'ABC 123',
     }]);
     const forPrimary = await getDriverLegs(TID, DRIVER_A);
-    expect(forPrimary[0]).toMatchObject({ role: 'primary', otherDriverName: 'Driver B' });
+    expect(forPrimary[0]).toMatchObject({
+      role: 'primary', otherDriverName: 'Driver B', driverReceivedAt: '2027-01-14T09:00:00.000Z',
+    });
   });
 
-  it('markLegReceived lets the second driver confirm receipt', async () => {
+  it('markLegReceived lets the second driver confirm receipt on second_driver_received_at only', async () => {
     setup();
-    mockQ1.mockResolvedValue({ id: 'as-1', driver_received_at: '2027-01-14T09:00:00.000Z' });
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('AND driver_id = $3')) return Promise.resolve(null);
+      if (s.includes('AND second_driver_id = $3')) {
+        return Promise.resolve({ id: 'as-1', driver_received_at: '2027-01-14T09:00:00.000Z' });
+      }
+      return Promise.resolve(null);
+    });
     const result = await markLegReceived(TID, 'leg-1', DRIVER_B);
     expect(result).toEqual({ legId: 'leg-1', driverReceivedAt: '2027-01-14T09:00:00.000Z' });
-    const call = mockQ1.mock.calls.find(([sql]) => String(sql).includes('RETURNING id, driver_received_at'));
-    expect(String(call[0])).toContain('second_driver_id = $3');
-    expect(call[1]).toEqual(['leg-1', TID, DRIVER_B, null]);
+    const primaryCall = mockQ1.mock.calls.find(([sql]) => String(sql).includes('WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_id = $3'));
+    expect(primaryCall).toBeTruthy();
+    expect(String(primaryCall[0])).not.toContain('second_driver_received_at = COALESCE');
+    const secondCall = mockQ1.mock.calls.find(([sql]) => String(sql).includes('second_driver_id = $3'));
+    expect(secondCall).toBeTruthy();
+    expect(String(secondCall[0])).toContain('SET second_driver_received_at = COALESCE(second_driver_received_at');
+    expect(String(secondCall[0])).toContain('RETURNING id, second_driver_received_at AS driver_received_at');
+    expect(secondCall[1]).toEqual(['leg-1', TID, DRIVER_B, null]);
   });
 });
 

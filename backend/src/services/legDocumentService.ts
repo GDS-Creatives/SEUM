@@ -3,6 +3,7 @@ import PDFDocument from 'pdfkit';
 import { query, queryOne } from '../db';
 import { NotFoundError } from '../utils/errors';
 import { getTripSettings } from './companySettingsService';
+import { getAgentContext } from './agentPortalService';
 
 /**
  * D23 — versioned leg documents (driver work orders + agent programme
@@ -1385,4 +1386,64 @@ export async function generateProgrammeConfirmationPdf(
 ): Promise<Buffer> {
   const { buffer } = await generateProgrammeConfirmationPdfFile(tenantId, tripId, opts);
   return buffer;
+}
+
+// ─── Recipient-scoped access for automatic-message PDF links (D23) ───
+
+/**
+ * A driver may download only the work orders of legs where they hold an
+ * approved assignment (primary or second driver). Everyone else gets a 404 so
+ * leg ids cannot be probed.
+ */
+export async function assertDriverLegAccess(tenantId: string, legId: string, userId: string): Promise<void> {
+  const row = await queryOne<{ allowed: number }>(
+    `SELECT 1 AS allowed
+       FROM trip_leg_assignments
+      WHERE trip_leg_id = $1 AND tenant_id = $2
+        AND COALESCE(approval_status, 'approved') = 'approved'
+        AND (driver_id = $3 OR second_driver_id = $3)
+      LIMIT 1`,
+    [legId, tenantId, userId],
+  );
+  if (!row) throw new NotFoundError('Leg not found');
+}
+
+/**
+ * An agent login may download only the programme confirmation of trips that
+ * belong to the agent (company customer) linked to that login.
+ */
+export async function assertAgentTripAccess(
+  tenantId: string,
+  tripId: string,
+  userId: string,
+): Promise<{ agentId: string }> {
+  const agent = await getAgentContext(tenantId, userId);
+  const row = await queryOne<{ id: string }>(
+    `SELECT id FROM trips
+      WHERE tenant_id = $1 AND id = $2 AND agent_id = $3 AND deleted_at IS NULL
+      LIMIT 1`,
+    [tenantId, tripId, agent.id],
+  );
+  if (!row) throw new NotFoundError('Trip not found');
+  return { agentId: String(agent.id) };
+}
+
+export async function generateDriverWorkOrderPdfFile(
+  tenantId: string,
+  legId: string,
+  userId: string,
+  opts: EnsureDocumentOptions = {},
+): Promise<GeneratedPdfFile> {
+  await assertDriverLegAccess(tenantId, legId, userId);
+  return generateWorkOrderPdfFile(tenantId, legId, opts);
+}
+
+export async function generateAgentProgrammeConfirmationPdfFile(
+  tenantId: string,
+  tripId: string,
+  userId: string,
+  opts: EnsureDocumentOptions = {},
+): Promise<GeneratedPdfFile> {
+  await assertAgentTripAccess(tenantId, tripId, userId);
+  return generateProgrammeConfirmationPdfFile(tenantId, tripId, opts);
 }

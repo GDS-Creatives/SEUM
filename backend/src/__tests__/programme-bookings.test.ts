@@ -1,6 +1,6 @@
-import { query, queryOne } from '../db';
+import { query, queryOne, pool } from '../db';
 
-jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn() }));
+jest.mock('../db', () => ({ query: jest.fn(), queryOne: jest.fn(), pool: { connect: jest.fn() } }));
 
 jest.mock('../services/customerCommunicationService', () => ({
   sendBookingConfirmationEmail: () => Promise.resolve(undefined),
@@ -27,6 +27,9 @@ jest.mock('../services/tripService', () => ({
 
 const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
+const mockPoolConnect = pool.connect as jest.Mock;
+const mockLockQ = jest.fn();
+const mockLockRelease = jest.fn();
 const TID = 't1';
 const CID = 'c1';
 const BID = 'pb1';
@@ -85,7 +88,18 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockCheck.mockResolvedValue({ ok: true, legs: [] });
   mockConvertHolds.mockResolvedValue([]);
-  mockQ.mockResolvedValue([]);
+  // Advisory lock/unlock runs on a dedicated client (same connection).
+  mockLockQ.mockResolvedValue({});
+  mockPoolConnect.mockImplementation(async () => ({ query: mockLockQ, release: mockLockRelease }));
+  // Advisory lock/unlock, trip linking, history and deletes resolve empty;
+  // the guarded booking link UPDATE reports one updated row by default.
+  mockQ.mockImplementation((sql: string) => {
+    const s = String(sql);
+    if (s.includes('UPDATE bookings') && s.includes('trip_id = $1')) {
+      return Promise.resolve([{ id: BID }]);
+    }
+    return Promise.resolve([]);
+  });
   mockQ1.mockResolvedValue(null);
 });
 
@@ -377,18 +391,169 @@ describe('programme bookings — confirm (D11/D12)', () => {
       .rejects.toThrow('cannot be confirmed from status confirmed');
   });
 
-  it('checks availability for the booking draft legs via getProgrammeAvailability', async () => {
+  it("checks availability for the booking draft legs via getProgrammeAvailability", async () => {
     mockQ1.mockResolvedValueOnce(programmeRow());
-    mockCheck.mockResolvedValue({ ok: true, legs: [{ index: 0, status: 'available', alternatives: [] }] });
+    mockCheck.mockResolvedValue({ ok: true, legs: [{ index: 0, status: "available", alternatives: [] }] });
 
     const result = await getProgrammeAvailability(TID, BID);
 
     expect(mockCheck).toHaveBeenCalledWith(TID, expect.objectContaining({
       excludeBookingId: BID,
       legs: expect.arrayContaining([
-        expect.objectContaining({ legDate: '2026-12-20', origin: 'JED', requiredVehicleCount: 1 }),
+        expect.objectContaining({ legDate: "2026-12-20", origin: "JED", requiredVehicleCount: 1 }),
       ]),
     }));
     expect(result.ok).toBe(true);
+  });
+
+  it("serialises confirms with an advisory lock and rejects a second confirm after re-reading the booking", async () => {
+    // Simulates the second request after the lock: the booking is already confirmed.
+    mockQ1.mockResolvedValueOnce(programmeRow({ status: "confirmed", trip_id: "trip-existing" }));
+
+    await expect(
+      confirmProgrammeBooking(TID, BID, { userId: "u2", roles: ["operations_manager"] }, {}),
+    ).rejects.toThrow("cannot be confirmed from status confirmed");
+
+    expect(mockCreateTrip).not.toHaveBeenCalled();
+    expect(mockPoolConnect).toHaveBeenCalledTimes(1);
+    const lockCall = mockLockQ.mock.calls.find((c: any[]) => String(c[0]).includes("pg_advisory_lock"));
+    expect(lockCall).toBeTruthy();
+    expect(String(lockCall![0])).toContain("pg_advisory_lock(hashtext($1))");
+    expect(lockCall![1]).toEqual([`programme-confirm:${TID}:${BID}`]);
+    const unlockCall = mockLockQ.mock.calls.find((c: any[]) => String(c[0]).includes("pg_advisory_unlock"));
+    expect(unlockCall).toBeTruthy();
+    expect(String(unlockCall![0])).toContain("pg_advisory_unlock(hashtext($1))");
+    expect(unlockCall![1]).toEqual([`programme-confirm:${TID}:${BID}`]);
+    expect(mockLockRelease).toHaveBeenCalledTimes(1);
+    // The lock is acquired before the booking is re-read.
+    const lockOrder = mockLockQ.mock.invocationCallOrder[
+      mockLockQ.mock.calls.findIndex((c: any[]) => String(c[0]).includes("pg_advisory_lock"))
+    ];
+    expect(lockOrder).toBeLessThan(mockQ1.mock.invocationCallOrder[0]);
+  });
+
+  it("releases the advisory lock when confirmation fails", async () => {
+    mockQ1
+      .mockResolvedValueOnce(programmeRow())
+      .mockResolvedValueOnce({ id: CID });
+    mockCheck.mockResolvedValue({
+      ok: false,
+      legs: [{ index: 0, legDate: "2026-12-20", status: "not_available", reason: "shortage", alternatives: [] }],
+    });
+
+    await expect(
+      confirmProgrammeBooking(TID, BID, { userId: "u1", roles: ["operations_manager"] }, {}),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(mockCreateTrip).not.toHaveBeenCalled();
+    const unlockCalls = mockLockQ.mock.calls.filter((c: any[]) => String(c[0]).includes("pg_advisory_unlock"));
+    expect(unlockCalls).toHaveLength(1);
+    expect(unlockCalls[0][1]).toEqual([`programme-confirm:${TID}:${BID}`]);
+    // Unlock runs after everything else (finally) and the client is released.
+    const lastCall = mockLockQ.mock.calls[mockLockQ.mock.calls.length - 1];
+    expect(String(lastCall[0])).toContain("pg_advisory_unlock");
+    expect(mockLockRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not mask the original error when the unlock query itself fails", async () => {
+    mockQ1
+      .mockResolvedValueOnce(programmeRow())
+      .mockResolvedValueOnce({ id: CID });
+    mockCheck.mockResolvedValue({
+      ok: false,
+      legs: [{ index: 0, legDate: "2026-12-20", status: "not_available", reason: "shortage", alternatives: [] }],
+    });
+    const baseLockImpl = mockLockQ.getMockImplementation();
+    const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mockLockQ.mockImplementation((sql: string) => {
+        if (String(sql).includes("pg_advisory_unlock")) {
+          return Promise.reject(new Error("unlock failed"));
+        }
+        return baseLockImpl ? baseLockImpl(sql) : Promise.resolve({});
+      });
+
+      await expect(
+        confirmProgrammeBooking(TID, BID, { userId: "u1", roles: ["operations_manager"] }, {}),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(mockLockRelease).toHaveBeenCalledTimes(1);
+    } finally {
+      mockLockQ.mockResolvedValue({});
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it("cleans up the created trip when the guarded booking update affects 0 rows", async () => {
+    mockQ1
+      .mockResolvedValueOnce(programmeRow())
+      .mockResolvedValueOnce({ id: CID });
+    mockCreateTrip.mockResolvedValue({ id: "trip-dup" });
+    mockQ.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("UPDATE bookings")) return Promise.resolve([]); // 0 rows -> conflict
+      return Promise.resolve([]);
+    });
+
+    await expect(
+      confirmProgrammeBooking(TID, BID, { userId: "u1", roles: ["operations_manager"] }, {}),
+    ).rejects.toThrow("Programme booking was already confirmed");
+
+    expect(mockCreateTrip).toHaveBeenCalled();
+    const bookingUpdate = mockQ.mock.calls.find((c: any[]) => String(c[0]).includes("UPDATE bookings"));
+    expect(String(bookingUpdate![0])).toContain("AND status IN ('draft', 'pending', 'pending_approval')");
+    expect(String(bookingUpdate![0])).toContain("AND trip_id IS NULL");
+    expect(String(bookingUpdate![0])).toContain("RETURNING id");
+
+    const legDelete = mockQ.mock.calls.find((c: any[]) => String(c[0]).includes("DELETE FROM trip_legs"));
+    expect(legDelete).toBeTruthy();
+    expect(legDelete![1]).toEqual(["trip-dup", TID]);
+    const tripDelete = mockQ.mock.calls.find((c: any[]) => String(c[0]).includes("DELETE FROM trips"));
+    expect(tripDelete).toBeTruthy();
+    expect(tripDelete![1]).toEqual(["trip-dup", TID]);
+    expect(mockConvertHolds).not.toHaveBeenCalled();
+    expect(mockLockQ.mock.calls.some((c: any[]) => String(c[0]).includes("pg_advisory_unlock"))).toBe(true);
+  });
+
+  it("cleans up the trip and maps unique violations on trips.booking_id (23505) to a conflict", async () => {
+    mockQ1
+      .mockResolvedValueOnce(programmeRow())
+      .mockResolvedValueOnce({ id: CID });
+    mockCreateTrip.mockResolvedValue({ id: "trip-dup2" });
+    mockQ.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("UPDATE trips SET booking_id")) {
+        return Promise.reject(Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" }));
+      }
+      return Promise.resolve([]);
+    });
+
+    await expect(
+      confirmProgrammeBooking(TID, BID, { userId: "u1", roles: ["operations_manager"] }, {}),
+    ).rejects.toMatchObject({ statusCode: 409, message: "Programme booking was already confirmed" });
+
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes("DELETE FROM trip_legs") && c[1]?.[0] === "trip-dup2")).toBe(true);
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes("DELETE FROM trips") && c[1]?.[0] === "trip-dup2")).toBe(true);
+    expect(mockConvertHolds).not.toHaveBeenCalled();
+    expect(mockLockQ.mock.calls.some((c: any[]) => String(c[0]).includes("pg_advisory_unlock"))).toBe(true);
+  });
+
+  it("cleans up the trip and rethrows when the booking link update fails unexpectedly", async () => {
+    mockQ1
+      .mockResolvedValueOnce(programmeRow())
+      .mockResolvedValueOnce({ id: CID });
+    mockCreateTrip.mockResolvedValue({ id: "trip-fail" });
+    mockQ.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes("UPDATE bookings")) return Promise.reject(new Error("booking update failed"));
+      return Promise.resolve([]);
+    });
+
+    await expect(
+      confirmProgrammeBooking(TID, BID, { userId: "u1", roles: ["operations_manager"] }, {}),
+    ).rejects.toThrow("booking update failed");
+
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes("DELETE FROM trip_legs") && c[1]?.[0] === "trip-fail")).toBe(true);
+    expect(mockQ.mock.calls.some((c: any[]) => String(c[0]).includes("DELETE FROM trips") && c[1]?.[0] === "trip-fail")).toBe(true);
+    expect(mockLockQ.mock.calls.some((c: any[]) => String(c[0]).includes("pg_advisory_unlock"))).toBe(true);
   });
 });

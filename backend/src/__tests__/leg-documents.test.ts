@@ -276,6 +276,7 @@ interface FakeState {
   tripAssignments: any[];
   legEventRow: any | null;
   driverRows: any[];
+  legDrivers: Record<string, string[]>;
   users: any[];
   customers: any[];
   clock: number;
@@ -301,6 +302,9 @@ function defaultState(): FakeState {
     tripAssignments: [makeOwnAssignment(), makePartnerAssignment(), makeProposedAssignment()],
     legEventRow: makeLegEventRow(),
     driverRows: [makeDriverRecipientRow()],
+    legDrivers: {
+      [LEG_ID]: ['driver-user-1', 'driver-user-2'],
+    },
     users: [
       {
         id: 'agent-user-1',
@@ -559,6 +563,22 @@ function fakeQuery(sql: string, params: any[] = []): any[] {
     );
   }
 
+  // D23 recipient-scoped access: assigned driver (primary or second) on this leg.
+  if (s.includes('FROM trip_leg_assignments') && s.includes('driver_id = $3 OR second_driver_id = $3')) {
+    const [legId, tenantId, userId] = params;
+    const drivers = (mockState.legDrivers || {})[legId] || [];
+    return tenantId === TID && drivers.includes(userId) ? [{ allowed: 1 }] : [];
+  }
+
+  // D23 recipient-scoped access: trip belongs to the agent's customer account.
+  if (s.includes('FROM trips') && s.includes('agent_id = $3')) {
+    const [tenantId, tripId, agentId] = params;
+    const row = mockState.tripRow;
+    return row && row.tenant_id === tenantId && row.id === tripId && row.agent_id === agentId
+      ? [{ id: tripId }]
+      : [];
+  }
+
   if (s.includes('FROM trip_legs tl')) {
     if (s.includes('JOIN trips t')) {
       const [legId, tenantId] = params;
@@ -596,21 +616,25 @@ jest.mock('../utils/logger', () => ({
 jest.mock('../services/notificationService', () => ({ createNotification: jest.fn() }));
 jest.mock('../services/emailService', () => ({ sendEmail: jest.fn(), sendEmailAsync: jest.fn() }));
 jest.mock('../services/companySettingsService', () => ({ getTripSettings: jest.fn() }));
+jest.mock('../services/agentPortalService', () => ({ getAgentContext: jest.fn() }));
 
 export {};
 
 // Required after the mocks + fake state above are initialised.
 const docService = require('../services/legDocumentService');
 const msgService = require('../services/legMessageService');
+const legDocumentController = require('../controllers/legDocumentController');
 const mockCreateNotification = require('../services/notificationService').createNotification as jest.Mock;
 const mockSendEmail = require('../services/emailService').sendEmail as jest.Mock;
 const mockGetTripSettings = require('../services/companySettingsService').getTripSettings as jest.Mock;
+const mockGetAgentContext = require('../services/agentPortalService').getAgentContext as jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockCreateNotification.mockReset();
   mockSendEmail.mockReset();
   mockGetTripSettings.mockReset();
+  mockGetAgentContext.mockReset();
   resetState();
   mockCreateNotification.mockResolvedValue(true);
   mockSendEmail.mockResolvedValue(true);
@@ -618,6 +642,18 @@ beforeEach(() => {
     sellerLegalName: 'SEUM Transport Co',
     sellerLogoUrl: null,
     timezone: 'Asia/Riyadh',
+  });
+  mockGetAgentContext.mockResolvedValue({
+    id: AGENT_ID,
+    name: 'ABC Travel',
+    companyName: 'ABC Travel Co',
+    displayName: 'ABC Travel Co',
+    phone: '+966500000009',
+    email: 'agent@example.com',
+    address: null,
+    userId: 'agent-user-1',
+    userName: 'Agent Login',
+    userEmail: 'agent@example.com',
   });
 });
 
@@ -1020,8 +1056,7 @@ describe('notifyLegEvent', () => {
           eventKey: 'assignment_approved:leg:leg-1:wo1:2026-12-20T05:00:00.000Z',
           documentVersion: 1,
           confirmationVersion: 1,
-          pdfUrl: `/api/v1/leg-documents/legs/${LEG_ID}/work-order/pdf`,
-          confirmationPdfUrl: `/api/v1/leg-documents/trips/${TRIP_ID}/programme-confirmation/pdf`,
+          pdfUrl: `/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`,
           link: '/dashboard/schedules',
         }),
       }),
@@ -1035,10 +1070,13 @@ describe('notifyLegEvent', () => {
         data: expect.objectContaining({
           link: '/dashboard/agent',
           documentVersion: 1,
-          pdfUrl: `/api/v1/leg-documents/legs/${LEG_ID}/work-order/pdf`,
+          confirmationPdfUrl: `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
         }),
       }),
     );
+    // Each role gets only the PDF link its own scoped endpoint serves.
+    expect((mockCreateNotification.mock.calls[0][0].data as any).confirmationPdfUrl).toBeUndefined();
+    expect((mockCreateNotification.mock.calls[1][0].data as any).pdfUrl).toBeUndefined();
 
     const driverLog = first.sent.find((m: any) => m.recipientType === 'driver');
     const agentLog = first.sent.find((m: any) => m.recipientType === 'agent');
@@ -1064,13 +1102,21 @@ describe('notifyLegEvent', () => {
       eventType: 'assignment_approved',
       legCode: 'TR-2026-0035-S1',
       tripNumber: 'TR-2026-0035',
+      pdfUrl: `/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`,
     });
+    expect(driverLog.payload.confirmationPdfUrl).toBeUndefined();
     expect(agentLog).toMatchObject({
       recipientKey: 'user:agent-user-1',
       recipientName: 'Agent Login',
       channel: 'in_app',
       status: 'sent',
     });
+    expect(agentLog.payload).toMatchObject({
+      confirmationPdfUrl: `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+      workOrderVersion: 1,
+      confirmationVersion: 1,
+    });
+    expect(agentLog.payload.pdfUrl).toBeUndefined();
 
     // Same event again → no new documents, no new rows, no duplicate notifications.
     mockCreateNotification.mockClear();
@@ -1240,6 +1286,13 @@ describe('notifyLegEvent', () => {
         }),
       }),
     );
+    // The agent's email carries the agent-scoped PDF link, never the office one.
+    const agentEmail = mockSendEmail.mock.calls[0][0];
+    expect(agentEmail.bodyHtml).toContain(
+      `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+    );
+    expect(agentEmail.bodyHtml).not.toContain('/api/v1/leg-documents/trips/');
+    expect(agentEmail.bodyHtml).not.toContain('/api/v1/leg-documents/legs/');
     const agentLog = result.sent.find((m: any) => m.recipientType === 'agent');
     expect(agentLog).toMatchObject({
       recipientKey: `customer:${AGENT_ID}`,
@@ -1248,7 +1301,11 @@ describe('notifyLegEvent', () => {
       status: 'sent',
       error: null,
     });
-    expect(agentLog.payload).toMatchObject({ title: 'Your leg TR-2026-0035-S1 is confirmed' });
+    expect(agentLog.payload).toMatchObject({
+      title: 'Your leg TR-2026-0035-S1 is confirmed',
+      confirmationPdfUrl: `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+    });
+    expect(agentLog.payload.pdfUrl).toBeUndefined();
   });
 
   it('records an email delivery failure without throwing', async () => {
@@ -1414,12 +1471,20 @@ describe('listLegMessages', () => {
       channel: 'in_app',
       status: 'sent',
     });
+    expect(driverMessage.payload.pdfUrl).toBe(
+      `/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`,
+    );
+    expect(driverMessage.payload.confirmationPdfUrl).toBeUndefined();
     const agentMessage = messages.find((m: any) => m.recipientKey === 'user:agent-user-1');
     expect(agentMessage).toMatchObject({
       recipientType: 'agent',
       recipientName: 'Agent Login',
       channel: 'in_app',
     });
+    expect(agentMessage.payload.confirmationPdfUrl).toBe(
+      `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+    );
+    expect(agentMessage.payload.pdfUrl).toBeUndefined();
 
     expect(await msgService.listLegMessages(TID, 'other-leg')).toEqual([]);
   });
@@ -1461,13 +1526,20 @@ describe('resendLegMessage', () => {
         message: expect.stringContaining('Work order v1 attached'),
         resource: 'trip_leg',
         resourceId: LEG_ID,
+        data: expect.objectContaining({
+          pdfUrl: `/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`,
+        }),
       }),
     );
+    expect((mockCreateNotification.mock.calls[0][0].data as any).confirmationPdfUrl).toBeUndefined();
 
     const stored = mockState.logs.find((l: any) => l.id === failedId);
     expect(stored.status).toBe('sent');
     expect(stored.error).toBeNull();
     expect(stored.payload.attempts).toHaveLength(1);
+    expect(stored.payload.pdfUrl).toBe(`/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`);
+    expect(resent.payload.pdfUrl).toBe(`/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`);
+    expect(resent.payload.confirmationPdfUrl).toBeUndefined();
   });
 
   it('fails the resend when the user is inactive and records the error', async () => {
@@ -1511,11 +1583,208 @@ describe('resendLegMessage', () => {
         subject: 'Leg TR-2026-0035-S1 was cancelled',
       }),
     );
+    const resentEmail = mockSendEmail.mock.calls[0][0];
+    expect(resentEmail.bodyHtml).toContain(
+      `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+    );
+    expect(resent.payload.confirmationPdfUrl).toBe(
+      `/api/v1/leg-documents/agent/trips/${TRIP_ID}/programme-confirmation/pdf`,
+    );
+    expect(resent.payload.pdfUrl).toBeUndefined();
+  });
+
+  it('reuses role-scoped stored payload URLs on resend and upgrades legacy office URLs', async () => {
+    mockState.logs.push({
+      id: 'legacy-log',
+      tenant_id: TID,
+      trip_id: TRIP_ID,
+      trip_leg_id: LEG_ID,
+      event_key: 'assignment_approved:leg:leg-1:wo1:2026-12-20T05:00:00.000Z',
+      recipient_type: 'driver',
+      recipient_key: 'user:driver-user-1',
+      recipient_name: 'Driver One',
+      channel: 'in_app',
+      status: 'failed',
+      error: 'timeout',
+      language: 'en',
+      document_version: 1,
+      payload: {
+        title: 'Your leg TR-2026-0035-S1 is confirmed',
+        message: 'Work order v1 attached (download in the app).',
+        eventType: 'assignment_approved',
+        legCode: 'TR-2026-0035-S1',
+        tripNumber: 'TR-2026-0035',
+        pdfUrl: `/api/v1/leg-documents/legs/${LEG_ID}/work-order/pdf`,
+        confirmationPdfUrl: `/api/v1/leg-documents/trips/${TRIP_ID}/programme-confirmation/pdf`,
+      },
+      created_at: '2026-12-29T10:00:00.000Z',
+    });
+    mockCreateNotification.mockResolvedValueOnce(true);
+
+    const resent = await msgService.resendLegMessage(TID, 'legacy-log', 'manager-1');
+
+    expect(resent.status).toBe('sent');
+    expect(resent.payload.pdfUrl).toBe(`/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`);
+    expect(resent.payload.confirmationPdfUrl).toBeUndefined();
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'driver-user-1',
+        data: expect.objectContaining({
+          pdfUrl: `/api/v1/leg-documents/driver/legs/${LEG_ID}/work-order/pdf`,
+        }),
+      }),
+    );
+    expect((mockCreateNotification.mock.calls[0][0].data as any).confirmationPdfUrl).toBeUndefined();
   });
 
   it('throws 404 when the log row does not exist', async () => {
     await expect(msgService.resendLegMessage(TID, 'missing-log', 'manager-1')).rejects.toMatchObject({
       statusCode: 404,
     });
+  });
+});
+
+// ─── Recipient-scoped PDF access (D23 links) ───
+
+describe('recipient-scoped PDF endpoints', () => {
+  function makeRes() {
+    const res: any = {
+      setHeader: jest.fn(),
+      send: jest.fn(),
+      status: jest.fn(),
+      json: jest.fn(),
+    };
+    res.status.mockReturnValue(res);
+    return res;
+  }
+
+  it('lets an assigned primary or second driver download the work order PDF', async () => {
+    const primary = await docService.generateDriverWorkOrderPdfFile(TID, LEG_ID, 'driver-user-1');
+    expect(Buffer.isBuffer(primary.buffer)).toBe(true);
+    expect(primary.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(primary.document.docType).toBe('work_order');
+    expect(primary.document.version).toBe(1);
+
+    const second = await docService.generateDriverWorkOrderPdfFile(TID, LEG_ID, 'driver-user-2');
+    expect(second.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(second.document.version).toBe(1);
+
+    const accessCalls = require('../db').queryOne.mock.calls.filter(([sql]: any[]) =>
+      String(sql).includes('driver_id = $3 OR second_driver_id = $3'),
+    );
+    expect(accessCalls.length).toBeGreaterThanOrEqual(2);
+    const accessCall = accessCalls[accessCalls.length - 1];
+    expect(String(accessCall[0])).toContain("COALESCE(approval_status, 'approved') = 'approved'");
+    expect(accessCall[1]).toEqual([LEG_ID, TID, 'driver-user-2']);
+  });
+
+  it('rejects a driver who is not assigned to the leg with 404', async () => {
+    await expect(
+      docService.generateDriverWorkOrderPdfFile(TID, LEG_ID, 'driver-foreign'),
+    ).rejects.toMatchObject({ statusCode: 404, message: 'Leg not found' });
+    expect(mockState.docs).toHaveLength(0);
+  });
+
+  it('lets the trip agent download the programme confirmation PDF but rejects another agent with 404', async () => {
+    const own = await docService.generateAgentProgrammeConfirmationPdfFile(TID, TRIP_ID, 'agent-user-1');
+    expect(Buffer.isBuffer(own.buffer)).toBe(true);
+    expect(own.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(own.document.docType).toBe('programme_confirmation');
+    expect(own.document.version).toBe(1);
+    expect(mockGetAgentContext).toHaveBeenCalledWith(TID, 'agent-user-1');
+
+    mockGetAgentContext.mockResolvedValueOnce({
+      id: 'agent-other',
+      name: 'Other Agent',
+      companyName: 'Other Travel',
+      displayName: 'Other Travel',
+    });
+    await expect(
+      docService.generateAgentProgrammeConfirmationPdfFile(TID, TRIP_ID, 'agent-other-user'),
+    ).rejects.toMatchObject({ statusCode: 404, message: 'Trip not found' });
+    // No extra document version was created for the rejected request.
+    expect(mockState.docs).toHaveLength(1);
+  });
+
+  it('controller driver endpoint sends a private PDF with the versioned filename', async () => {
+    const req: any = {
+      user: { tenantId: TID, userId: 'driver-user-1', roles: ['driver'] },
+      params: { legId: LEG_ID },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    await legDocumentController.downloadDriverWorkOrderPdf(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/pdf');
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      'attachment; filename="work-order-TR-2026-0035-S1-v1.pdf"',
+    );
+    const pdf = res.send.mock.calls[0][0];
+    expect(Buffer.isBuffer(pdf)).toBe(true);
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+  });
+
+  it('controller driver endpoint forwards 404 for a foreign leg', async () => {
+    const req: any = {
+      user: { tenantId: TID, userId: 'driver-foreign', roles: ['driver'] },
+      params: { legId: LEG_ID },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    await legDocumentController.downloadDriverWorkOrderPdf(req, res, next);
+
+    expect(res.send).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 404 }));
+  });
+
+  it('controller agent endpoint sends the private programme PDF and forwards 404 for another agent', async () => {
+    const req: any = {
+      user: { tenantId: TID, userId: 'agent-user-1', roles: ['agent'] },
+      params: { tripId: TRIP_ID },
+    };
+    const res = makeRes();
+    const next = jest.fn();
+
+    await legDocumentController.downloadAgentProgrammeConfirmationPdf(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'application/pdf');
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      'attachment; filename="programme-confirmation-TR-2026-0035-v1.pdf"',
+    );
+    expect(Buffer.isBuffer(res.send.mock.calls[0][0])).toBe(true);
+
+    mockGetAgentContext.mockResolvedValueOnce({ id: 'agent-other', name: 'Other' });
+    const foreignRes = makeRes();
+    const foreignNext = jest.fn();
+    await legDocumentController.downloadAgentProgrammeConfirmationPdf(req, foreignRes, foreignNext);
+    expect(foreignRes.send).not.toHaveBeenCalled();
+    expect(foreignNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 404 }));
+  });
+
+  it('registers the driver and agent scoped PDF routes', () => {
+    const router = require('../routes/legDocuments').default;
+    const routes = router.stack
+      .filter((layer: any) => layer.route)
+      .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods }));
+    expect(routes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: '/driver/legs/:legId/work-order/pdf',
+          methods: expect.objectContaining({ get: true }),
+        }),
+        expect.objectContaining({
+          path: '/agent/trips/:tripId/programme-confirmation/pdf',
+          methods: expect.objectContaining({ get: true }),
+        }),
+      ]),
+    );
   });
 });

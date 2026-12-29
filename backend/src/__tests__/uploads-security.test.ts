@@ -28,10 +28,23 @@ beforeEach(() => {
 });
 
 describe('upload ownership', () => {
-  it('resolves the tenant that owns an uploaded receipt', async () => {
+  it('resolves a freshly uploaded vehicle check photo before any check row exists', async () => {
     mockQ1.mockResolvedValueOnce({ tenant_id: TID });
-    await expect(getUploadTenantId('receipt.pdf')).resolves.toBe(TID);
+    await expect(getUploadTenantId('photo-1.jpg')).resolves.toBe(TID);
+    expect(mockQ1).toHaveBeenCalledTimes(1);
     expect(mockQ1).toHaveBeenCalledWith(
+      'SELECT tenant_id AS tenant_id FROM upload_uploads WHERE upload_uploads.url = $1 LIMIT 1',
+      ['/uploads/photo-1.jpg']
+    );
+  });
+
+  it('resolves the tenant that owns an uploaded receipt', async () => {
+    mockQ1
+      .mockResolvedValueOnce(null) // upload_uploads
+      .mockResolvedValueOnce({ tenant_id: TID }); // expenses
+    await expect(getUploadTenantId('receipt.pdf')).resolves.toBe(TID);
+    expect(mockQ1).toHaveBeenNthCalledWith(
+      2,
       'SELECT tenant_id AS tenant_id FROM expenses WHERE expenses.receipt_url = $1 LIMIT 1',
       ['/uploads/receipt.pdf']
     );
@@ -39,15 +52,27 @@ describe('upload ownership', () => {
 
   it('resolves a driver document through its driver tenant', async () => {
     mockQ1
+      .mockResolvedValueOnce(null) // upload_uploads
       .mockResolvedValueOnce(null) // expenses
       .mockResolvedValueOnce(null) // fuel_logs
       .mockResolvedValueOnce({ tenant_id: TID }); // driver_documents joined to drivers
     await expect(getUploadTenantId('licence.pdf')).resolves.toBe(TID);
     expect(mockQ1).toHaveBeenNthCalledWith(
-      3,
+      4,
       'SELECT d.tenant_id AS tenant_id FROM driver_documents JOIN drivers d ON d.id = driver_documents.driver_id WHERE driver_documents.file_url = $1 LIMIT 1',
       ['/uploads/licence.pdf']
     );
+  });
+
+  it('falls back to vehicle_checks JSONB photo references', async () => {
+    mockQ1.mockImplementation((sql: string) =>
+      Promise.resolve(String(sql).includes('FROM vehicle_checks') ? { tenant_id: TID } : null)
+    );
+    await expect(getUploadTenantId('legacy-photo.jpg')).resolves.toBe(TID);
+    const lastCall = mockQ1.mock.calls[mockQ1.mock.calls.length - 1];
+    expect(String(lastCall[0])).toContain('FROM vehicle_checks');
+    expect(String(lastCall[0])).toContain("it->>'photoUrl' = $1");
+    expect(lastCall[1]).toEqual(['/uploads/legacy-photo.jpg']);
   });
 
   it('returns null for an unknown filename instead of throwing', async () => {

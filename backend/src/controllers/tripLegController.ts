@@ -29,6 +29,7 @@ import {
   programStatusSchema,
   recordTurnSkipSchema,
   rejectAssignmentSchema,
+  removeAssignmentSchema,
   suggestVehiclesQuerySchema,
   tripLegQuerySchema,
   updateLegAssignmentSchema,
@@ -161,8 +162,11 @@ export async function updateAssignment(req: Request, res: Response, next: NextFu
 
 export async function removeAssignment(req: Request, res: Response, next: NextFunction) {
   try {
+    const input = removeAssignmentSchema.parse({
+      changeReason: req.body?.changeReason ?? req.query?.changeReason ?? undefined,
+    });
     const result = await legService.removeLegAssignment(
-      req.user!.tenantId, req.params.id, req.params.assignmentId, actorOf(req),
+      req.user!.tenantId, req.params.id, req.params.assignmentId, actorOf(req), input.changeReason,
     );
     sendSuccess(res, result, 'Leg assignment removed');
   } catch (err) { next(err); }

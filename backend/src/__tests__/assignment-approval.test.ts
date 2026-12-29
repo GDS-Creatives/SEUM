@@ -454,3 +454,148 @@ describe('D17 assignment approval — approvals list and decisions', () => {
     expect(audit[1]).toContain('assignment.withdrawn');
   });
 });
+
+describe('Review fix 12 — approveAssignment re-validates the second driver', () => {
+  const DRIVER_B = 'user-driver-b';
+
+  function setupSecondDriverApproval(opts: {
+    secondDriverId?: string;
+    secondUser?: any;
+    leaves?: any[];
+    conflicts?: any[];
+    duplicates?: any[];
+  } = {}) {
+    jest.resetAllMocks();
+    (createNotification as jest.Mock).mockResolvedValue(true);
+    const row = pendingRow({
+      second_driver_id: opts.secondDriverId !== undefined ? opts.secondDriverId : DRIVER_B,
+      second_driver_name: 'Driver B',
+    });
+    const secondUser = opts.secondUser === undefined
+      ? { ...activeDriver(DRIVER_B), name: 'Driver B', has_driver_role: true }
+      : opts.secondUser;
+
+    mockQ1.mockImplementation((sql: string, params?: any[]) => {
+      const s = String(sql);
+      if (s.includes('FROM trip_leg_assignments a') && s.includes('WHERE a.id = $1 AND a.tenant_id = $2')) {
+        return Promise.resolve(row);
+      }
+      if (s.includes('FROM buses WHERE id = $1 AND tenant_id = $2')) return Promise.resolve(busRow());
+      if (s.includes('FROM users u') && s.includes('LEFT JOIN drivers d')) {
+        if (s.includes('has_driver_role')) return Promise.resolve(secondUser);
+        return Promise.resolve(activeDriver(params?.[0] || DRIVER_A, {
+          name: params?.[0] === DRIVER_B ? 'Driver B' : 'Driver A',
+        }));
+      }
+      if (s.includes('SELECT tl.*')) return Promise.resolve(legRow({ assignment_json: [] }));
+      if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
+      return Promise.resolve(null);
+    });
+
+    mockQ.mockImplementation((sql: string, params?: any[]) => {
+      const s = String(sql);
+      if (s.includes('FROM trip_leg_assignments a') && s.includes('WHERE a.id = $1 AND a.tenant_id = $2')) return Promise.resolve([]);
+      if (s.includes('FROM driver_leaves')) {
+        return Promise.resolve(
+          (opts.leaves || [])
+            .filter((l) => l.driverFor === params?.[2])
+            .map(({ driverFor, ...rest }) => rest),
+        );
+      }
+      if (s.includes('FROM trip_leg_assignments a') && s.includes('a.driver_id = $2')) {
+        return Promise.resolve(
+          (opts.conflicts || [])
+            .filter((c) => c.driverFor === params?.[1])
+            .map(({ driverFor, ...rest }) => rest),
+        );
+      }
+      if (s.includes('FROM trip_leg_assignments a') && s.includes('a.driver_id = $3')) {
+        return Promise.resolve(
+          (opts.duplicates || [])
+            .filter((d) => d.driverFor === params?.[2])
+            .map(({ driverFor, ...rest }) => rest),
+        );
+      }
+      if (s.includes('UPDATE trip_leg_assignments') && s.includes("approval_status = 'approved'")) {
+        return Promise.resolve([{ id: 'as-1' }]);
+      }
+      if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
+      return Promise.resolve([]);
+    });
+    mockTx.mockImplementation(async (fn: any) => fn({
+      query: jest.fn(async () => ({ rows: [] })),
+      queryOne: jest.fn(async () => null),
+    }));
+  }
+
+  it('rejects approval with 409 when the second driver is on leave', async () => {
+    setupSecondDriverApproval({
+      leaves: [{
+        driverFor: DRIVER_B, driver_id: 'drv-b', leave_type: 'annual',
+        start_date: '2027-01-14', end_date: '2027-01-16',
+      }],
+    });
+    await expect(approveAssignment(TID, 'as-1', APPROVER)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Second driver Driver B is on leave'),
+    });
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes("approval_status = 'approved'"))).toBe(false);
+    expect(createNotification).not.toHaveBeenCalled();
+  });
+
+  it('rejects approval with 409 when the second driver is double-booked on an overlapping leg', async () => {
+    setupSecondDriverApproval({
+      conflicts: [{
+        driverFor: DRIVER_B, leg_id: 'leg-other', leg_code: 'TR-9-L1', leg_date: '2027-01-15',
+        departure_time: '11:00', arrival_time: '13:00', origin: 'Makkah', destination: 'Jeddah',
+        trip_number: 'TR-9',
+      }],
+    });
+    await expect(approveAssignment(TID, 'as-1', APPROVER)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Second driver Driver B is already assigned to TR-9 TR-9-L1'),
+    });
+    expect(createNotification).not.toHaveBeenCalled();
+  });
+
+  it('rejects approval with 409 when the second driver licence is expired', async () => {
+    setupSecondDriverApproval({
+      secondUser: { ...activeDriver(DRIVER_B), name: 'Driver B', license_expiry: '2020-01-01', has_driver_role: true },
+    });
+    await expect(approveAssignment(TID, 'as-1', APPROVER)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Second driver Driver B cannot be assigned — License expired'),
+    });
+    expect(createNotification).not.toHaveBeenCalled();
+  });
+
+  it('rejects approval when the second driver is not an active driver user', async () => {
+    setupSecondDriverApproval({
+      secondUser: { ...activeDriver(DRIVER_B), name: 'Driver B', has_driver_role: false },
+    });
+    await expect(approveAssignment(TID, 'as-1', APPROVER)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Second driver Driver B is not an active driver'),
+    });
+  });
+
+  it('rejects approval when the second driver is the same person as the primary driver', async () => {
+    setupSecondDriverApproval({
+      secondDriverId: DRIVER_A,
+      secondUser: { ...activeDriver(DRIVER_A), name: 'Driver A', has_driver_role: true },
+    });
+    await expect(approveAssignment(TID, 'as-1', APPROVER)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Second driver must be different from the primary driver'),
+    });
+  });
+
+  it('approves cleanly when the second driver passes every check and notifies both drivers', async () => {
+    setupSecondDriverApproval();
+    const leg = await approveAssignment(TID, 'as-1', APPROVER);
+    expect(leg.id).toBe('leg-1');
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes("approval_status = 'approved'"))).toBe(true);
+    const notified = (createNotification as jest.Mock).mock.calls.map(([arg]: any[]) => arg.userId).sort();
+    expect(notified).toEqual([DRIVER_A, DRIVER_B].sort());
+  });
+});

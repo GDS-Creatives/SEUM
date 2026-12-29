@@ -110,6 +110,9 @@ describe("D16 programme import — one row = one draft programme", () => {
 
     const legInserts = ins("INSERT INTO trip_legs");
     expect(legInserts).toHaveLength(5);
+    const lockCall = mockClientQuery.mock.calls.find(([s]) => String(s).includes("pg_advisory_xact_lock"));
+    expect(lockCall).toBeTruthy();
+    expect(lockCall![1]).toEqual([`trip-number:${TID}:${YEAR}`]);
     const legSql = String(legInserts[0][0]);
     expect(legSql).toContain("flight_terminal");
     expect(legSql).toContain("vehicle_requirements");
@@ -175,6 +178,42 @@ describe("D16 programme import — one row = one draft programme", () => {
     expect(res2.createdCount).toBe(1);
     expect(res2.duplicates).toEqual([]);
     expect(mockClientQuery.mock.calls.some(([s]) => String(s).includes("INSERT INTO trips"))).toBe(true);
+  });
+
+  it("flags duplicates even when the agent cell does not resolve to a customer", async () => {
+    const dupRow = {
+      id: "trip-any-agent",
+      trip_number: "TR-2026-0011",
+      trip_title: "Umrah Group 1",
+      group_no: "G-100",
+      scheduled_date: "2026-12-20",
+      agent_name: "Other Agency",
+      nusuk_info: { groupNo: "NSK-1" },
+      flights: [{ flightType: "arrival", flightNo: "SV123", date: "2026-12-20" }],
+      legs: [],
+    };
+    setupDb({ agent: null, duplicates: [dupRow] });
+    const res = await importTrips(TID, buildProgrammeWorkbook([SPACE_ROW]), UID);
+    expect(res.success).toBe(true);
+    expect(res.createdCount).toBe(0);
+    expect(res.duplicates).toHaveLength(1);
+    expect(res.duplicates![0]).toMatchObject({
+      row: 2,
+      existingTripId: "trip-any-agent",
+      existingTripNumber: "TR-2026-0011",
+    });
+    expect(res.duplicates![0].reasons.some((r) => /any agent/i.test(r))).toBe(true);
+    expect(mockConnect).not.toHaveBeenCalled();
+    const dupQuery = mockQuery.mock.calls.find(([s]) => String(s).includes("FROM trips t"));
+    expect(dupQuery).toBeTruthy();
+    expect(String(dupQuery![0])).not.toContain("AND t.agent_id =");
+  });
+
+  it("propagates duplicate-check failures instead of silently importing", async () => {
+    setupDb();
+    mockQuery.mockRejectedValueOnce(new Error("duplicate check db down"));
+    await expect(importTrips(TID, buildProgrammeWorkbook([SPACE_ROW]), UID)).rejects.toThrow("duplicate check db down");
+    expect(mockConnect).not.toHaveBeenCalled();
   });
 
   it("returns per-row errors for invalid programme cells without creating anything", async () => {

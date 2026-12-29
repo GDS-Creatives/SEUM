@@ -571,8 +571,8 @@ describe('updateTrip — server-side leg recalculation', () => {
     const legUpdates = legUpdateCalls();
     const arrivalUpdate = legUpdates.find(([, values]) => values[values.length - 1] === 'leg-arr');
     expect(arrivalUpdate).toBeDefined();
-    expect(String(arrivalUpdate![0])).toContain('pickup_at = COALESCE(');
-    expect(String(arrivalUpdate![0])).toContain('landing_time = COALESCE(');
+    expect(String(arrivalUpdate![0])).toContain('pickup_at = CASE WHEN');
+    expect(String(arrivalUpdate![0])).toContain('landing_time = CASE WHEN');
     const values = arrivalUpdate![1];
     expect(values).toContain('2026-12-20');
     expect(values).toContain('15:00');

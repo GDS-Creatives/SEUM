@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid';
-import { query, queryOne } from '../db';
+import { query, queryOne, transaction } from '../db';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { logger } from '../utils/logger';
 import { recordAssignmentHistory, syncTripRollup } from './tripLegService';
@@ -50,12 +50,15 @@ const CHANGE_FIELD_KEYS: Array<keyof LegChangeValues> = [
   'legDate', 'departureTime', 'arrivalTime', 'paxPlanned', 'pickupPoint', 'origin', 'destination',
 ];
 
+// D27/D20: a time or pickup-point change asks both drivers to confirm receipt again.
 const RECEIPT_RELEVANT_FIELDS: Array<keyof LegChangeValues> = [
-  'legDate', 'departureTime', 'arrivalTime', 'pickupPoint', 'origin', 'destination',
+  'legDate', 'departureTime', 'arrivalTime', 'pickupPoint',
 ];
 
-const TIME_RELEVANT_FIELDS: Array<keyof LegChangeValues> = [
-  'legDate', 'departureTime', 'arrivalTime',
+// Any accepted field that appears on the work-order snapshot invalidates it
+// and triggers the D23 automatic message.
+const SNAPSHOT_RELEVANT_FIELDS: Array<keyof LegChangeValues> = [
+  'legDate', 'departureTime', 'arrivalTime', 'paxPlanned', 'pickupPoint', 'origin', 'destination',
 ];
 
 function normDate(value: any): string | null {
@@ -282,26 +285,83 @@ export async function listLegChangeRequests(
   return (rows || []).map(mapRequest);
 }
 
-function nextValuesFromChanges(
+function normaliseChangeValue(key: keyof LegChangeValues, value: any): any {
+  switch (key) {
+    case 'legDate':
+      return normDate(value);
+    case 'departureTime':
+      return normTime(value);
+    case 'arrivalTime':
+      return value === null || value === undefined ? null : normTime(value);
+    case 'paxPlanned':
+      return value === null || value === undefined ? null : Number(value);
+    case 'pickupPoint':
+    case 'origin':
+    case 'destination':
+      return normText(value);
+    default:
+      return value;
+  }
+}
+
+/**
+ * The fields the request actually asked to change. Prefers the stored `fields`
+ * list and falls back to diffing old/new; ignores unknown keys, undefined new
+ * values and fields whose old and new values are identical.
+ */
+function requestedChangeFields(changes: {
+  old?: Record<string, any>;
+  new?: Record<string, any>;
+  fields?: unknown;
+}): Array<keyof LegChangeValues> {
+  const oldValues = changes.old || {};
+  const newValues = changes.new || {};
+  const isKnownKey = (key: unknown): key is keyof LegChangeValues =>
+    typeof key === 'string' && (CHANGE_FIELD_KEYS as string[]).includes(key);
+  const stored = Array.isArray(changes.fields) ? changes.fields.filter(isKnownKey) : [];
+  const candidates = stored.length > 0
+    ? stored
+    : CHANGE_FIELD_KEYS.filter((key) => {
+        if (newValues[key] === undefined) return false;
+        if (oldValues[key] === undefined) return true;
+        return !sameValue(oldValues[key], newValues[key]);
+      });
+
+  const out: Array<keyof LegChangeValues> = [];
+  for (const key of candidates) {
+    if (!isKnownKey(key)) continue;
+    if (newValues[key] === undefined) continue;
+    if (oldValues[key] !== undefined && sameValue(oldValues[key], newValues[key])) continue;
+    out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Apply ONLY the requested fields from the request onto the FRESH current leg
+ * values. Unrelated fields that changed after the request was filed (e.g. a
+ * dispatcher's newer departure/pax/route edit) are preserved.
+ */
+function applyRequestedChanges(
   current: LegChangeValues,
-  newValues: Record<string, any>,
-): LegChangeValues {
-  return {
-    legDate: newValues.legDate !== undefined ? normDate(newValues.legDate) : current.legDate,
-    departureTime:
-      newValues.departureTime !== undefined ? normTime(newValues.departureTime) : current.departureTime,
-    arrivalTime:
-      newValues.arrivalTime !== undefined ? normTime(newValues.arrivalTime) : current.arrivalTime,
-    paxPlanned:
-      newValues.paxPlanned !== undefined
-        ? (newValues.paxPlanned === null ? null : Number(newValues.paxPlanned))
-        : current.paxPlanned,
-    pickupPoint:
-      newValues.pickupPoint !== undefined ? normText(newValues.pickupPoint) : current.pickupPoint,
-    origin: newValues.origin !== undefined ? normText(newValues.origin) : current.origin,
-    destination:
-      newValues.destination !== undefined ? normText(newValues.destination) : current.destination,
-  };
+  changes: { old?: Record<string, any>; new?: Record<string, any>; fields?: unknown },
+): { next: LegChangeValues; requested: Array<keyof LegChangeValues>; changedFields: Array<keyof LegChangeValues> } {
+  const newValues = changes.new || {};
+  const requested = requestedChangeFields(changes);
+  const next: LegChangeValues = { ...current };
+  for (const key of requested) {
+    const raw = newValues[key];
+    if (raw === undefined) continue;
+    (next as any)[key] = normaliseChangeValue(key, raw);
+  }
+  const changedFields = requested.filter((key) => !sameValue(next[key], current[key]));
+  return { next, requested, changedFields };
+}
+
+async function clientRows<T = any>(client: any, sql: string, params: any[]): Promise<T[]> {
+  const result = await client.query(sql, params);
+  if (Array.isArray(result)) return result as T[];
+  return (result?.rows || []) as T[];
 }
 
 export async function acceptLegChangeRequest(
@@ -310,120 +370,160 @@ export async function acceptLegChangeRequest(
   actor: ChangeRequestActor | undefined,
   input: { decisionNote?: string | null; reason?: string | null } = {},
 ) {
-  const requestRow = await queryOne<any>(
-    `${REQUEST_SELECT} WHERE r.id = $1 AND r.tenant_id = $2`,
-    [requestId, tenantId],
-  );
-  if (!requestRow) throw new NotFoundError('Change request not found');
-  if (requestRow.status !== 'pending') {
-    throw new ConflictError('This change request has already been decided');
-  }
+  const decisionNote = normText(input.decisionNote) ?? normText(input.reason);
 
-  const leg = await queryOne<LegChangeRow>(
-    `SELECT tl.id, tl.trip_id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
-            tl.pax_planned, tl.pickup_point, tl.origin, tl.destination, tl.status,
-            t.trip_number, t.closing_status AS trip_closing_status, t.status AS trip_status
-       FROM trip_legs tl
-       JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
-      WHERE tl.id = $1 AND tl.tenant_id = $2`,
-    [requestRow.trip_leg_id, tenantId],
-  );
-  if (!leg) throw new NotFoundError('Trip leg not found');
-  if (leg.trip_closing_status === 'closed' || leg.trip_closing_status === 'locked') {
-    throw new ConflictError('Trip is closed and read-only. Reopen it before making changes.');
-  }
-  if (
-    ['completed', 'cancelled'].includes(String(leg.status))
-    || ['completed', 'cancelled'].includes(String(leg.trip_status || ''))
-  ) {
-    throw new ConflictError('Cannot apply a change to a completed or cancelled leg');
-  }
+  const outcome = await transaction(async (client) => {
+    // Atomic claim: lock the pending request row so two accepts can never both
+    // apply it (the loser sees the committed status and gets 409).
+    const requestRows = await clientRows<any>(
+      client,
+      `SELECT * FROM trip_leg_change_requests WHERE id = $1 AND tenant_id = $2 FOR UPDATE`,
+      [requestId, tenantId],
+    );
+    const requestRow = requestRows[0];
+    if (!requestRow) throw new NotFoundError('Change request not found');
+    if (requestRow.status !== 'pending') {
+      throw new ConflictError('This change request has already been decided');
+    }
 
-  const changes = parseChanges(requestRow.changes);
-  const current = valuesFromLeg(leg);
-  const next = nextValuesFromChanges(current, changes.new || {});
-  const changedFields = CHANGE_FIELD_KEYS.filter((key) => !sameValue(next[key], current[key]));
-  const receiptRelevant = changedFields.some((key) => RECEIPT_RELEVANT_FIELDS.includes(key));
-  const timeRelevant = changedFields.some((key) => TIME_RELEVANT_FIELDS.includes(key));
-
-  await query(
-    `UPDATE trip_legs
-        SET leg_date = $1,
-            departure_time = $2,
-            arrival_time = $3,
-            pax_planned = $4,
-            pickup_point = $5,
-            origin = $6,
-            destination = $7,
-            edited_manually = TRUE,
-            updated_at = NOW()
-      WHERE id = $8 AND tenant_id = $9`,
-    [
-      next.legDate,
-      next.departureTime,
-      next.arrivalTime,
-      next.paxPlanned,
-      next.pickupPoint,
-      next.origin,
-      next.destination,
-      requestRow.trip_leg_id,
-      tenantId,
-    ],
-  );
-
-  if (receiptRelevant) {
-    await query(
-      `UPDATE trip_leg_assignments
-          SET driver_received_at = NULL
-        WHERE trip_leg_id = $1 AND tenant_id = $2 AND driver_received_at IS NOT NULL`,
+    const legRows = await clientRows<LegChangeRow>(
+      client,
+      `SELECT tl.id, tl.trip_id, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
+              tl.pax_planned, tl.pickup_point, tl.origin, tl.destination, tl.status,
+              t.trip_number, t.closing_status AS trip_closing_status, t.status AS trip_status
+         FROM trip_legs tl
+         JOIN trips t ON t.id = tl.trip_id AND t.deleted_at IS NULL
+        WHERE tl.id = $1 AND tl.tenant_id = $2`,
       [requestRow.trip_leg_id, tenantId],
     );
-  }
-  if (timeRelevant) {
-    await syncTripRollup(tenantId, requestRow.trip_id ?? leg.trip_id);
-  }
+    const leg = legRows[0];
+    if (!leg) throw new NotFoundError('Trip leg not found');
+    if (leg.trip_closing_status === 'closed' || leg.trip_closing_status === 'locked') {
+      throw new ConflictError('Trip is closed and read-only. Reopen it before making changes.');
+    }
+    if (
+      ['completed', 'cancelled'].includes(String(leg.status))
+      || ['completed', 'cancelled'].includes(String(leg.trip_status || ''))
+    ) {
+      throw new ConflictError('Cannot apply a change to a completed or cancelled leg');
+    }
 
-  const decisionNote = normText(input.decisionNote) ?? normText(input.reason);
-  const updatedRows = await query<{ id: string }>(
-    `UPDATE trip_leg_change_requests
-        SET status = 'accepted',
-            decided_by = $1,
-            decided_at = NOW(),
-            decision_note = $2,
-            updated_at = NOW()
-      WHERE id = $3 AND tenant_id = $4 AND status = 'pending'
-      RETURNING id`,
-    [actor?.userId ?? null, decisionNote, requestId, tenantId],
-  );
-  if (Array.isArray(updatedRows) && updatedRows.length === 0) {
-    throw new ConflictError('This change request has already been decided');
-  }
+    const changes = parseChanges(requestRow.changes);
+    const current = valuesFromLeg(leg);
+    const { next, requested, changedFields } = applyRequestedChanges(current, changes);
+    const receiptRelevant = changedFields.some((key) => RECEIPT_RELEVANT_FIELDS.includes(key));
+    const rollupRelevant = changedFields.includes('legDate');
+    const snapshotRelevant = changedFields.some((key) => SNAPSHOT_RELEVANT_FIELDS.includes(key));
 
-  await recordAssignmentHistory({
-    tenantId,
-    legId: requestRow.trip_leg_id,
-    assignmentId: null,
-    action: 'change_request_accepted',
-    reason: decisionNote,
-    actorId: actor?.userId ?? null,
-    snapshot: {
-      requestId,
-      legCode: leg.leg_code ?? requestRow.leg_code ?? null,
-      old: changes.old || current,
-      new: next,
-      decisionNote,
-    },
+    // Merged values: only the requested fields come from the request; every
+    // other field keeps the fresh leg value read inside this transaction.
+    await client.query(
+      `UPDATE trip_legs
+          SET leg_date = $1,
+              departure_time = $2,
+              arrival_time = $3,
+              pax_planned = $4,
+              pickup_point = $5,
+              origin = $6,
+              destination = $7,
+              edited_manually = TRUE,
+              updated_at = NOW()
+        WHERE id = $8 AND tenant_id = $9`,
+      [
+        next.legDate,
+        next.departureTime,
+        next.arrivalTime,
+        next.paxPlanned,
+        next.pickupPoint,
+        next.origin,
+        next.destination,
+        requestRow.trip_leg_id,
+        tenantId,
+      ],
+    );
+
+    if (receiptRelevant) {
+      await client.query(
+        `UPDATE trip_leg_assignments
+            SET driver_received_at = NULL,
+                second_driver_received_at = NULL
+          WHERE trip_leg_id = $1 AND tenant_id = $2
+            AND (driver_received_at IS NOT NULL OR second_driver_received_at IS NOT NULL)`,
+        [requestRow.trip_leg_id, tenantId],
+      );
+    }
+
+    const acceptedRows = await clientRows<{ id: string }>(
+      client,
+      `UPDATE trip_leg_change_requests
+          SET status = 'accepted',
+              decided_by = $1,
+              decided_at = NOW(),
+              decision_note = $2,
+              updated_at = NOW()
+        WHERE id = $3 AND tenant_id = $4 AND status = 'pending'
+        RETURNING id`,
+      [actor?.userId ?? null, decisionNote, requestId, tenantId],
+    );
+    if (acceptedRows.length === 0) {
+      throw new ConflictError('This change request has already been decided');
+    }
+
+    // History is written in the same transaction so acceptance, leg update and
+    // audit trail commit or roll back together.
+    await client.query(
+      `INSERT INTO trip_leg_assignment_history
+         (id, tenant_id, trip_leg_id, assignment_id, action, bus_id, driver_id, second_driver_id,
+          partner_vehicle_id, partner_driver_id, reason, actor_id, snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
+      [
+        uuid(),
+        tenantId,
+        requestRow.trip_leg_id,
+        null,
+        'change_request_accepted',
+        null,
+        null,
+        null,
+        null,
+        null,
+        decisionNote,
+        actor?.userId ?? null,
+        JSON.stringify({
+          requestId,
+          legCode: leg.leg_code ?? null,
+          requestedFields: requested,
+          changedFields,
+          old: changes.old || {},
+          new: next,
+          decisionNote,
+        }),
+      ],
+    );
+
+    return {
+      legId: String(requestRow.trip_leg_id),
+      tripId: String(leg.trip_id),
+      rollupRelevant,
+      snapshotRelevant,
+    };
   });
 
-  // D23: accepted changes are committed → refresh the work order and notify.
-  try {
-    await notifyLegEvent(tenantId, {
-      legId: requestRow.trip_leg_id,
-      eventType: 'time_changed',
-      actorId: actor?.userId ?? null,
-    });
-  } catch (err) {
-    logger.warn({ err, tenantId, legId: requestRow.trip_leg_id }, 'Failed to send leg change-request message');
+  // Post-commit side effects: trip rollup for a date move; D23 work order +
+  // automatic message only when a snapshot-relevant field actually changed.
+  if (outcome.rollupRelevant) {
+    await syncTripRollup(tenantId, outcome.tripId);
+  }
+  if (outcome.snapshotRelevant) {
+    try {
+      await notifyLegEvent(tenantId, {
+        legId: outcome.legId,
+        eventType: 'time_changed',
+        actorId: actor?.userId ?? null,
+      });
+    } catch (err) {
+      logger.warn({ err, tenantId, legId: outcome.legId }, 'Failed to send leg change-request message');
+    }
   }
 
   return getRequestById(tenantId, requestId);

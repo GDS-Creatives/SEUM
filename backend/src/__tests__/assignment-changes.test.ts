@@ -14,6 +14,20 @@ jest.mock('../services/driverTurnService', () => ({
   autoRecordTurnSkips: jest.fn(async () => undefined),
 }));
 
+jest.mock('../services/legMessageService', () => ({
+  notifyLegEvent: jest.fn(async () => undefined),
+}));
+
+jest.mock('../services/legMessageService', () => ({
+  notifyLegEvent: jest.fn(async () => ({
+    eventKey: 'evt',
+    documents: { workOrderVersion: 1, confirmationVersion: 1 },
+    sent: [],
+    skipped: 0,
+    failed: 0,
+  })),
+}));
+
 jest.mock('../services/companySettingsService', () => ({
   getTripSettings: jest.fn(async () => ({
     assignmentApprovalRequired: false,
@@ -28,9 +42,11 @@ const mockQ = query as jest.Mock;
 const mockQ1 = queryOne as jest.Mock;
 const mockTx = transaction as jest.Mock;
 const { getTripSettings } = require('../services/companySettingsService');
+const { notifyLegEvent } = require('../services/legMessageService');
 const {
   assignLegSlots,
   updateLegAssignment,
+  updateLeg,
   updateLegStatus,
   approveAssignment,
   rejectAssignment,
@@ -441,15 +457,56 @@ describe('D18 leg change requests', () => {
     };
   }
 
-  function setupChangeRequest(opts: { request?: any } = {}) {
+  let txCalls: Array<{ sql: string; params: any[] }> = [];
+
+  function txHistoryCalls() {
+    return txCalls
+      .filter((c) => c.sql.includes('INSERT INTO trip_leg_assignment_history'))
+      .map((c) => {
+        const p = c.params;
+        return {
+          id: p[0], tenantId: p[1], legId: p[2], assignmentId: p[3], action: p[4],
+          reason: p[10], actorId: p[11], snapshot: p[12] ? JSON.parse(p[12]) : null,
+        };
+      });
+  }
+
+  function txCallsMatching(pattern: RegExp) {
+    return txCalls.filter((c) => pattern.test(c.sql));
+  }
+
+  function setupChangeRequest(opts: { request?: any; leg?: any; acceptedRequest?: any } = {}) {
     installBaseMocks();
+    txCalls = [];
+    mockTx.mockImplementation(async (fn: any) => fn({
+      query: jest.fn(async (sql: string, params?: any[]) => {
+        const s = String(sql);
+        txCalls.push({ sql: s, params: params || [] });
+        if (s.includes('SELECT * FROM trip_leg_change_requests')) {
+          return { rows: [opts.request || changeRow()] };
+        }
+        if (s.includes('FROM trip_legs tl') && s.includes('tl.pax_planned')) {
+          return { rows: [opts.leg || legForChange()] };
+        }
+        if (s.includes('UPDATE trip_leg_change_requests')) return { rows: [{ id: 'req-1' }] };
+        return { rows: [] };
+      }),
+      queryOne: jest.fn(async () => null),
+    }));
     mockQ1.mockImplementation((sql: string) => {
       const s = String(sql);
       if (s.includes('FROM trip_leg_change_requests r')) {
-        return Promise.resolve(opts.request || changeRow());
+        return Promise.resolve(
+          opts.acceptedRequest || changeRow({
+            status: 'accepted',
+            decided_by: APPROVER.userId,
+            decided_at: '2026-12-28T10:00:00Z',
+            decision_note: 'Approved',
+          }),
+        );
       }
       if (s.includes('tl.pax_planned') && s.includes('tl.pickup_point')) {
-        return Promise.resolve(legForChange());
+        return Promise.resolve(opts.leg || legForChange());
       }
       if (s.includes('SELECT tl.*')) return Promise.resolve(legRow());
       if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
@@ -457,9 +514,8 @@ describe('D18 leg change requests', () => {
     });
     mockQ.mockImplementation((sql: string) => {
       const s = String(sql);
+      if (s.includes('FROM trip_leg_change_requests r')) return Promise.resolve([]);
       if (s.includes('UPDATE trip_leg_change_requests')) return Promise.resolve([{ id: 'req-1' }]);
-      if (s.includes('UPDATE trip_leg_assignments')) return Promise.resolve([]);
-      if (s.includes('UPDATE trip_legs')) return Promise.resolve([]);
       if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
       return Promise.resolve([]);
     });
@@ -534,49 +590,220 @@ describe('D18 leg change requests', () => {
     expect(mockQ.mock.calls[0][1]).toEqual([TID, 'leg-1', 'pending']);
   });
 
-  it('accept applies the new values, resets the driver receipt, syncs the rollup and records history', async () => {
-    setupChangeRequest();
-    let requestReads = 0;
-    mockQ1.mockImplementation((sql: string) => {
-      const s = String(sql);
-      if (s.includes('FROM trip_leg_change_requests r')) {
-        requestReads += 1;
-        return Promise.resolve(requestReads === 1
-          ? changeRow()
-          : changeRow({ status: 'accepted', decided_by: APPROVER.userId, decided_at: '2026-12-28T10:00:00Z', decision_note: 'Approved' }));
-      }
-      if (s.includes('tl.pax_planned') && s.includes('tl.pickup_point')) return Promise.resolve(legForChange());
-      if (s.includes('UPDATE trips t')) return Promise.resolve({ ops_status: 'confirmed' });
-      return Promise.resolve(null);
+  it('accept applies only the requested field onto the fresh leg, resets both receipts, records history in the transaction and emits time_changed', async () => {
+    setupChangeRequest({
+      leg: legForChange({
+        departure_time: '14:15:00',
+        pax_planned: 45,
+        pickup_point: 'New Hotel',
+        destination: 'Madinah',
+      }),
     });
 
     const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
     expect(accepted.status).toBe('accepted');
     expect(accepted.decisionNote).toBe('Approved');
 
-    const legUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs'));
+    // Request only asked to change departureTime 10:00 → 11:30 (locked FOR UPDATE).
+    const claim = txCalls.find((c) => c.sql.includes('SELECT * FROM trip_leg_change_requests'));
+    expect(claim).toBeTruthy();
+    expect(claim!.sql).toContain('FOR UPDATE');
+    expect(claim!.params).toEqual(['req-1', TID]);
+
+    const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
     expect(legUpdate).toBeTruthy();
-    expect(String(legUpdate[0])).toContain('edited_manually = TRUE');
-    expect(legUpdate[1].slice(0, 7)).toEqual([
-      '2027-01-15', '11:30', '12:00', 30, 'Hotel A', 'Jeddah', 'Makkah',
+    expect(legUpdate!.sql).toContain('edited_manually = TRUE');
+    expect(legUpdate!.params).toEqual([
+      '2027-01-15', // legDate fresh (unchanged by request)
+      '11:30',      // requested departureTime applied
+      '12:00',      // arrivalTime fresh
+      45,           // fresh pax kept (stale 30 from the request snapshot NOT applied)
+      'New Hotel',  // fresh pickup point kept
+      'Jeddah',     // fresh origin kept
+      'Madinah',    // fresh destination kept
+      'leg-1', TID,
     ]);
-    const receiptReset = mockQ.mock.calls.find(([sql]) =>
-      String(sql).includes('UPDATE trip_leg_assignments') && String(sql).includes('driver_received_at = NULL'));
+
+    const receiptReset = txCalls.find((c) => c.sql.includes('UPDATE trip_leg_assignments'));
     expect(receiptReset).toBeTruthy();
-    expect(receiptReset[1]).toEqual(['leg-1', TID]);
-    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(true);
+    expect(receiptReset!.sql).toContain('driver_received_at = NULL');
+    expect(receiptReset!.sql).toContain('second_driver_received_at = NULL');
+    expect(receiptReset!.params).toEqual(['leg-1', TID]);
 
-    const reqUpdate = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_leg_change_requests'));
-    expect(String(reqUpdate[0])).toContain("status = 'accepted'");
-    expect(reqUpdate[1]).toEqual([APPROVER.userId, 'Approved', 'req-1', TID]);
+    // Departure-only change is not a date change → no trip rollup.
+    expect(txCallsMatching(/UPDATE trips t/)).toHaveLength(0);
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(false);
 
-    const rows = historyCalls();
+    const reqUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_leg_change_requests'));
+    expect(reqUpdate).toBeTruthy();
+    expect(reqUpdate!.sql).toContain("status = 'accepted'");
+    expect(reqUpdate!.params).toEqual([APPROVER.userId, 'Approved', 'req-1', TID]);
+
+    const rows = txHistoryCalls();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      action: 'change_request_accepted', reason: 'Approved', actorId: APPROVER.userId,
+      legId: 'leg-1', action: 'change_request_accepted', reason: 'Approved', actorId: APPROVER.userId,
     });
+    expect(rows[0].snapshot.requestedFields).toEqual(['departureTime']);
+    expect(rows[0].snapshot.changedFields).toEqual(['departureTime']);
     expect(rows[0].snapshot.old.departureTime).toBe('10:00');
     expect(rows[0].snapshot.new.departureTime).toBe('11:30');
+    expect(rows[0].snapshot.new.paxPlanned).toBe(45);
+
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+    expect(notifyLegEvent).toHaveBeenCalledWith(TID, {
+      legId: 'leg-1', eventType: 'time_changed', actorId: APPROVER.userId,
+    });
+  });
+
+  it('preserves a newer departure/pax/route when accepting a pickup-point-only request and resets both receipts', async () => {
+    setupChangeRequest({
+      request: changeRow({
+        changes: {
+          old: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          new: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel B', origin: 'Jeddah', destination: 'Makkah',
+          },
+          fields: ['pickupPoint'],
+        },
+      }),
+      leg: legForChange({
+        departure_time: '15:45:00',
+        pax_planned: 52,
+        destination: 'Madinah',
+      }),
+    });
+
+    const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
+    expect(accepted.status).toBe('accepted');
+
+    const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
+    expect(legUpdate!.params).toEqual([
+      '2027-01-15', '15:45', '12:00', 52, 'Hotel B', 'Jeddah', 'Madinah', 'leg-1', TID,
+    ]);
+    const receiptReset = txCalls.find((c) => c.sql.includes('UPDATE trip_leg_assignments'));
+    expect(receiptReset).toBeTruthy();
+    expect(receiptReset!.params).toEqual(['leg-1', TID]);
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(false);
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reset receipts for a pax-only change (still refreshes snapshot + message)', async () => {
+    setupChangeRequest({
+      request: changeRow({
+        changes: {
+          old: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          new: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 40, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          fields: ['paxPlanned'],
+        },
+      }),
+    });
+
+    const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
+    expect(accepted.status).toBe('accepted');
+
+    const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
+    expect(legUpdate!.params[3]).toBe(40);
+    expect(txCallsMatching(/UPDATE trip_leg_assignments/)).toHaveLength(0);
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(false);
+    expect(notifyLegEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('syncs the trip rollup after commit only when the leg date changed', async () => {
+    setupChangeRequest({
+      request: changeRow({
+        changes: {
+          old: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          new: {
+            legDate: '2027-01-16', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          fields: ['legDate'],
+        },
+      }),
+    });
+
+    await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
+
+    const legUpdate = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
+    expect(legUpdate!.params[0]).toBe('2027-01-16');
+    // Rollup happens after the transaction commits (pool query, not tx client).
+    expect(txCallsMatching(/UPDATE trips t/)).toHaveLength(0);
+    expect(
+      mockQ.mock.calls.some(([sql]) =>
+        String(sql).includes('UPDATE trips t') && String(sql).includes('bus_id = sub.bus_id')),
+    ).toBe(true);
+    expect(notifyLegEvent).toHaveBeenCalledWith(TID, {
+      legId: 'leg-1', eventType: 'time_changed', actorId: APPROVER.userId,
+    });
+  });
+
+  it('accepts a no-op request (fresh leg already has the requested value) without receipts, rollup or a message', async () => {
+    setupChangeRequest({
+      request: changeRow({
+        changes: {
+          old: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel A', origin: 'Jeddah', destination: 'Makkah',
+          },
+          new: {
+            legDate: '2027-01-15', departureTime: '10:00', arrivalTime: '12:00',
+            paxPlanned: 30, pickupPoint: 'Hotel B', origin: 'Jeddah', destination: 'Makkah',
+          },
+          fields: ['pickupPoint'],
+        },
+      }),
+      leg: legForChange({ pickup_point: 'Hotel B' }),
+    });
+
+    const accepted = await acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' });
+    expect(accepted.status).toBe('accepted');
+
+    const rows = txHistoryCalls();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].snapshot.changedFields).toEqual([]);
+    expect(txCallsMatching(/UPDATE trip_leg_assignments/)).toHaveLength(0);
+    expect(mockQ.mock.calls.some(([sql]) => String(sql).includes('UPDATE trips t'))).toBe(false);
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+
+  it('double-accept returns 409 and leaves the leg unchanged', async () => {
+    setupChangeRequest({ request: changeRow({ status: 'accepted', decided_by: 'mgr-0' }) });
+
+    await expect(
+      acceptLegChangeRequest(TID, 'req-1', APPROVER, { decisionNote: 'Approved' }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    expect(txCallsMatching(/UPDATE trip_legs/)).toHaveLength(0);
+    expect(txCallsMatching(/UPDATE trip_leg_assignments/)).toHaveLength(0);
+    expect(txCallsMatching(/UPDATE trip_leg_change_requests/)).toHaveLength(0);
+    expect(txCallsMatching(/INSERT INTO trip_leg_assignment_history/)).toHaveLength(0);
+    expect(notifyLegEvent).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the request does not exist', async () => {
+    setupChangeRequest();
+    mockTx.mockImplementation(async (fn: any) => fn({
+      query: jest.fn(async () => ({ rows: [] })),
+      queryOne: jest.fn(async () => null),
+    }));
+
+    await expect(
+      acceptLegChangeRequest(TID, 'missing', APPROVER, {}),
+    ).rejects.toMatchObject({ statusCode: 404, message: 'Change request not found' });
   });
 
   it('accept refuses a request that is not pending with 409', async () => {
@@ -615,6 +842,54 @@ describe('D18 leg change requests', () => {
   it('refuses to reject a request that is not pending', async () => {
     setupChangeRequest({ request: changeRow({ status: 'rejected' }) });
     await expect(rejectLegChangeRequest(TID, 'req-1', APPROVER, {})).rejects.toMatchObject({ statusCode: 409 });
+  });
+});
+
+describe('Review fix 10 — updateLeg clears explicit null / empty detail fields', () => {
+  it('sets nullable detail columns to null / empty instead of keeping old values', async () => {
+    installBaseMocks({
+      leg: legRow({
+        luggage: '2 bags',
+        special_requests: 'wheelchair',
+        stops: [{ name: 'Meeqat' }],
+        pickup_point: 'Gate 2',
+        pickup_map_link: 'https://maps.example/x',
+        flight_terminal: 'T1',
+        vehicle_requirements: [{ vehicleType: 'Bus', count: 1 }],
+        notes: 'old note',
+        pax_planned: 30,
+      }),
+    });
+    await updateLeg(TID, 'leg-1', {
+      luggage: null,
+      specialRequests: null,
+      stops: null,
+      pickupPoint: null,
+      pickupMapLink: null,
+      flightTerminal: null,
+      vehicleRequirements: null,
+      notes: null,
+      paxPlanned: null,
+    } as any, ACTOR);
+
+    const update = mockQ.mock.calls.find(([sql]) => String(sql).includes('UPDATE trip_legs SET'));
+    expect(update).toBeTruthy();
+    const sql = String(update[0]);
+    const params = update[1];
+    expect(sql).toContain('luggage = $');
+    expect(sql).toContain('special_requests = $');
+    expect(sql).toContain('stops = $');
+    expect(sql).toContain('pickup_point = $');
+    expect(sql).toContain('pickup_map_link = $');
+    expect(sql).toContain('flight_terminal = $');
+    expect(sql).toContain('vehicle_requirements = NULL');
+    expect(sql).toContain('notes = $');
+    expect(sql).toContain('pax_planned = $');
+    expect(sql).not.toContain('COALESCE');
+    expect(params).toContain('[]');
+    expect(params.filter((v: any) => v === null).length).toBeGreaterThanOrEqual(7);
+    expect(params).toContain('leg-1');
+    expect(params).toContain(TID);
   });
 });
 

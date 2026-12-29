@@ -14,12 +14,15 @@ import { createNotification } from './notificationService';
  * Design decisions (mirror unassignedLegAlertService):
  * - `driverReceiptReminderHours = 0` disables driver reminders for the tenant;
  *   `driverReceiptEscalationHours = 0` disables office escalations.
- * - Only approved assignments on open legs with `driver_received_at IS NULL`
- *   are considered. Overdue legs within the last 14 days are included so a
- *   missed tick still raises the alert, without flooding old history.
- * - Dedupe is per (leg, driver) for reminders and per (leg, recipient) for
- *   escalations: skip when a notification of that type already exists since
- *   `trip_legs.updated_at`. A leg change clears the receipt (and bumps
+ * - Only approved assignments on open legs where a driver has not confirmed
+ *   receipt are considered: the primary driver (driver_received_at IS NULL) or
+ *   the second driver (second_driver_received_at IS NULL). Each unreceived
+ *   driver produces one candidate row. Overdue legs within the last 14 days
+ *   are included so a missed tick still raises the alert, without flooding old
+ *   history.
+ * - Dedupe is per (leg, driver) for reminders and per (leg, recipient, driver)
+ *   for escalations: skip when a notification of that type already exists
+ *   since `trip_legs.updated_at`. A leg change clears both receipts (and bumps
  *   updated_at), so the next tick reminds again.
  * - Recipients of the escalation are active company_admin and
  *   operations_manager users of the tenant.
@@ -112,6 +115,7 @@ export function buildReceiptReminder(row: DriverReceiptCandidateRow): {
       tripId: row.trip_id,
       legCode,
       tripNumber: row.trip_number || null,
+      driverId: row.driver_id,
       legDate,
       pickupAt: pickupIso(row),
       pickupTime: when,
@@ -149,35 +153,68 @@ export function buildReceiptEscalation(row: DriverReceiptCandidateRow): {
 }
 
 const CANDIDATE_ASSIGNMENTS_SQL = `
-  SELECT a.id AS assignment_id, a.driver_id, a.trip_leg_id AS leg_id,
-         tl.leg_no, tl.leg_code, tl.trip_id,
-         tl.origin, tl.destination, tl.leg_date, tl.departure_time, tl.pickup_at,
-         tl.updated_at AS leg_updated_at,
-         t.trip_number,
-         u.name AS driver_name,
-         COALESCE(
-           tl.pickup_at,
-           (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
-         ) AS effective_pickup
-    FROM trip_leg_assignments a
-    JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
-    JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id
-    LEFT JOIN users u ON u.id = a.driver_id
-   WHERE a.tenant_id = $1
-     AND a.driver_id IS NOT NULL
-     AND COALESCE(a.approval_status, 'approved') = 'approved'
-     AND a.driver_received_at IS NULL
-     AND tl.status NOT IN ('completed', 'cancelled')
-     AND t.deleted_at IS NULL
-     AND t.status NOT IN ('completed', 'cancelled')
-     AND COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')
-     AND (tl.pickup_at IS NOT NULL OR tl.departure_time IS NOT NULL)
-     AND COALESCE(
-           tl.pickup_at,
-           (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
-         ) <= NOW() + ($3::int * INTERVAL '1 hour')
-     AND tl.leg_date >= ((NOW() AT TIME ZONE 'Asia/Riyadh')::date - $2::int)
-   ORDER BY effective_pickup ASC, tl.leg_no ASC
+  SELECT * FROM (
+    SELECT a.id AS assignment_id, a.driver_id AS driver_id, a.trip_leg_id AS leg_id,
+           tl.leg_no, tl.leg_code, tl.trip_id,
+           tl.origin, tl.destination, tl.leg_date, tl.departure_time, tl.pickup_at,
+           tl.updated_at AS leg_updated_at,
+           t.trip_number,
+           u.name AS driver_name,
+           COALESCE(
+             tl.pickup_at,
+             (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
+           ) AS effective_pickup
+      FROM trip_leg_assignments a
+      JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
+      JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id
+      LEFT JOIN users u ON u.id = a.driver_id
+     WHERE a.tenant_id = $1
+       AND COALESCE(a.approval_status, 'approved') = 'approved'
+       AND a.driver_id IS NOT NULL
+       AND a.driver_received_at IS NULL
+       AND u.id IS NOT NULL
+       AND tl.status NOT IN ('completed', 'cancelled')
+       AND t.deleted_at IS NULL
+       AND t.status NOT IN ('completed', 'cancelled')
+       AND COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')
+       AND (tl.pickup_at IS NOT NULL OR tl.departure_time IS NOT NULL)
+       AND COALESCE(
+             tl.pickup_at,
+             (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
+           ) <= NOW() + ($3::int * INTERVAL '1 hour')
+       AND tl.leg_date >= ((NOW() AT TIME ZONE 'Asia/Riyadh')::date - $2::int)
+    UNION ALL
+    SELECT a.id AS assignment_id, a.second_driver_id AS driver_id, a.trip_leg_id AS leg_id,
+           tl.leg_no, tl.leg_code, tl.trip_id,
+           tl.origin, tl.destination, tl.leg_date, tl.departure_time, tl.pickup_at,
+           tl.updated_at AS leg_updated_at,
+           t.trip_number,
+           u.name AS driver_name,
+           COALESCE(
+             tl.pickup_at,
+             (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
+           ) AS effective_pickup
+      FROM trip_leg_assignments a
+      JOIN trip_legs tl ON tl.id = a.trip_leg_id AND tl.tenant_id = a.tenant_id
+      JOIN trips t ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id
+      LEFT JOIN users u ON u.id = a.second_driver_id
+     WHERE a.tenant_id = $1
+       AND COALESCE(a.approval_status, 'approved') = 'approved'
+       AND a.second_driver_id IS NOT NULL
+       AND a.second_driver_received_at IS NULL
+       AND u.id IS NOT NULL
+       AND tl.status NOT IN ('completed', 'cancelled')
+       AND t.deleted_at IS NULL
+       AND t.status NOT IN ('completed', 'cancelled')
+       AND COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')
+       AND (tl.pickup_at IS NOT NULL OR tl.departure_time IS NOT NULL)
+       AND COALESCE(
+             tl.pickup_at,
+             (tl.leg_date + COALESCE(tl.departure_time, TIME '00:00')) AT TIME ZONE 'Asia/Riyadh'
+           ) <= NOW() + ($3::int * INTERVAL '1 hour')
+       AND tl.leg_date >= ((NOW() AT TIME ZONE 'Asia/Riyadh')::date - $2::int)
+  ) candidates
+   ORDER BY effective_pickup ASC, leg_no ASC
 `;
 
 const ESCALATION_RECIPIENTS_SQL = `
@@ -200,6 +237,7 @@ const ALREADY_NOTIFIED_SQL = `
      AND n.resource_id = $4
      AND n.user_id = $5
      AND n.created_at >= $6::timestamptz
+     AND ($7::text IS NULL OR n.data->>'driverId' = $7::text)
    LIMIT 1
 `;
 
@@ -209,10 +247,11 @@ async function hasNotificationSince(
   legId: string,
   userId: string,
   since: string | Date | null | undefined,
+  driverId?: string | null,
 ): Promise<boolean> {
   const sinceValue = since ? new Date(since).toISOString() : '1970-01-01T00:00:00.000Z';
   const rows = await query<any>(ALREADY_NOTIFIED_SQL, [
-    tenantId, type, DRIVER_RECEIPT_RESOURCE, legId, userId, sinceValue,
+    tenantId, type, DRIVER_RECEIPT_RESOURCE, legId, userId, sinceValue, driverId ?? null,
   ]);
   return Array.isArray(rows) && rows.length > 0;
 }
@@ -258,6 +297,7 @@ export async function runDriverReceiptAlertsForTenant(tenantId: string): Promise
     if (reminderEnabled && hoursUntilPickup <= reminderHours) {
       const already = await hasNotificationSince(
         tenantId, DRIVER_RECEIPT_REMINDER_TYPE, row.leg_id, row.driver_id, row.leg_updated_at,
+        row.driver_id,
       );
       if (!already) {
         const payload = buildReceiptReminder(row);
@@ -282,8 +322,11 @@ export async function runDriverReceiptAlertsForTenant(tenantId: string): Promise
       if (!recipients || recipients.length === 0) continue;
       const payload = buildReceiptEscalation(row);
       for (const recipient of recipients) {
+        // Dedupe per (leg, office recipient, unreceived driver) so a leg with
+        // two unreceived drivers escalates once for each driver.
         const already = await hasNotificationSince(
           tenantId, DRIVER_RECEIPT_ESCALATION_TYPE, row.leg_id, recipient.id, row.leg_updated_at,
+          row.driver_id,
         );
         if (already) continue;
         const created = await createNotification({

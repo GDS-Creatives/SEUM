@@ -145,12 +145,38 @@ function parsePayload(value: unknown): Record<string, unknown> {
   return {};
 }
 
-function workOrderPdfUrl(legId: string): string {
-  return `/api/v1/leg-documents/legs/${legId}/work-order/pdf`;
+function driverWorkOrderPdfUrl(legId: string): string {
+  return `/api/v1/leg-documents/driver/legs/${legId}/work-order/pdf`;
 }
 
-function programmePdfUrl(tripId: string): string {
-  return `/api/v1/leg-documents/trips/${tripId}/programme-confirmation/pdf`;
+function agentProgrammePdfUrl(tripId: string): string {
+  return `/api/v1/leg-documents/agent/trips/${tripId}/programme-confirmation/pdf`;
+}
+
+/**
+ * D23: PDF links must be reachable with the recipient's role (drivers and
+ * agents cannot call the office-only document endpoints). Stored payload URLs
+ * are reused on resend; legacy/foreign URLs are upgraded to the role URL.
+ */
+function recipientPdfUrls(args: {
+  recipientType: string;
+  legId: string;
+  tripId: string;
+  storedPdfUrl?: unknown;
+  storedConfirmationPdfUrl?: unknown;
+}): { pdfUrl?: string; confirmationPdfUrl?: string } {
+  if (args.recipientType === 'driver') {
+    const stored = text(args.storedPdfUrl);
+    if (stored && stored.startsWith('/api/v1/leg-documents/driver/')) return { pdfUrl: stored };
+    if (args.legId) return { pdfUrl: driverWorkOrderPdfUrl(args.legId) };
+    return stored ? { pdfUrl: stored } : {};
+  }
+  const stored = text(args.storedConfirmationPdfUrl);
+  if (stored && stored.startsWith('/api/v1/leg-documents/agent/')) {
+    return { confirmationPdfUrl: stored };
+  }
+  if (args.tripId) return { confirmationPdfUrl: agentProgrammePdfUrl(args.tripId) };
+  return stored ? { confirmationPdfUrl: stored } : {};
 }
 
 function notificationTypeFor(eventType: string): string {
@@ -380,6 +406,9 @@ interface DeliverInput {
   workOrderVersion: number | null;
   confirmationVersion: number | null;
   recipient: MessageRecipient;
+  /** Stored payload URLs (used on resend); falls back to role URLs. */
+  pdfUrl?: string | null;
+  confirmationPdfUrl?: string | null;
 }
 
 function buildDeliveryData(args: {
@@ -391,6 +420,7 @@ function buildDeliveryData(args: {
   workOrderVersion: number | null;
   confirmationVersion: number | null;
   recipientType: string;
+  pdfUrls: { pdfUrl?: string; confirmationPdfUrl?: string };
 }): Record<string, unknown> {
   return {
     legId: args.legId,
@@ -400,8 +430,7 @@ function buildDeliveryData(args: {
     documentVersion: args.workOrderVersion,
     workOrderVersion: args.workOrderVersion,
     confirmationVersion: args.confirmationVersion,
-    pdfUrl: workOrderPdfUrl(args.legId),
-    confirmationPdfUrl: programmePdfUrl(args.tripId),
+    ...args.pdfUrls,
     // Drivers get the schedule page; agents get the agent portal.
     link: args.recipientType === 'driver' ? '/dashboard/schedules' : '/dashboard/agent',
     eventType: args.eventType,
@@ -417,6 +446,13 @@ function buildDeliveryData(args: {
  */
 async function deliverMessage(input: DeliverInput): Promise<MessageChannel> {
   const { recipient } = input;
+  const pdfUrls = recipientPdfUrls({
+    recipientType: recipient.recipientType,
+    legId: input.legId,
+    tripId: input.tripId,
+    storedPdfUrl: input.pdfUrl,
+    storedConfirmationPdfUrl: input.confirmationPdfUrl,
+  });
   const data = buildDeliveryData({
     legId: input.legId,
     tripId: input.tripId,
@@ -426,6 +462,7 @@ async function deliverMessage(input: DeliverInput): Promise<MessageChannel> {
     workOrderVersion: input.workOrderVersion,
     confirmationVersion: input.confirmationVersion,
     recipientType: recipient.recipientType,
+    pdfUrls,
   });
 
   if (recipient.userId) {
@@ -456,9 +493,11 @@ async function deliverMessage(input: DeliverInput): Promise<MessageChannel> {
     const actionUrl = `${String(config.appUrl || '').replace(/\/+$/, '')}${String(data.link)}`;
     const paragraphs = input.message.split('\n').map((line) => escapeHtml(line));
     const links: string[] = [];
-    if (input.legId) links.push(`Work order PDF: ${workOrderPdfUrl(input.legId)}`);
-    if (recipient.recipientType === 'agent' && input.tripId) {
-      links.push(`Programme confirmation PDF: ${programmePdfUrl(input.tripId)}`);
+    if (isDriver && typeof data.pdfUrl === 'string') {
+      links.push(`Work order PDF: ${data.pdfUrl}`);
+    }
+    if (!isDriver && typeof data.confirmationPdfUrl === 'string') {
+      links.push(`Programme confirmation PDF: ${data.confirmationPdfUrl}`);
     }
     const linksHtml =
       links.length > 0
@@ -593,6 +632,7 @@ export async function notifyLegEvent(
 
   for (const recipient of recipients) {
     const channel = channelFor(recipient);
+    const pdfUrls = recipientPdfUrls({ recipientType: recipient.recipientType, legId, tripId });
     const payload: Record<string, unknown> = {
       title: content.title,
       message: content.message,
@@ -602,8 +642,7 @@ export async function notifyLegEvent(
       eventType: input.eventType,
       legCode,
       tripNumber,
-      pdfUrl: workOrderPdfUrl(legId),
-      confirmationPdfUrl: programmePdfUrl(tripId),
+      ...pdfUrls,
     };
 
     const inserted = await queryOne<any>(
@@ -649,6 +688,8 @@ export async function notifyLegEvent(
         workOrderVersion,
         confirmationVersion,
         recipient,
+        pdfUrl: pdfUrls.pdfUrl ?? null,
+        confirmationPdfUrl: pdfUrls.confirmationPdfUrl ?? null,
       });
       const updated = await updateLogRow(tenantId, inserted.id, 'sent', null, payload);
       sent.push(updated || mapLogRow({ ...inserted, status: 'sent', error: null, payload }));
@@ -729,6 +770,11 @@ export async function resendLegMessage(
   const recipientKey = String(row.recipient_key);
   const recipientName = text(row.recipient_name) || 'Recipient';
   const eventKey = String(row.event_key);
+  const roleRecipientType = recipientType === 'agent' ? 'agent' : 'driver';
+  // Resends reuse the role-appropriate URLs stored in the payload (legacy
+  // office-only URLs are upgraded to the recipient-scoped endpoints).
+  const storedPdfUrl = text(payload.pdfUrl);
+  const storedConfirmationPdfUrl = text(payload.confirmationPdfUrl);
 
   let status: 'sent' | 'failed' = 'sent';
   let error: string | null = null;
@@ -744,7 +790,7 @@ export async function resendLegMessage(
         throw new Error('Recipient user not found or inactive');
       }
       const recipient: MessageRecipient = {
-        recipientType: recipientType === 'agent' ? 'agent' : 'driver',
+        recipientType: roleRecipientType,
         recipientKey,
         recipientName: text(user.name) || recipientName,
         userId,
@@ -764,6 +810,8 @@ export async function resendLegMessage(
         workOrderVersion,
         confirmationVersion,
         recipient,
+        pdfUrl: storedPdfUrl,
+        confirmationPdfUrl: storedConfirmationPdfUrl,
       });
     } else if (recipientKey.startsWith('customer:')) {
       const agentId = recipientKey.slice('customer:'.length);
@@ -795,6 +843,8 @@ export async function resendLegMessage(
             email,
             phone: text(customer?.phone),
           },
+          pdfUrl: storedPdfUrl,
+          confirmationPdfUrl: storedConfirmationPdfUrl,
         });
       }
       // No email on file → recorded as a successful log-only attempt.
@@ -815,8 +865,21 @@ export async function resendLegMessage(
   if (error) attempt.error = error;
   attempts.push(attempt);
 
+  const resolvedUrls = recipientPdfUrls({
+    recipientType: roleRecipientType,
+    legId,
+    tripId,
+    storedPdfUrl,
+    storedConfirmationPdfUrl,
+  });
+  const {
+    pdfUrl: _legacyPdfUrl,
+    confirmationPdfUrl: _legacyConfirmationPdfUrl,
+    ...payloadRest
+  } = payload;
   const nextPayload: Record<string, unknown> = {
-    ...payload,
+    ...payloadRest,
+    ...resolvedUrls,
     title,
     message,
     eventType,

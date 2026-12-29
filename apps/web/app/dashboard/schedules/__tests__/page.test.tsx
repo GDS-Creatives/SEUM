@@ -534,6 +534,9 @@ describe("DriverSchedulesPage offline mode (D29)", () => {
     });
     const expenseItem = queued[0];
     expect(expenseItem.kind).toBe("expense");
+    const clientEventId = expenseItem.kind === "expense" ? expenseItem.clientEventId : undefined;
+    expect(typeof clientEventId).toBe("string");
+    expect((clientEventId || "").length).toBeGreaterThan(0);
     if (expenseItem.kind === "expense") {
       expect(expenseItem.receipt?.name).toBe("receipt.jpg");
       expect(expenseItem.receipt?.dataUrl.startsWith("data:")).toBe(true);
@@ -580,6 +583,7 @@ describe("DriverSchedulesPage offline mode (D29)", () => {
       date: today,
       trip_id: "trip-1",
       leg_id: "leg-1",
+      clientEventId,
     });
     expect(createBody.date).toBe(expenseItem.occurredAt.slice(0, 10));
 

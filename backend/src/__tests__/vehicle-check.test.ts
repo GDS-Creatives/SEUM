@@ -197,7 +197,11 @@ describe('D28 checklist and driver day lookup', () => {
 });
 
 describe('D28 submit vehicle check', () => {
-  function setupHappyPath(options: { onInsert?: (params: any[]) => any; onUpdate?: (params: any[]) => any } = {}) {
+  function setupHappyPath(options: {
+    onInsert?: (params: any[]) => any;
+    onUpdate?: (params: any[]) => any;
+    onUploadCheck?: (params: any[]) => any;
+  } = {}) {
     let inserted: any = null;
     mockQ1.mockImplementation((sql: string, params?: any[]) => {
       const s = String(sql);
@@ -206,6 +210,13 @@ describe('D28 submit vehicle check', () => {
       }
       if (s.includes('FROM trip_leg_assignments a')) {
         return Promise.resolve({ ok: 1 });
+      }
+      if (s.includes('FROM upload_uploads')) {
+        return Promise.resolve(
+          options.onUploadCheck
+            ? options.onUploadCheck(params || [])
+            : { url: params?.[0], tenant_id: params?.[1], uploaded_by: params?.[2] },
+        );
       }
       if (s.includes('INSERT INTO vehicle_checks')) {
         inserted = options.onInsert ? options.onInsert(params || []) : insertedFromParams(params || []);
@@ -303,6 +314,151 @@ describe('D28 submit vehicle check', () => {
     ).toBe(true);
     expect(mockQ1.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO vehicle_checks'))).toBe(false);
     expect(mockCreateTask).not.toHaveBeenCalled();
+  });
+
+  it('rejects a photo uploaded by another tenant or user', async () => {
+    setupHappyPath({ onUploadCheck: () => null });
+
+    let error: any;
+    try {
+      await submitVehicleCheck(TID, DRIVER_ID, ['driver'], {
+        busId: BUS_ID,
+        checkDate: DATE,
+        items: allOkItems({
+          tyres: { ok: false, note: 'Worn tread', photoUrl: '/uploads/foreign.jpg' },
+        }),
+      });
+    } catch (err) {
+      error = err;
+    }
+
+    expect(error).toBeInstanceOf(ValidationError);
+    expect(error.errors).toEqual([
+      { field: 'items.tyres', message: 'Upload the photo through the vehicle check form' },
+    ]);
+    const uploadCall = mockQ1.mock.calls.find(([sql]) => String(sql).includes('FROM upload_uploads'));
+    expect(uploadCall).toBeTruthy();
+    expect(String(uploadCall[0])).toContain('url = $1');
+    expect(String(uploadCall[0])).toContain('tenant_id = $2');
+    expect(String(uploadCall[0])).toContain('(uploaded_by = $3 OR uploaded_by IS NULL)');
+    expect(uploadCall[1]).toEqual(['/uploads/foreign.jpg', TID, DRIVER_ID]);
+    expect(
+      mockQ1.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO vehicle_checks')),
+    ).toBe(false);
+    expect(mockCreateTask).not.toHaveBeenCalled();
+  });
+
+  it('rejects a tenant upload registered to a different user', async () => {
+    setupHappyPath({
+      onUploadCheck: (params) => ({
+        url: params[0],
+        tenant_id: params[1],
+        uploaded_by: 'someone-else',
+      }),
+    });
+
+    await expect(
+      submitVehicleCheck(TID, DRIVER_ID, ['driver'], {
+        busId: BUS_ID,
+        checkDate: DATE,
+        items: allOkItems({
+          tyres: { ok: false, note: 'Worn tread', photoUrl: '/uploads/other-user.jpg' },
+        }),
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      errors: [
+        { field: 'items.tyres', message: 'Upload the photo through the vehicle check form' },
+      ],
+    });
+    expect(
+      mockQ1.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO vehicle_checks')),
+    ).toBe(false);
+  });
+
+  it('rejects external http(s) photo URLs without trusting them', async () => {
+    setupHappyPath();
+
+    let error: any;
+    try {
+      await submitVehicleCheck(TID, DRIVER_ID, ['driver'], {
+        busId: BUS_ID,
+        checkDate: DATE,
+        items: allOkItems({
+          tyres: { ok: false, note: 'Worn tread', photoUrl: 'https://cdn.example.com/tyre.jpg' },
+          lights: { ok: false, note: 'Broken', photoUrl: 'http://evil.example/light.jpg' },
+        }),
+      });
+    } catch (err) {
+      error = err;
+    }
+
+    expect(error).toBeInstanceOf(ValidationError);
+    expect(error.errors).toEqual([
+      { field: 'items.tyres', message: 'Upload the photo through the vehicle check form' },
+      { field: 'items.lights', message: 'Upload the photo through the vehicle check form' },
+    ]);
+    expect(
+      mockQ1.mock.calls.some(([sql]) => String(sql).includes('FROM upload_uploads')),
+    ).toBe(false);
+    expect(
+      mockQ1.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO vehicle_checks')),
+    ).toBe(false);
+    expect(mockCreateTask).not.toHaveBeenCalled();
+  });
+
+  it('accepts a photo registered to the uploading user in upload_uploads', async () => {
+    setupHappyPath();
+    mockCreateTask.mockResolvedValue({ id: 'task-tyre-1' });
+    mockQ.mockResolvedValue([]);
+
+    const res = await submitVehicleCheck(TID, DRIVER_ID, ['driver'], {
+      busId: BUS_ID,
+      checkDate: DATE,
+      items: allOkItems({
+        tyres: { ok: true, photoUrl: '/uploads/passed-item.jpg' },
+        brakes: { ok: false, note: 'Pedal soft', photoUrl: '/uploads/owned.jpg' },
+      }),
+    });
+
+    expect(res.check.overallStatus).toBe('failed');
+    expect(res.check.items.find((item) => item.key === 'brakes')).toMatchObject({
+      ok: false,
+      critical: true,
+      photoUrl: '/uploads/owned.jpg',
+    });
+    expect(res.check.items.find((item) => item.key === 'tyres')?.photoUrl).toBe(
+      '/uploads/passed-item.jpg',
+    );
+    const uploadCalls = mockQ1.mock.calls.filter(([sql]) =>
+      String(sql).includes('FROM upload_uploads'),
+    );
+    expect(uploadCalls.map(([, params]) => params)).toEqual([
+      ['/uploads/passed-item.jpg', TID, DRIVER_ID],
+      ['/uploads/owned.jpg', TID, DRIVER_ID],
+    ]);
+    expect(mockCreateTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows a legacy tenant upload whose uploaded_by is null', async () => {
+    setupHappyPath({
+      onUploadCheck: (params) => ({ url: params[0], tenant_id: params[1], uploaded_by: null }),
+    });
+    mockCreateTask.mockResolvedValue({ id: 'task-tyre-1' });
+    mockQ.mockResolvedValue([]);
+
+    const res = await submitVehicleCheck(TID, DRIVER_ID, ['driver'], {
+      busId: BUS_ID,
+      checkDate: DATE,
+      items: allOkItems({
+        tyres: { ok: false, note: 'Worn tread', photoUrl: '/uploads/legacy.jpg' },
+      }),
+    });
+
+    expect(res.maintenanceTasks).toHaveLength(1);
+    expect(res.check.items.find((item) => item.key === 'tyres')?.photoUrl).toBe(
+      '/uploads/legacy.jpg',
+    );
   });
 
   it('rejects missing, duplicate and unknown checklist items', async () => {
@@ -411,7 +567,7 @@ describe('D28 submit vehicle check', () => {
       busId: BUS_ID,
       checkDate: DATE,
       items: allOkItems({
-        tyres: { ok: false, note: 'Worn tread', photoUrl: 'https://cdn.example.com/tyre.jpg' },
+        tyres: { ok: false, note: 'Worn tread', photoUrl: '/uploads/tyre.jpg' },
       }),
     });
 
@@ -420,7 +576,7 @@ describe('D28 submit vehicle check', () => {
       bus_id: BUS_ID,
       task_type: 'tire_replacement',
       description:
-        'Daily vehicle check: Tyres — Worn tread (photo: https://cdn.example.com/tyre.jpg, check: chk-1)',
+        'Daily vehicle check: Tyres — Worn tread (photo: /uploads/tyre.jpg, check: chk-1)',
       priority: 'high',
       scheduled_date: DATE,
     });
@@ -516,21 +672,34 @@ describe('D28 clear vehicle check', () => {
     note: 'Pedal soft',
     photoUrl: '/uploads/brake.jpg',
   };
+  const failedTyreItem = {
+    key: 'tyres',
+    label: 'Tyres',
+    labelAr: 'الإطارات',
+    critical: false,
+    ok: false,
+    note: 'Worn tread',
+    photoUrl: '/uploads/tyre.jpg',
+  };
 
-  it('clears the check and restores the bus and readiness to ready/active', async () => {
+  function cleared(row: any) {
+    return {
+      ...row,
+      cleared_at: '2026-12-29T09:00:00.000Z',
+      cleared_by: 'mgr-1',
+      clear_note: 'Brake pads replaced',
+    };
+  }
+
+  it('clears the final critical check and restores the bus and readiness to ready/active', async () => {
     const failedRow = checkRow({ overall_status: 'failed', items: [failedBrakeItem] });
     mockQ1.mockImplementation((sql: string) => {
       const s = String(sql);
-      if (s.includes('FROM vehicle_checks WHERE id = $1 AND tenant_id = $2')) {
+      if (s.includes('SELECT * FROM vehicle_checks')) {
         return Promise.resolve(failedRow);
       }
       if (s.includes('UPDATE vehicle_checks') && s.includes('cleared_at = NOW()')) {
-        return Promise.resolve({
-          ...failedRow,
-          cleared_at: '2026-12-29T09:00:00.000Z',
-          cleared_by: 'mgr-1',
-          clear_note: 'Brake pads replaced',
-        });
+        return Promise.resolve(cleared(failedRow));
       }
       return Promise.resolve(null);
     });
@@ -548,7 +717,24 @@ describe('D28 clear vehicle check', () => {
     const updateCall = mockQ1.mock.calls.find(([sql]) =>
       String(sql).includes('UPDATE vehicle_checks') && String(sql).includes('cleared_at = NOW()'),
     );
-    expect(updateCall[1]).toEqual(['mgr-1', 'Brake pads replaced', 'chk-1', TID]);
+    expect(String(updateCall[0])).toContain('WHERE id = $1 AND tenant_id = $2 AND cleared_at IS NULL');
+    expect(String(updateCall[0])).toContain('RETURNING *');
+    expect(updateCall[1]).toEqual(['chk-1', TID, 'mgr-1', 'Brake pads replaced']);
+
+    const blockerCall = mockQ1.mock.calls.find(([sql]) =>
+      String(sql).includes('FROM vehicle_checks vc'),
+    );
+    expect(blockerCall).toBeTruthy();
+    const blockerSql = String(blockerCall[0]);
+    expect(blockerSql).toContain('vc.tenant_id = $1');
+    expect(blockerSql).toContain('vc.bus_id = $2');
+    expect(blockerSql).toContain('vc.cleared_at IS NULL');
+    expect(blockerSql).toContain("vc.overall_status = 'failed'");
+    expect(blockerSql).toContain('jsonb_array_elements(vc.items)');
+    expect(blockerSql).toContain("(it->>'critical')::boolean");
+    expect(blockerSql).toContain("(it->>'ok')::boolean");
+    expect(blockerSql).toContain('LIMIT 1');
+    expect(blockerCall[1]).toEqual([TID, BUS_ID]);
 
     const readiness = mockQ.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO bus_readiness'));
     expect(readiness).toBeTruthy();
@@ -569,8 +755,70 @@ describe('D28 clear vehicle check', () => {
     expect(busUpdate[1]).toEqual([BUS_ID, TID]);
   });
 
-  it('rejects clearing a check that was already cleared', async () => {
-    mockQ1.mockResolvedValue(checkRow({ cleared_at: '2026-12-29T09:00:00.000Z' }));
+  it('keeps the bus in maintenance while another uncleared critical check remains', async () => {
+    const failedRow = checkRow({ overall_status: 'failed', items: [failedBrakeItem] });
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('SELECT * FROM vehicle_checks')) {
+        return Promise.resolve(failedRow);
+      }
+      if (s.includes('UPDATE vehicle_checks') && s.includes('cleared_at = NOW()')) {
+        return Promise.resolve(cleared(failedRow));
+      }
+      if (s.includes('FROM vehicle_checks vc')) {
+        return Promise.resolve({ blocker: 1 });
+      }
+      return Promise.resolve(null);
+    });
+    mockQ.mockResolvedValue([]);
+
+    const res = await clearVehicleCheck(TID, 'chk-1', 'mgr-1', ['company_admin']);
+
+    expect(res.clearedAt).toBe('2026-12-29T09:00:00.000Z');
+    expect(res.overallStatus).toBe('failed');
+    const blockerCall = mockQ1.mock.calls.find(([sql]) =>
+      String(sql).includes('FROM vehicle_checks vc'),
+    );
+    expect(blockerCall).toBeTruthy();
+    expect(blockerCall[1]).toEqual([TID, BUS_ID]);
+    // Bus readiness and buses.status must stay untouched (maintenance/out_of_service).
+    expect(mockQ).not.toHaveBeenCalled();
+  });
+
+  it('clearing a non-critical failed check does not restore the bus', async () => {
+    const failedRow = checkRow({ overall_status: 'failed', items: [failedTyreItem] });
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('SELECT * FROM vehicle_checks')) {
+        return Promise.resolve(failedRow);
+      }
+      if (s.includes('UPDATE vehicle_checks') && s.includes('cleared_at = NOW()')) {
+        return Promise.resolve(cleared(failedRow));
+      }
+      return Promise.resolve(null);
+    });
+    mockQ.mockResolvedValue([]);
+
+    const res = await clearVehicleCheck(TID, 'chk-1', 'mgr-1', ['company_admin']);
+
+    expect(res.clearedAt).toBe('2026-12-29T09:00:00.000Z');
+    expect(res.overallStatus).toBe('failed');
+    expect(
+      mockQ1.mock.calls.some(([sql]) => String(sql).includes('FROM vehicle_checks vc')),
+    ).toBe(false);
+    expect(mockQ).not.toHaveBeenCalled();
+  });
+
+  it('rejects clearing a check that was already cleared without touching the bus', async () => {
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('SELECT * FROM vehicle_checks')) {
+        return Promise.resolve(checkRow({ cleared_at: '2026-12-29T09:00:00.000Z' }));
+      }
+      if (s.includes('UPDATE vehicle_checks')) return Promise.resolve(null);
+      if (s.includes('SELECT id FROM vehicle_checks')) return Promise.resolve({ id: 'chk-1' });
+      return Promise.resolve(null);
+    });
 
     await expect(
       clearVehicleCheck(TID, 'chk-1', 'mgr-1', ['company_admin']),
@@ -578,7 +826,48 @@ describe('D28 clear vehicle check', () => {
       message: 'This check has already been cleared',
       statusCode: 409,
     });
+    const updateCall = mockQ1.mock.calls.find(([sql]) =>
+      String(sql).includes('UPDATE vehicle_checks'),
+    );
+    expect(updateCall).toBeTruthy();
+    expect(String(updateCall[0])).toContain('cleared_at IS NULL');
     expect(mockQ).not.toHaveBeenCalled();
+  });
+
+  it('double clear throws ConflictError and restores the bus only once', async () => {
+    const row = checkRow({ overall_status: 'failed', items: [failedBrakeItem] });
+    let clearedOnce = false;
+    mockQ1.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('SELECT * FROM vehicle_checks')) return Promise.resolve(row);
+      if (s.includes('UPDATE vehicle_checks') && s.includes('cleared_at = NOW()')) {
+        if (clearedOnce) return Promise.resolve(null);
+        clearedOnce = true;
+        return Promise.resolve(cleared(row));
+      }
+      if (s.includes('SELECT id FROM vehicle_checks')) return Promise.resolve({ id: 'chk-1' });
+      return Promise.resolve(null);
+    });
+    mockQ.mockResolvedValue([]);
+
+    const first = await clearVehicleCheck(TID, 'chk-1', 'mgr-1', ['company_admin']);
+    expect(first.clearedAt).toBe('2026-12-29T09:00:00.000Z');
+
+    await expect(
+      clearVehicleCheck(TID, 'chk-1', 'mgr-1', ['company_admin']),
+    ).rejects.toMatchObject({
+      message: 'This check has already been cleared',
+      statusCode: 409,
+    });
+
+    const readinessCalls = mockQ.mock.calls.filter(([sql]) =>
+      String(sql).includes('INSERT INTO bus_readiness'),
+    );
+    expect(readinessCalls).toHaveLength(1);
+    const busUpdates = mockQ.mock.calls.filter(([sql]) =>
+      String(sql).includes("UPDATE buses SET status = 'active'"),
+    );
+    expect(busUpdates).toHaveLength(1);
   });
 
   it('returns 404 for a missing or other-tenant check', async () => {
@@ -659,7 +948,8 @@ describe('D28 photo upload controller', () => {
     } as any;
   }
 
-  it('returns the private upload url for an accepted image', async () => {
+  it('returns the private upload url and registers the upload for the tenant', async () => {
+    mockQ.mockResolvedValue([]);
     mockGetTripSettings.mockResolvedValue({ vehicleChecklist: CHECKLIST });
     const req = {
       file: { filename: 'photo-1.jpg', path: 'uploads/photo-1.jpg', mimetype: 'image/jpeg' },
@@ -675,6 +965,31 @@ describe('D28 photo upload controller', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ success: true, data: { url: '/uploads/photo-1.jpg' } }),
     );
+    const insertCall = mockQ.mock.calls.find(([sql]) =>
+      String(sql).includes('INSERT INTO upload_uploads'),
+    );
+    expect(insertCall).toBeTruthy();
+    expect(String(insertCall[0])).toContain('(url, tenant_id, uploaded_by)');
+    expect(String(insertCall[0])).toContain('VALUES ($1, $2, $3)');
+    expect(String(insertCall[0])).toContain('ON CONFLICT (url) DO NOTHING');
+    expect(insertCall[1]).toEqual(['/uploads/photo-1.jpg', TID, DRIVER_ID]);
+  });
+
+  it('deletes the saved file when registering the upload fails', async () => {
+    mockQ.mockRejectedValueOnce(new Error('db down'));
+    const req = {
+      file: { filename: 'photo-2.jpg', path: 'uploads/photo-2.jpg', mimetype: 'image/png' },
+      user: { tenantId: TID, userId: DRIVER_ID, roles: ['driver'] },
+    } as any;
+    const res = resMock();
+    const next = jest.fn();
+
+    await uploadPhoto(req, res, next);
+
+    expect(fs.unlinkSync).toHaveBeenCalledWith('uploads/photo-2.jpg');
+    const err = next.mock.calls[0][0];
+    expect(err.message).toBe('db down');
+    expect(res.json).not.toHaveBeenCalled();
   });
 
   it('deletes the temp file and throws ValidationError for an invalid type', async () => {
@@ -692,6 +1007,7 @@ describe('D28 photo upload controller', () => {
     expect(err).toBeInstanceOf(ValidationError);
     expect(err.statusCode).toBe(422);
     expect(res.json).not.toHaveBeenCalled();
+    expect(mockQ).not.toHaveBeenCalled();
   });
 
   it('throws ValidationError when no file is sent', async () => {
@@ -706,5 +1022,6 @@ describe('D28 photo upload controller', () => {
     const err = next.mock.calls[0][0];
     expect(err).toBeInstanceOf(ValidationError);
     expect(err.errors[0].field).toBe('photo');
+    expect(mockQ).not.toHaveBeenCalled();
   });
 });

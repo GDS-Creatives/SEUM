@@ -2,6 +2,7 @@ import { query, queryOne } from '../db';
 import { createAuditLog } from '../middleware/audit';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import * as bookingService from './bookingService';
+import { createNotification } from './notificationService';
 import type { AgentRequestDecisionInput, AgentRequestListQuery } from '../validators/agentPortal';
 
 /**
@@ -82,6 +83,39 @@ async function getOfficeRequest(tenantId: string, requestId: string) {
   return row ? mapOfficeRequest(row) : null;
 }
 
+/** Tell the agent's portal logins about a decision (best-effort). */
+async function notifyAgentRequestDecision(
+  tenantId: string,
+  agentId: string,
+  input: { requestId: string; approved: boolean; message: string; bookingId?: string | null; tripId?: string | null },
+) {
+  try {
+    const portalUsers = await query<any>(
+      `SELECT id FROM users WHERE tenant_id = $1 AND agent_id = $2 AND is_active = true`,
+      [tenantId, agentId],
+    );
+    for (const user of portalUsers || []) {
+      await createNotification({
+        tenantId,
+        userId: user.id,
+        type: input.approved ? 'agent_request_approved' : 'agent_request_rejected',
+        title: input.approved ? 'Request approved' : 'Request rejected',
+        message: input.message,
+        data: {
+          requestId: input.requestId,
+          bookingId: input.bookingId || null,
+          tripId: input.tripId || null,
+          link: '/dashboard/agent',
+        },
+        resource: 'agent_request',
+        resourceId: input.requestId,
+      });
+    }
+  } catch {
+    // Notification delivery is best-effort — never undo a decided request.
+  }
+}
+
 export async function approveAgentRequest(
   tenantId: string,
   requestId: string,
@@ -96,10 +130,36 @@ export async function approveAgentRequest(
   if (row.status !== 'pending') throw new ConflictError('Request has already been decided');
 
   const note = (input?.decisionNote || input?.reason || '').trim() || null;
+
+  // Claim the request atomically BEFORE any side effect so two approvers can
+  // never both create a draft booking for the same request.
+  const claimed = await queryOne<any>(
+    `UPDATE agent_requests
+        SET status = 'approved', decision_note = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW()
+      WHERE id = $1 AND tenant_id = $2 AND status = 'pending'
+      RETURNING id`,
+    [requestId, tenantId, note, actor.userId],
+  );
+  if (!claimed) throw new ConflictError('Request has already been decided');
+
+  const revertClaim = async () => {
+    try {
+      await query(
+        `UPDATE agent_requests
+            SET status = 'pending', decision_note = NULL, decided_by = NULL, decided_at = NULL, updated_at = NOW()
+          WHERE id = $1 AND tenant_id = $2 AND status = 'approved'`,
+        [requestId, tenantId],
+      );
+    } catch {
+      // Best-effort compensation.
+    }
+  };
+
+  const payload = parseObject(row.payload);
   let bookingId: string | null = row.booking_id || null;
+  let decisionMessage = '';
 
   if (row.request_type === 'new_booking') {
-    const payload = parseObject(row.payload);
     const bookingType = payload.bookingType === 'seat' ? 'seat' : 'programme';
     const notes = [
       payload.notes ? String(payload.notes) : null,
@@ -136,24 +196,56 @@ export async function approveAgentRequest(
     }
     try {
       const created: any = await bookingService.createBooking(tenantId, bookingInput);
-      if (created?.id) bookingId = created.id;
+      if (created?.id) {
+        bookingId = created.id;
+        await query(
+          `UPDATE agent_requests SET booking_id = $3, updated_at = NOW() WHERE id = $1 AND tenant_id = $2`,
+          [requestId, tenantId, bookingId],
+        );
+      }
     } catch (err: any) {
+      await revertClaim();
       throw new ValidationError([{
         field: 'payload',
         message: err?.message || 'Could not create the booking draft from this request',
       }]);
     }
+    decisionMessage = `Your booking request was approved${bookingId ? ' and a draft booking was created' : ''}.${note ? ` Office note: ${note}` : ''}`;
+  } else if (row.request_type === 'change_request') {
+    const detail = typeof payload.changes === 'string'
+      ? payload.changes
+      : payload.changes && typeof payload.changes === 'object'
+        ? JSON.stringify(payload.changes)
+        : String(payload.notes || payload.description || '').trim();
+    const line = `Agent change request approved (${String(row.id).slice(0, 8)})${detail ? `: ${detail}` : ''}${note ? ` — ${note}` : ''}`;
+    try {
+      if (row.booking_id) {
+        await query(
+          `UPDATE bookings
+              SET notes = CASE WHEN notes IS NULL OR notes = '' THEN $3 ELSE notes || E'\n' || $3 END,
+                  updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+          [row.booking_id, tenantId, line],
+        );
+      }
+      if (row.trip_id) {
+        await query(
+          `UPDATE trips
+              SET notes = CASE WHEN notes IS NULL OR notes = '' THEN $3 ELSE notes || E'\n' || $3 END,
+                  updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+          [row.trip_id, tenantId, line],
+        );
+      }
+    } catch (err: any) {
+      await revertClaim();
+      throw new ValidationError([{
+        field: 'payload',
+        message: err?.message || 'Could not apply the change request',
+      }]);
+    }
+    decisionMessage = `Your change request was approved.${note ? ` Office note: ${note}` : ''}`;
   }
-
-  const updated = await queryOne<any>(
-    `UPDATE agent_requests
-        SET status = 'approved', decision_note = $3, decided_by = $4, decided_at = NOW(),
-            booking_id = COALESCE($5, booking_id), updated_at = NOW()
-      WHERE id = $1 AND tenant_id = $2 AND status = 'pending'
-      RETURNING id`,
-    [requestId, tenantId, note, actor.userId, bookingId],
-  );
-  if (!updated) throw new ConflictError('Request has already been decided');
 
   await createAuditLog({
     tenantId,
@@ -165,6 +257,13 @@ export async function approveAgentRequest(
     newValue: { status: 'approved', decisionNote: note, bookingId },
     ipAddress: actor.ipAddress || null,
     userAgent: actor.userAgent || null,
+  });
+  await notifyAgentRequestDecision(tenantId, row.agent_id, {
+    requestId,
+    approved: true,
+    message: decisionMessage,
+    bookingId,
+    tripId: row.trip_id || null,
   });
   return getOfficeRequest(tenantId, requestId);
 }
@@ -180,7 +279,7 @@ export async function rejectAgentRequest(
     throw new ValidationError([{ field: 'reason', message: 'A reason is required to reject a request' }]);
   }
   const row = await queryOne<any>(
-    'SELECT id, status FROM agent_requests WHERE id = $1 AND tenant_id = $2',
+    'SELECT id, status, agent_id, booking_id, trip_id FROM agent_requests WHERE id = $1 AND tenant_id = $2',
     [requestId, tenantId],
   );
   if (!row) throw new NotFoundError('Request not found');
@@ -205,6 +304,13 @@ export async function rejectAgentRequest(
     newValue: { status: 'rejected', decisionNote: note },
     ipAddress: actor.ipAddress || null,
     userAgent: actor.userAgent || null,
+  });
+  await notifyAgentRequestDecision(tenantId, row.agent_id, {
+    requestId,
+    approved: false,
+    message: `Your request was rejected: ${note}`,
+    bookingId: row.booking_id || null,
+    tripId: row.trip_id || null,
   });
   return getOfficeRequest(tenantId, requestId);
 }

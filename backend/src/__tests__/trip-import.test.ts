@@ -135,5 +135,9 @@ describe("importTrips success path", () => {
     // vehicle count + pax flow through
     expect(tripInserts[1][9]).toBe(2);
     expect(mockRelease).toHaveBeenCalled();
+    // FIX 15: trip number allocation is serialized with a transaction advisory lock.
+    const lockCall = mockClientQuery.mock.calls.find(([sql]) => String(sql).includes("pg_advisory_xact_lock"));
+    expect(lockCall).toBeTruthy();
+    expect(lockCall![1]).toEqual([`trip-number:${TID}:${YEAR}`]);
   });
 });

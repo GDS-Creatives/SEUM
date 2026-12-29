@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FLUSH_LOCK_NAME,
+  FLUSH_LOCK_STORAGE_KEY,
+  FLUSH_LOCK_TTL_MS,
   MAX_RECEIPT_BYTES,
   QUEUE_PREFIX,
   SNAPSHOT_PREFIX,
@@ -101,6 +104,7 @@ function makeExpense(overrides: Partial<QueuedExpenseItem> = {}): QueuedExpenseI
       leg_id: "leg-1",
     },
     occurredAt: at,
+    clientEventId: newQueueId(),
     state: "pending",
     createdAt: at,
     ...overrides,
@@ -119,6 +123,7 @@ function makeHandlers(legs: ReturnType<typeof makeLeg>[]) {
 
 beforeEach(() => {
   localStorage.clear();
+  Object.defineProperty(window.navigator, "locks", { configurable: true, value: undefined });
   setUser("u1");
 });
 
@@ -412,5 +417,140 @@ describe("driverOffline flushQueue", () => {
     expect(handlers.sendExpense).toHaveBeenCalledTimes(1);
     expect(handlers.sendReceipt).not.toHaveBeenCalled();
     expect(getQueue()).toEqual([]);
+  });
+
+  it("keeps a stable clientEventId and reuses it when a create response is lost", async () => {
+    const item = enqueueItem(makeExpense({ clientEventId: "evt-stable-1" }));
+    const handlers = makeHandlers([makeLeg()]);
+    handlers.sendExpense.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    const first = await flushQueue(handlers);
+    expect(first.aborted).toBe(true);
+    expect(first.sent).toBe(0);
+    expect(handlers.sendExpense).toHaveBeenCalledTimes(1);
+    expect(handlers.sendExpense.mock.calls[0][0]).toMatchObject({
+      clientEventId: "evt-stable-1",
+      date: item.occurredAt.slice(0, 10),
+    });
+    const stored = getQueue()[0];
+    expect(stored.kind).toBe("expense");
+    if (stored.kind === "expense") {
+      expect(stored.clientEventId).toBe("evt-stable-1");
+      expect(stored.createdExpenseId).toBeUndefined();
+    }
+
+    const second = await flushQueue(handlers);
+    expect(second.sent).toBe(1);
+    expect(handlers.sendExpense).toHaveBeenCalledTimes(2);
+    expect(handlers.sendExpense.mock.calls[1][0].clientEventId).toBe("evt-stable-1");
+    expect(getQueue()).toEqual([]);
+  });
+
+  it("generates and persists a clientEventId for legacy queued expenses before sending", async () => {
+    enqueueItem(makeExpense({ clientEventId: undefined, receipt: undefined, receiptOmitted: true }));
+    const handlers = makeHandlers([makeLeg()]);
+    handlers.sendExpense.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    const first = await flushQueue(handlers);
+    expect(first.aborted).toBe(true);
+    const stored = getQueue()[0];
+    expect(stored.kind).toBe("expense");
+    const generated = stored.kind === "expense" ? stored.clientEventId : undefined;
+    expect(typeof generated).toBe("string");
+    expect((generated || "").length).toBeGreaterThan(0);
+    expect(handlers.sendExpense.mock.calls[0][0].clientEventId).toBe(generated);
+
+    const second = await flushQueue(handlers);
+    expect(second.sent).toBe(1);
+    expect(handlers.sendExpense).toHaveBeenCalledTimes(2);
+    expect(handlers.sendExpense.mock.calls[1][0].clientEventId).toBe(generated);
+    expect(getQueue()).toEqual([]);
+  });
+
+  it("marks a replayed expense as done with the existing id without creating it again", async () => {
+    const receipt = { name: "receipt.jpg", type: "image/jpeg", dataUrl: "data:image/jpeg;base64,AAAA" };
+    const item = enqueueItem(makeExpense({ clientEventId: "evt-replay-1", receipt }));
+    const handlers = makeHandlers([makeLeg()]);
+    handlers.sendExpense.mockResolvedValue({ id: "existing-exp-9" });
+
+    const result = await flushQueue(handlers);
+    expect(result.sent).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(handlers.sendExpense).toHaveBeenCalledTimes(1);
+    expect(handlers.sendExpense).toHaveBeenCalledWith(expect.objectContaining({
+      clientEventId: "evt-replay-1",
+      amount: 150,
+      date: item.occurredAt.slice(0, 10),
+    }));
+    expect(handlers.sendReceipt).toHaveBeenCalledTimes(1);
+    expect(handlers.sendReceipt).toHaveBeenCalledWith("existing-exp-9", receipt);
+    expect(getQueue()).toEqual([]);
+
+    const again = await flushQueue(handlers);
+    expect(again.sent).toBe(0);
+    expect(handlers.sendExpense).toHaveBeenCalledTimes(1);
+    expect(handlers.sendReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips the flush without sending when another tab holds the Web Lock", async () => {
+    const requestMock = vi.fn(
+      async (_name: string, _options: unknown, callback: (lock: unknown) => Promise<unknown>) => callback(null),
+    );
+    Object.defineProperty(window.navigator, "locks", { configurable: true, value: { request: requestMock } });
+    enqueueItem(makeStatus());
+    const handlers = makeHandlers([makeLeg()]);
+
+    const result = await flushQueue(handlers);
+    expect(result.skipped).toBe(true);
+    expect(result.sent).toBe(0);
+    expect(handlers.sendStatus).not.toHaveBeenCalled();
+    expect(getQueue()).toHaveLength(1);
+    expect(requestMock).toHaveBeenCalledWith(FLUSH_LOCK_NAME, { ifAvailable: true }, expect.any(Function));
+  });
+
+  it("flushes normally when the Web Lock is granted", async () => {
+    const requestMock = vi.fn(
+      async (_name: string, _options: unknown, callback: (lock: unknown) => Promise<unknown>) =>
+        callback({ name: FLUSH_LOCK_NAME }),
+    );
+    Object.defineProperty(window.navigator, "locks", { configurable: true, value: { request: requestMock } });
+    enqueueItem(makeStatus());
+    const handlers = makeHandlers([makeLeg()]);
+
+    const result = await flushQueue(handlers);
+    expect(result.sent).toBe(1);
+    expect(result.skipped).toBeUndefined();
+    expect(handlers.sendStatus).toHaveBeenCalledTimes(1);
+    expect(getQueue()).toEqual([]);
+  });
+
+  it("skips the flush in the localStorage fallback when another tab holds a fresh lock", async () => {
+    localStorage.setItem(FLUSH_LOCK_STORAGE_KEY, JSON.stringify({ id: "other-tab", at: Date.now() }));
+    enqueueItem(makeStatus());
+    const handlers = makeHandlers([makeLeg()]);
+
+    const result = await flushQueue(handlers);
+    expect(result.skipped).toBe(true);
+    expect(result.sent).toBe(0);
+    expect(handlers.sendStatus).not.toHaveBeenCalled();
+    expect(getQueue()).toHaveLength(1);
+    const lock = JSON.parse(localStorage.getItem(FLUSH_LOCK_STORAGE_KEY) || "{}");
+    expect(lock.id).toBe("other-tab");
+  });
+
+  it("takes over a stale localStorage lock older than 30s and releases it", async () => {
+    localStorage.setItem(
+      FLUSH_LOCK_STORAGE_KEY,
+      JSON.stringify({ id: "stale-tab", at: Date.now() - FLUSH_LOCK_TTL_MS - 1000 }),
+    );
+    enqueueItem(makeStatus());
+    const handlers = makeHandlers([makeLeg()]);
+
+    const result = await flushQueue(handlers);
+    expect(result.sent).toBe(1);
+    expect(result.skipped).toBeUndefined();
+    expect(handlers.sendStatus).toHaveBeenCalledTimes(1);
+    expect(getQueue()).toEqual([]);
+    expect(localStorage.getItem(FLUSH_LOCK_STORAGE_KEY)).toBeNull();
   });
 });

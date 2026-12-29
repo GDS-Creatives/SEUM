@@ -13,6 +13,8 @@ export const createExpenseSchema = z.object({
   leg_id: z.string().uuid().optional(),
   receipt_url: z.string().max(500).optional(),
   paid_by: z.string().uuid().optional(),
+  /** D29: client-generated idempotency key for offline-queued driver expenses. */
+  clientEventId: z.string().trim().min(1).max(120).optional(),
 });
 
 export const listExpensesSchema = z.object({

@@ -11,6 +11,7 @@ import {
   flushQueue,
   getQueue,
   loadLegsSnapshot,
+  newQueueId,
   readReceiptFile,
   removeQueueItem,
   saveLegsSnapshot,
@@ -197,7 +198,9 @@ export default function DriverSchedulesPage() {
         messages,
       });
       setQueue(getQueue());
-      if (result.aborted) {
+      if (result.skipped) {
+        // Another tab holds the flush lock and is sending the queue.
+      } else if (result.aborted) {
         showNotice(t("drivers.offline.flushAborted"), "warn");
       } else if (result.conflicts > 0) {
         showNotice(t("drivers.queue.sentWithConflicts"), "warn");
@@ -493,6 +496,7 @@ export default function DriverSchedulesPage() {
           label: `${t("drivers.queue.actExpense")} ${amount} ${t("drivers.queue.sarUnit")} — ${categoryLabel}`,
           payload,
           occurredAt,
+          clientEventId: newQueueId(),
           state: "pending",
           createdAt: occurredAt,
           ...(existingExpenseId ? { createdExpenseId: existingExpenseId } : {}),

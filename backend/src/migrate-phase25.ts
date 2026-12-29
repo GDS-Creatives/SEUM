@@ -58,6 +58,8 @@ async function run() {
       -- D16: who last edited the trip (concurrent-edit conflict message).
       ALTER TABLE trips ADD COLUMN IF NOT EXISTS updated_by UUID;
       CREATE INDEX IF NOT EXISTS idx_trips_booking_id ON trips (booking_id) WHERE booking_id IS NOT NULL;
+      -- Review: one trip per programme booking (prevents duplicate confirms).
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_trips_booking_id ON trips (booking_id) WHERE booking_id IS NOT NULL;
 
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS luggage TEXT;
       ALTER TABLE trip_legs ADD COLUMN IF NOT EXISTS special_requests TEXT;
@@ -119,6 +121,8 @@ async function run() {
       ALTER TABLE trip_leg_assignments ADD COLUMN IF NOT EXISTS change_reason TEXT;
       ALTER TABLE trip_leg_assignments ADD COLUMN IF NOT EXISTS second_driver_id UUID;
       ALTER TABLE trip_leg_assignments ADD COLUMN IF NOT EXISTS driver_received_at TIMESTAMPTZ;
+      -- D27/D20 review: each driver on a slot confirms receipt independently.
+      ALTER TABLE trip_leg_assignments ADD COLUMN IF NOT EXISTS second_driver_received_at TIMESTAMPTZ;
 
       CREATE TABLE IF NOT EXISTS trip_leg_assignment_history (
         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -201,6 +205,22 @@ async function run() {
       ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS cleared_at TIMESTAMPTZ;
       ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS cleared_by UUID;
       ALTER TABLE vehicle_checks ADD COLUMN IF NOT EXISTS clear_note TEXT;
+      -- D28: photos uploaded for vehicle checks get an explicit tenant owner at
+      -- upload time (the check row does not exist yet when the photo is sent).
+      CREATE TABLE IF NOT EXISTS upload_uploads (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        url VARCHAR(255) NOT NULL UNIQUE,
+        tenant_id UUID NOT NULL,
+        uploaded_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_upload_uploads_tenant ON upload_uploads (tenant_id);
+
+      -- D29 review: idempotency key for offline-queued driver expenses.
+      ALTER TABLE expenses ADD COLUMN IF NOT EXISTS client_event_id VARCHAR(120);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_expenses_client_event
+        ON expenses (tenant_id, client_event_id) WHERE client_event_id IS NOT NULL;
+
       CREATE INDEX IF NOT EXISTS idx_vehicle_checks_bus_date
         ON vehicle_checks (tenant_id, bus_id, check_date DESC);
 

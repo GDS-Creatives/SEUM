@@ -24,7 +24,18 @@ function mapExpense(r: ExpenseRow) {
 export async function createExpense(tenantId: string, input: {
   expense_category: string; amount: number; description?: string; date: string;
   bus_id?: string; driver_id?: string; trip_id?: string; leg_id?: string; receipt_url?: string; paid_by?: string;
+  clientEventId?: string;
 }, createdBy?: string) {
+  // D29: replay idempotency — an offline-queued expense re-sent with the same
+  // clientEventId returns the existing row instead of creating a duplicate.
+  const eventId = input.clientEventId?.trim() || null;
+  if (eventId) {
+    const existing = await queryOne<{ id: string }>(
+      'SELECT id FROM expenses WHERE tenant_id = $1 AND client_event_id = $2 LIMIT 1',
+      [tenantId, eventId],
+    );
+    if (existing?.id) return getExpenseDetail(tenantId, existing.id);
+  }
   if (input.trip_id) {
     const trip = await queryOne<{ closing_status: string | null }>(
       'SELECT closing_status FROM trips WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL',
@@ -35,13 +46,25 @@ export async function createExpense(tenantId: string, input: {
     }
   }
 
-  const expense = await queryOne<ExpenseRow>(
-    `INSERT INTO expenses (tenant_id, expense_category, amount, description, date, bus_id, driver_id, trip_id, leg_id, receipt_url, paid_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-    [tenantId, input.expense_category, input.amount, input.description || null,
-     input.date, input.bus_id || null, input.driver_id || null,
-     input.trip_id || null, input.leg_id || null, input.receipt_url || null, input.paid_by || null],
-  );
+  let expense: ExpenseRow | null;
+  try {
+    expense = await queryOne<ExpenseRow>(
+      `INSERT INTO expenses (tenant_id, expense_category, amount, description, date, bus_id, driver_id, trip_id, leg_id, receipt_url, paid_by, client_event_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [tenantId, input.expense_category, input.amount, input.description || null,
+       input.date, input.bus_id || null, input.driver_id || null,
+       input.trip_id || null, input.leg_id || null, input.receipt_url || null, input.paid_by || null, eventId],
+    );
+  } catch (err: any) {
+    if (eventId && err?.code === '23505') {
+      const existing = await queryOne<{ id: string }>(
+        'SELECT id FROM expenses WHERE tenant_id = $1 AND client_event_id = $2 LIMIT 1',
+        [tenantId, eventId],
+      );
+      if (existing?.id) return getExpenseDetail(tenantId, existing.id);
+    }
+    throw err;
+  }
   return getExpenseDetail(tenantId, expense!.id);
 }
 

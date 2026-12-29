@@ -932,8 +932,12 @@ export async function importTrips(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // FIX 15: serialize trip number allocation per tenant/year across
+    // concurrent imports so two imports cannot mint the same trip_number.
+    const lockYear = new Date().getFullYear();
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`trip-number:${tenantId}:${lockYear}`]);
     for (const rec of validParsed) {
-      const year = new Date().getFullYear();
+      const year = lockYear;
       const lastRes = await client.query(
         `SELECT trip_number FROM trips WHERE tenant_id = $1 AND trip_number LIKE $2 ORDER BY trip_number DESC LIMIT 1`,
         [tenantId, `TR-${year}-%`]
@@ -1273,29 +1277,26 @@ async function importProgrammeWorkbook(
       }];
     }
 
-    if (rec.agentId) {
-      const arrivalFlight = rec.flights.find((f: any) => f.flightType === 'arrival' && f.flightNo && f.date)
-        || rec.flights.find((f: any) => f.flightNo && f.date);
-      try {
-        const check = await checkDuplicateTrip(tenantId, {
-          agentId: rec.agentId,
-          groupNo: rec.groupNo || undefined,
-          nusukGroupNo: rec.nusukGroupNo || undefined,
-          arrivalFlight: arrivalFlight?.flightNo,
-          arrivalDate: arrivalFlight?.date,
-        });
-        if (check.duplicates.length > 0 && !options.allowDuplicates) {
-          duplicates.push({
-            row: rec.rowNumber,
-            reasons: check.duplicates[0].reasons,
-            existingTripId: check.duplicates[0].tripId,
-            existingTripNumber: check.duplicates[0].tripNumber,
-          });
-          continue;
-        }
-      } catch {
-        // Duplicate check failure must not block a valid import.
-      }
+    const arrivalFlight = rec.flights.find((f: any) => f.flightType === 'arrival' && f.flightNo && f.date)
+      || rec.flights.find((f: any) => f.flightNo && f.date);
+    // FIX 15: duplicate check also runs when the agent cell didn't resolve to
+    // a customer (matches open trips across all agents). Errors propagate so a
+    // broken duplicate check never silently allows duplicates.
+    const check = await checkDuplicateTrip(tenantId, {
+      agentId: rec.agentId,
+      groupNo: rec.groupNo || undefined,
+      nusukGroupNo: rec.nusukGroupNo || undefined,
+      arrivalFlight: arrivalFlight?.flightNo,
+      arrivalDate: arrivalFlight?.date,
+    });
+    if (check.duplicates.length > 0 && !options.allowDuplicates) {
+      duplicates.push({
+        row: rec.rowNumber,
+        reasons: check.duplicates[0].reasons,
+        existingTripId: check.duplicates[0].tripId,
+        existingTripNumber: check.duplicates[0].tripNumber,
+      });
+      continue;
     }
 
     toCreate.push({ rec, legs });
@@ -1312,8 +1313,12 @@ async function importProgrammeWorkbook(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // FIX 15: serialize trip number allocation per tenant/year across
+      // concurrent imports so two imports cannot mint the same trip_number.
+      const lockYear = new Date().getFullYear();
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`trip-number:${tenantId}:${lockYear}`]);
       for (const { rec, legs } of toCreate) {
-        const year = new Date().getFullYear();
+        const year = lockYear;
         const lastRes = await client.query(
           `SELECT trip_number FROM trips WHERE tenant_id = $1 AND trip_number LIKE $2 ORDER BY trip_number DESC LIMIT 1`,
           [tenantId, `TR-${year}-%`],
