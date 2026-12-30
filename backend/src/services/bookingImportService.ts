@@ -637,18 +637,70 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
 
   // B35 — duplicate check (same agent + group/Nusuk number or arrival flight+date).
   // Matching rows are skipped and reported; the rest are created normally.
+  // Also detect duplicates inside the same file (against rows staged earlier
+  // in this import), reported against the first matching row's created booking.
   const duplicates: ImportDuplicateRow[] = [];
   const toCreate: typeof validParsed = [];
+  const staged: Array<{
+    rowNumber: number;
+    customerId: string;
+    groupNo: string | null;
+    nusukGroupNo: string | null;
+    arrivalFlight: string | null;
+    arrivalDate: string | null;
+    created?: { bookingId: string; bookingReference: string };
+  }> = [];
+  const pendingSameFile: Array<{ row: number; sourceRow: number; reasons: string[] }> = [];
+  const normalizeImportFlight = (value: string | null | undefined) =>
+    String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const duplicateReasonsBetween = (
+    a: { groupNo: string | null; nusukGroupNo: string | null; arrivalFlight: string | null; arrivalDate: string | null },
+    b: { groupNo: string | null; nusukGroupNo: string | null; arrivalFlight: string | null; arrivalDate: string | null },
+  ): string[] => {
+    const reasons: string[] = [];
+    if (a.groupNo && b.groupNo && a.groupNo.trim().toLowerCase() === b.groupNo.trim().toLowerCase()) {
+      reasons.push('Same group number');
+    }
+    if (a.nusukGroupNo && b.nusukGroupNo && a.nusukGroupNo.trim().toLowerCase() === b.nusukGroupNo.trim().toLowerCase()) {
+      reasons.push('Same Nusuk group number');
+    }
+    if (
+      a.arrivalFlight && b.arrivalFlight && a.arrivalDate && b.arrivalDate
+      && normalizeImportFlight(a.arrivalFlight) === normalizeImportFlight(b.arrivalFlight)
+      && a.arrivalDate === b.arrivalDate
+    ) {
+      reasons.push('Same arrival flight on same date');
+    }
+    return reasons;
+  };
   for (const rec of validParsed) {
-    const hasDuplicateFields = !!(rec.groupNo || rec.nusukGroupNo || (rec.arrivalFlight && rec.arrivalDate));
+    const keys = {
+      groupNo: rec.groupNo || null,
+      nusukGroupNo: rec.nusukGroupNo || null,
+      arrivalFlight: rec.arrivalFlight || null,
+      arrivalDate: rec.arrivalDate || null,
+    };
+    const hasDuplicateFields = !!(keys.groupNo || keys.nusukGroupNo || (keys.arrivalFlight && keys.arrivalDate));
     if (hasDuplicateFields && rec.matchedCustomerId) {
+      const earlier = staged.find((s) => {
+        if (s.customerId !== rec.matchedCustomerId) return false;
+        return duplicateReasonsBetween(s, keys).length > 0;
+      });
+      if (earlier) {
+        pendingSameFile.push({
+          row: rec.rowNumber,
+          sourceRow: earlier.rowNumber,
+          reasons: [...duplicateReasonsBetween(earlier, keys), 'Duplicate within import file'],
+        });
+        continue;
+      }
       try {
         const check = await checkDuplicateBooking(tenantId, {
           customerId: rec.matchedCustomerId,
-          groupNo: rec.groupNo || null,
-          nusukGroupNo: rec.nusukGroupNo || null,
-          arrivalFlight: rec.arrivalFlight || null,
-          arrivalDate: rec.arrivalDate || null,
+          groupNo: keys.groupNo,
+          nusukGroupNo: keys.nusukGroupNo,
+          arrivalFlight: keys.arrivalFlight,
+          arrivalDate: keys.arrivalDate,
         });
         if (check.duplicates.length > 0) {
           for (const dup of check.duplicates) {
@@ -666,6 +718,7 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
       }
     }
     toCreate.push(rec);
+    staged.push({ rowNumber: rec.rowNumber, customerId: rec.matchedCustomerId || '', ...keys });
   }
 
   // Fail-safe: file has errors already handled. Now batch create inside transaction.
@@ -698,10 +751,18 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
           return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
         })();
 
-        // Insert booking
+        // Insert booking (B35: persist the duplicate-check keys so re-imports
+        // of the same file are detected as duplicates too).
+        const flightsJson = rec.arrivalFlight
+          ? JSON.stringify([{
+              flightNo: rec.arrivalFlight,
+              date: rec.arrivalDate || null,
+              flightType: 'arrival',
+            }])
+          : null;
         const insertRes = await client.query(
-          `INSERT INTO bookings (tenant_id, customer_id, trip_id, booking_reference, number_of_passengers, seat_numbers, total_amount, paid_amount, balance, status, booking_date, payment_status, notes, channel, pickup_location, destination_location, requested_date, requested_time, trip_type_requested)
-           VALUES ($1,$2,NULL,$3,$4,'{}',$5,0,$5,'pending_approval',NOW(),'unpaid',$6,'excel',$7,$8,$9,$10,$11) RETURNING id, booking_reference`,
+          `INSERT INTO bookings (tenant_id, customer_id, trip_id, booking_reference, number_of_passengers, seat_numbers, total_amount, paid_amount, balance, status, booking_date, payment_status, notes, channel, pickup_location, destination_location, requested_date, requested_time, trip_type_requested, group_no, nusuk_group_no, flights)
+           VALUES ($1,$2,NULL,$3,$4,'{}',$5,0,$5,'pending_approval',NOW(),'unpaid',$6,'excel',$7,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING id, booking_reference`,
           [
             tenantId,
             rec.matchedCustomerId,
@@ -714,10 +775,15 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
             rec.requestedDate,
             rec.requestedTime,
             rec.tripType || null,
+            rec.groupNo || null,
+            rec.nusukGroupNo || null,
+            flightsJson,
           ]
         );
         const bookingId = insertRes.rows[0].id;
         const bookingRef = insertRes.rows[0].booking_reference;
+        const stagedEntry = staged.find((s) => s.rowNumber === rec.rowNumber);
+        if (stagedEntry) stagedEntry.created = { bookingId, bookingReference: bookingRef };
 
         await client.query(
           `INSERT INTO booking_status_history (tenant_id, booking_id, from_status, to_status, changed_by, notes)
@@ -734,6 +800,17 @@ export async function importBookings(tenantId: string, buffer: Buffer, userId: s
     } finally {
       client.release();
     }
+  }
+
+  // Resolve same-file duplicates now that the first matching row has a booking.
+  for (const pending of pendingSameFile) {
+    const source = staged.find((s) => s.rowNumber === pending.sourceRow);
+    duplicates.push({
+      row: pending.row,
+      bookingId: source?.created?.bookingId || '',
+      bookingReference: source?.created?.bookingReference || `row ${pending.sourceRow}`,
+      reasons: pending.reasons,
+    });
   }
 
   return {

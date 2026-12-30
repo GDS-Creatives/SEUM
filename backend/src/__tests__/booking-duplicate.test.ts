@@ -409,4 +409,53 @@ describe('booking import duplicate check (B35)', () => {
     expect(res.success).toBe(false);
     expect(res.errors.some((e) => e.field === 'arrival_date')).toBe(true);
   });
+
+  it('persists group/Nusuk/flight keys on imported bookings and skips same-file duplicates', async () => {
+    const clientQuery = jest.fn();
+    mockQ1.mockImplementation((sql: string) => {
+      if (String(sql).includes('FROM customers')) return Promise.resolve({ id: CID });
+      return Promise.resolve(null);
+    });
+    mockConnect.mockResolvedValue({ query: clientQuery, release: jest.fn() });
+    let insertSeq = 0;
+    clientQuery.mockImplementation((sql: string) => {
+      const s = String(sql);
+      if (s.includes('SELECT booking_reference')) return Promise.resolve({ rows: [] });
+      if (s.includes('INSERT INTO bookings')) {
+        insertSeq += 1;
+        return Promise.resolve({ rows: [{ id: `bk-${insertSeq}`, booking_reference: `BK-2026-000${insertSeq}` }] });
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    mockQ.mockResolvedValue([]);
+
+    const buf = buildWorkbook([
+      ['Ahmed', '0551234567', 'Jeddah', 'Makkah', '2027-01-10', '08:00', '25', '2500', 'GRP-77', 'NSK-77', 'SV 811', '2027-01-10'],
+      ['Ahmed', '0551234567', 'Jeddah', 'Makkah', '2027-01-12', '09:00', '25', '2500', 'GRP-77', '', 'SV 811', '2027-01-10'],
+    ]);
+    const res = await importBookings(TID, buf, 'u1');
+
+    expect(res.success).toBe(true);
+    expect(res.createdCount).toBe(1);
+    const inserts = clientQuery.mock.calls.filter(([s]) => String(s).includes('INSERT INTO bookings'));
+    expect(inserts).toHaveLength(1);
+    const insertSql = String(inserts[0][0]);
+    expect(insertSql).toContain('group_no, nusuk_group_no, flights');
+    const params = inserts[0][1];
+    expect(params[11]).toBe('GRP-77');
+    expect(params[12]).toBe('NSK-77');
+    expect(JSON.parse(params[13])).toEqual([{ flightNo: 'SV 811', date: '2027-01-10', flightType: 'arrival' }]);
+
+    expect(res.duplicates).toHaveLength(1);
+    expect(res.duplicates![0]).toMatchObject({
+      row: 3,
+      bookingId: 'bk-1',
+      bookingReference: 'BK-2026-0001',
+    });
+    expect(res.duplicates![0].reasons).toEqual(expect.arrayContaining([
+      'Same group number',
+      'Same arrival flight on same date',
+      'Duplicate within import file',
+    ]));
+  });
 });

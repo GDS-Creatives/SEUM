@@ -83,6 +83,7 @@ function legFromApi(l: any, tripDefaults?: { vehicleType?: string; vehicleCount?
       }];
   return {
     id: l.id || l.legId || undefined,
+    status: l.status || "",
     origin: l.origin || "",
     destination: l.destination || "",
     legDate: (l.legDate || "").slice(0, 10),
@@ -806,7 +807,9 @@ export default function TripForm({ mode = "create", tripId }: { mode?: "create" 
     if (filled.length < 1) { setError(t("trips.new.needOneLeg")); return; }
     const ordered = sortLegs(filled);
     const derivedType = ordered.length > 1 ? "round" : "single";
-    const firstLeg = ordered[0];
+    // B32: a cancelled early leg must not drive the trip's cached start.
+    const openLegs = ordered.filter((l: any) => l.status !== "cancelled");
+    const firstLeg = (openLegs.length > 0 ? openLegs : ordered)[0];
     setSubmitting(true);
     try {
       const legs = ordered.map((l: any) => {

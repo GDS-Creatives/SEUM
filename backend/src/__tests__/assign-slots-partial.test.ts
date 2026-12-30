@@ -423,4 +423,25 @@ describe('B34 assignLegSlots partial assignment', () => {
       message: expect.stringContaining('License expired'),
     });
   });
+
+  it('rejects an empty slots list even when allowPartial is true', async () => {
+    setup({
+      initial: makeLeg({ required_vehicle_count: 2, pax_planned: 10, vehicle_requirements: null }),
+    });
+
+    await expect(
+      assignLegSlots(TID, 'leg-1', { slots: [], allowPartial: true } as any, ACTOR),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+    });
+    await expect(
+      assignLegSlots(TID, 'leg-1', { slots: [], allowPartial: true } as any, ACTOR),
+    ).rejects.toMatchObject({
+      errors: expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.stringContaining('allowPartial cannot be used with an empty slots list'),
+        }),
+      ]),
+    });
+  });
 });

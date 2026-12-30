@@ -981,9 +981,9 @@ interface TxCall {
 }
 
 function setupCloseMocks(opts: {
-  targets: Array<{ id: string }>;
+  targets: Array<{ id: string; trip_id?: string }>;
   assignments?: any[];
-} = { targets: [{ id: 'leg-old-1' }, { id: 'leg-old-2' }] }) {
+} = { targets: [{ id: 'leg-old-1', trip_id: 'trip-1' }, { id: 'leg-old-2', trip_id: 'trip-2' }] }) {
   const txCalls: TxCall[] = [];
   mockQ.mockImplementation((sql: string) => {
     const s = String(sql);
@@ -1011,7 +1011,7 @@ function setupCloseMocks(opts: {
 describe('B39 closeOldLegs', () => {
   it('closes earlier-day open legs for the tenant, frees assignments, writes history and audit', async () => {
     const txCalls = setupCloseMocks({
-      targets: [{ id: 'leg-old-1' }, { id: 'leg-old-2' }],
+      targets: [{ id: 'leg-old-1', trip_id: 'trip-1' }, { id: 'leg-old-2', trip_id: 'trip-2' }],
       assignments: [
         {
           id: 'as-1',
@@ -1040,6 +1040,8 @@ describe('B39 closeOldLegs', () => {
     expect(selectSql).toContain('t.deleted_at IS NULL');
     expect(selectSql).toContain("t.status NOT IN ('cancelled', 'completed')");
     expect(selectSql).toContain("tl.status NOT IN ('completed', 'cancelled')");
+    expect(selectSql).toContain("COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')");
+    expect(selectSql).not.toContain('tl.deleted_at');
     expect(selectSql).toContain('tl.leg_date < $2::date');
     expect(selectCall[1]).toEqual([TID, '2026-12-29']);
 
@@ -1095,14 +1097,14 @@ describe('B39 closeOldLegs', () => {
     expect(DEFAULT_CLOSE_OLD_LEGS_REASON).toBe('Closed as old unclosed leg');
 
     // Default reason is stored on the cancelled legs when targets exist.
-    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-old-1' }] });
+    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-old-1', trip_id: 'trip-1' }] });
     await closeOldLegs(TID, { userId: 'ops-1' }, { olderThanDate: '2026-12-29' });
     const updateCall = txCalls.find((c) => c.sql.includes('UPDATE trip_legs'));
     expect(updateCall!.params[1]).toBe('Closed as old unclosed leg');
   });
 
   it('closes explicit legIds (tenant scoped) instead of by date', async () => {
-    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-x' }] });
+    const txCalls = setupCloseMocks({ targets: [{ id: 'leg-x', trip_id: 'trip-x' }] });
 
     const result = await closeOldLegs(TID, { userId: 'ops-1' }, {
       legIds: ['leg-x', 'leg-x'],

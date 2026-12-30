@@ -401,7 +401,7 @@ export async function getUnbilledTrips(tenantId: string) {
        FROM trips t
        LEFT JOIN routes r ON r.id = t.route_id
        LEFT JOIN customers a ON a.id = t.agent_id AND a.deleted_at IS NULL
-       LEFT JOIN trip_legs tl ON tl.trip_id = t.id AND tl.deleted_at IS NULL
+       LEFT JOIN trip_legs tl ON tl.trip_id = t.id
        LEFT JOIN invoice_line_items ili ON ili.trip_id = t.id
        LEFT JOIN invoices i ON i.id = ili.invoice_id AND i.status = 'issued' AND i.deleted_at IS NULL
       WHERE t.tenant_id = $1 AND t.deleted_at IS NULL

@@ -689,7 +689,10 @@ export async function getDispatchBoard(
     const licenseExpiry = dateOnly(row.license_expiry);
     const medicalExpiry = dateOnly(row.medical_fitness_expiry);
     let unavailableReason: string | null = null;
-    if (driverStatus && driverStatus !== 'active') {
+    if (!driverRecordId) {
+      // Soft-deleted or missing driver profile (the join hides deleted rows).
+      unavailableReason = 'Driver profile is missing or deleted';
+    } else if (driverStatus && driverStatus !== 'active') {
       unavailableReason = `Driver is not active (${driverStatus})`;
     } else if (licenseExpiry && licenseExpiry < selectedDate) {
       unavailableReason = `Licence expired on ${licenseExpiry}`;

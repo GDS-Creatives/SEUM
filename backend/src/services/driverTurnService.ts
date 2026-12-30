@@ -36,10 +36,6 @@ interface TurnLegRow {
   trip_number?: string | null;
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 function normDate(value: any): string {
   if (!value) return '';
   if (value instanceof Date) return value.toISOString().slice(0, 10);
@@ -191,7 +187,6 @@ export async function getDriverTurnOrder(tenantId: string, legId: string) {
     ),
   ]);
 
-  const today = todayIso();
   const statsByDriver = new Map<string, { legs: Map<string, number | null> }>();
   for (const row of statRows || []) {
     const uid = row?.user_id;
@@ -232,16 +227,22 @@ export async function getDriverTurnOrder(tenantId: string, legId: string) {
       : Math.max(0, Math.floor((now - Date.parse(lastLegAt)) / 86400000));
 
     let unavailableReason: string | null = null;
-    if (d.driver_status && d.driver_status !== 'active') {
+    if (!driverId) {
+      // Soft-deleted or missing driver profile: the LEFT JOIN above only sees
+      // active (non-deleted) driver rows.
+      unavailableReason = 'Driver profile is missing or deleted';
+    } else if (d.driver_status && d.driver_status !== 'active') {
       unavailableReason = `Driver is not active (${d.driver_status})`;
     }
+    // B36 consistency: expiry is judged against the leg date (not today) so
+    // the turn order agrees with the dispatch board for the selected day.
     if (!unavailableReason) {
       const licence = d.license_expiry ? String(d.license_expiry).slice(0, 10) : null;
-      if (licence && licence < today) unavailableReason = `Licence expired on ${licence}`;
+      if (licence && licence < legDate) unavailableReason = `Licence expired on ${licence}`;
     }
     if (!unavailableReason) {
       const medical = d.medical_fitness_expiry ? String(d.medical_fitness_expiry).slice(0, 10) : null;
-      if (medical && medical < today) unavailableReason = `Medical fitness expired on ${medical}`;
+      if (medical && medical < legDate) unavailableReason = `Medical fitness expired on ${medical}`;
     }
     if (!unavailableReason) {
       const leave = (leaves || []).find((l: any) => l.user_id === userId);

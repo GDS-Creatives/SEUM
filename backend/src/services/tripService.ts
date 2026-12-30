@@ -6,7 +6,7 @@ import { logger } from '../utils/logger';
 import { createNotification, emailChannelEnabled } from './notificationService';
 import { checkBusReadiness } from './fleetService';
 import { getTripSettings } from './companySettingsService';
-import { progressFromCounts, syncTripRollup, findScheduleConflictsForLegChanges, type ScheduleConflict } from './tripLegService';
+import { progressFromCounts, syncTripRollup, syncTripScheduleFromEarliestLeg, findScheduleConflictsForLegChanges, type ScheduleConflict } from './tripLegService';
 import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
 import { sendTripDelayAlerts } from './customerCommunicationService';
 import { createAuditLog } from '../middleware/audit';
@@ -1621,6 +1621,14 @@ export async function updateTrip(
     fields.push('updated_at = NOW()');
     params.push(tripId, tenantId);
     await query(`UPDATE trips SET ${fields.join(', ')} WHERE id = $${idx} AND tenant_id = $${idx + 1} AND deleted_at IS NULL`, params);
+  }
+
+  // B32: legs applied above already synced the cached start from the earliest
+  // non-cancelled leg. Re-assert it here so a client-supplied scheduledDate /
+  // scheduledStartTime (e.g. derived from a cancelled first leg) cannot
+  // overwrite the true earliest-leg values.
+  if (input.legs !== undefined || flightsChanged) {
+    await syncTripScheduleFromEarliestLeg(tenantId, tripId);
   }
 
   // Keep pax/type/count changes in step across the trip and its auto legs.

@@ -802,6 +802,62 @@ describe('buildWorkOrderSnapshot', () => {
     expect(snapshot.flightTerminal).toBe('3');
   });
 
+  it('matches only the departure flight on a departure leg and skips non-flight legs', async () => {
+    const flights = [
+      { flightNo: 'SV 700', airline: 'Arrival Air', date: '2027-01-16', time: '09:00', flightType: 'arrival' },
+      { flightNo: 'SV 900', airline: 'Departure Air', date: '2027-01-16', time: '14:00', flightType: 'departure' },
+    ];
+    // Departure leg with both flights in the manifest gets the departure one.
+    mockState.legTrip = makeWorkOrderRow({
+      id: 'leg-dep',
+      leg_date: '2027-01-16',
+      departure_time: '14:00:00',
+      landing_time: null,
+      route_type: 'departure',
+      flight_number: null,
+      flight_airline: null,
+      flight_terminal: null,
+      trip_flights: flights,
+      booking_flights: [],
+    });
+    const departure = await docService.buildWorkOrderSnapshot(TID, 'leg-dep');
+    expect(departure.flightNumber).toBe('SV 900');
+    expect(departure.flightAirline).toBe('Departure Air');
+
+    // A hotel transfer leg must not inherit either flight.
+    mockState.legTrip = makeWorkOrderRow({
+      id: 'leg-hotel',
+      leg_date: '2027-01-11',
+      landing_time: null,
+      route_type: 'transfer',
+      flight_number: null,
+      flight_airline: null,
+      flight_terminal: null,
+      trip_flights: flights,
+      booking_flights: [],
+    });
+    const hotel = await docService.buildWorkOrderSnapshot(TID, 'leg-hotel');
+    expect(hotel.flightNumber).toBeNull();
+    expect(hotel.flightAirline).toBeNull();
+    expect(hotel.flightTerminal).toBeNull();
+
+    // An arrival leg with only a departure flight in the manifest gets nothing.
+    mockState.legTrip = makeWorkOrderRow({
+      id: 'leg-arr',
+      leg_date: '2027-01-16',
+      landing_time: '2027-01-16T06:00:00.000Z',
+      route_type: 'arrival',
+      flight_number: null,
+      flight_airline: null,
+      flight_terminal: null,
+      trip_flights: [flights[1]],
+      booking_flights: [],
+    });
+    const arrival = await docService.buildWorkOrderSnapshot(TID, 'leg-arr');
+    expect(arrival.flightNumber).toBeNull();
+    expect(arrival.flightAirline).toBeNull();
+  });
+
   it('throws 404 when the leg does not exist', async () => {
     mockState.legTrip = null;
     await expect(docService.buildWorkOrderSnapshot(TID, 'missing-leg')).rejects.toMatchObject({

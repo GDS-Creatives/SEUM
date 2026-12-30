@@ -198,6 +198,8 @@ function resolveLegFlightInfo(
     flight_number?: unknown;
     flight_airline?: unknown;
     flight_terminal?: unknown;
+    route_type?: unknown;
+    leg_type?: unknown;
   },
   ...flightSources: unknown[]
 ): ResolvedLegFlightInfo {
@@ -207,6 +209,16 @@ function resolveLegFlightInfo(
     flightTerminal: text(leg.flight_terminal),
   };
   if (explicit.flightNumber && explicit.flightAirline && explicit.flightTerminal) return explicit;
+
+  // Only arrival / departure legs (or legacy legs with a landing time and no
+  // route type) belong to a flight. Hotel transfers, ziyarah and intercity
+  // legs must never inherit the group's arrival flight.
+  const rawType = (text(leg.route_type) || text(leg.leg_type) || '').toLowerCase().trim();
+  let kind: 'arrival' | 'departure' | null = null;
+  if (rawType === 'departure') kind = 'departure';
+  else if (rawType === 'arrival') kind = 'arrival';
+  else if (!rawType && leg.landing_time) kind = 'arrival';
+  if (!kind) return explicit;
 
   const candidates: Array<ResolvedLegFlightInfo & { type: string; date: string | null; time: string | null }> = [];
   const seen = new Set<string>();
@@ -236,17 +248,19 @@ function resolveLegFlightInfo(
   }
   if (candidates.length === 0) return explicit;
 
-  const preferred = candidates.filter((c) => c.type === 'arrival' || !c.type);
-  const pool = preferred.length > 0 ? preferred : candidates;
+  // Match the leg's direction: arrival legs take arrival/untyped flights,
+  // departure legs take departure/untyped flights. Never mix the two.
+  const pool = candidates.filter((c) => !c.type || c.type === kind);
+  if (pool.length === 0) return explicit;
 
   const legDate = dateOnly(leg.leg_date);
   const landingParts = riyadhClockParts(leg.landing_time);
   const landingRaw = leg.landing_time ? String(leg.landing_time) : '';
   const score = (c: (typeof candidates)[number]): number => {
     let total = 0;
-    if (c.type === 'arrival') total += 20;
+    if (c.type === kind) total += 20;
     if (legDate && c.date && c.date === legDate) total += 40;
-    if (leg.landing_time) {
+    if (kind === 'arrival' && leg.landing_time) {
       if (landingParts && c.date && c.time && c.date === landingParts.date && c.time === landingParts.time) {
         total += 200;
       } else if (landingParts && c.time && c.time === landingParts.time) {
@@ -432,6 +446,7 @@ const WORK_ORDER_LEG_SQL = `
   SELECT tl.id, tl.tenant_id, tl.trip_id, tl.leg_no, tl.leg_code, tl.origin, tl.destination,
          tl.leg_date, tl.departure_time, tl.arrival_time, tl.pickup_point, tl.pickup_at,
          tl.flight_number, tl.flight_airline, tl.flight_terminal, tl.landing_time,
+         tl.route_type, tl.leg_type,
          tl.status, tl.vehicle_type, tl.required_vehicle_count, tl.vehicle_requirements,
          tl.pax_planned, tl.pax_actual, tl.luggage, tl.special_requests, tl.updated_at,
          t.trip_number, t.trip_title, t.group_no, t.group_leader, t.group_leader_no,
@@ -512,7 +527,7 @@ const TRIP_CONFIRMATION_SQL = `
 const TRIP_LEGS_SQL = `
   SELECT tl.id, tl.leg_no, tl.leg_code, tl.leg_date, tl.departure_time, tl.arrival_time,
          tl.origin, tl.destination, tl.status, tl.flight_number, tl.flight_airline, tl.flight_terminal,
-         tl.landing_time, tl.pickup_point, tl.pickup_at, tl.pax_planned, tl.vehicle_type,
+         tl.landing_time, tl.route_type, tl.leg_type, tl.pickup_point, tl.pickup_at, tl.pax_planned, tl.vehicle_type,
          tl.required_vehicle_count, tl.updated_at
     FROM trip_legs tl
    WHERE tl.trip_id = $1 AND tl.tenant_id = $2

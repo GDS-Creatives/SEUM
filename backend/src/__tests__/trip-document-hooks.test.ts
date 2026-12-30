@@ -24,6 +24,7 @@ jest.mock('../services/legMessageService', () => ({ notifyLegEvent: jest.fn() })
 jest.mock('../services/tripLegService', () => ({
   progressFromCounts: jest.fn(() => ({ completionPercent: 0, completionLabel: '', assignmentPercent: 0, assignmentLabel: '' })),
   syncTripRollup: jest.fn().mockResolvedValue(undefined),
+  syncTripScheduleFromEarliestLeg: jest.fn().mockResolvedValue(undefined),
   findScheduleConflictsForLegChanges: jest.fn().mockResolvedValue([]),
 }));
 jest.mock('../services/notificationService', () => ({

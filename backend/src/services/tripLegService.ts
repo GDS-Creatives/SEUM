@@ -420,27 +420,27 @@ export function assertVehicleRequirementAllowsOne(
   }
 }
 
-export function licenseStatus(expiry: string | null | undefined): {
+export function licenseStatus(expiry: string | null | undefined, asOf?: string | null): {
   status: 'valid' | 'expiring_soon' | 'expired' | 'missing';
   label: string;
 } {
   if (!expiry) return { status: 'missing', label: 'No license expiry on file' };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = asOf || new Date().toISOString().slice(0, 10);
   if (expiry < today) return { status: 'expired', label: `License expired on ${expiry}` };
-  const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const soon = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * 864e5).toISOString().slice(0, 10);
   if (expiry <= soon) return { status: 'expiring_soon', label: `License expires on ${expiry}` };
   return { status: 'valid', label: `License valid until ${expiry}` };
 }
 
 /** Medical fitness is treated like the licence: expired blocks assignment. */
-export function medicalFitnessStatus(expiry: string | null | undefined): {
+export function medicalFitnessStatus(expiry: string | null | undefined, asOf?: string | null): {
   status: 'valid' | 'expiring_soon' | 'expired' | 'missing';
   label: string;
 } {
   if (!expiry) return { status: 'missing', label: 'No medical fitness expiry on file' };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = asOf || new Date().toISOString().slice(0, 10);
   if (expiry < today) return { status: 'expired', label: `Medical fitness expired on ${expiry}` };
-  const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const soon = new Date(Date.parse(`${today}T00:00:00Z`) + 30 * 864e5).toISOString().slice(0, 10);
   if (expiry <= soon) return { status: 'expiring_soon', label: `Medical fitness expires on ${expiry}` };
   return { status: 'valid', label: `Medical fitness valid until ${expiry}` };
 }
@@ -1289,6 +1289,9 @@ export async function updateLegStatus(
       tenantId,
     ]);
     await syncTripRollup(tenantId, leg.trip_id);
+    // B32: if the cancelled leg was the earliest one, move the trip's cached
+    // start date/time to the next non-cancelled leg.
+    await syncTripScheduleFromEarliestLeg(tenantId, leg.trip_id);
   }
 
   if (status === 'completed') {
@@ -2442,13 +2445,14 @@ async function loadDriverCheckData(
   const [drivers, leaves, legConflicts, tripConflicts, duplicates] = await Promise.all([
     query<any>(
       `SELECT u.id, u.name, d.id AS driver_id, d.license_expiry, d.medical_fitness_expiry,
+              d.status AS driver_status, d.deleted_at AS driver_deleted_at,
               EXISTS (
                 SELECT 1 FROM user_roles ur
                 JOIN roles r ON r.id = ur.role_id
                 WHERE ur.user_id = u.id AND r.name = 'driver'
               ) AS has_driver_role
          FROM users u
-         LEFT JOIN drivers d ON d.user_id = u.id AND d.deleted_at IS NULL
+         LEFT JOIN drivers d ON d.user_id = u.id AND d.tenant_id = u.tenant_id
         WHERE u.id = ANY($1::uuid[]) AND u.tenant_id = $2 AND u.is_active = true`,
       [uniqueIds, tenantId],
     ),
@@ -2579,6 +2583,12 @@ function assertDriversAssignableFromData(
   roleLabel: 'Driver' | 'Second driver' = 'Driver',
 ) {
   const isOnAssignment = (row: any, id: string) => row.driver_id === id || row.second_driver_id === id;
+  // B36 consistency: expiry is judged against the leg's own date, matching the
+  // dispatch board and the driver turn-order list for that day.
+  const legDateRaw: any = leg.leg_date;
+  const legDate = legDateRaw
+    ? (legDateRaw instanceof Date ? legDateRaw.toISOString().slice(0, 10) : String(legDateRaw).slice(0, 10))
+    : null;
   for (const driverId of driverIds) {
     const driver = data.drivers.find((d) => d.id === driverId);
     if (!driver) throw new NotFoundError(roleLabel === 'Driver' ? 'Driver not found' : `${roleLabel} not found`);
@@ -2587,8 +2597,16 @@ function assertDriversAssignableFromData(
       throw new ConflictError(`Second driver ${driver.name} is not an active driver`);
     }
 
+    if (driver.driver_status && driver.driver_status !== 'active') {
+      throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — driver is not active (${driver.driver_status})`);
+    }
+    if (driver.driver_deleted_at) {
+      throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — driver is not active (deleted)`);
+    }
+
     const driverMedical = medicalFitnessStatus(
       driver.medical_fitness_expiry ? String(driver.medical_fitness_expiry).slice(0, 10) : null,
+      legDate,
     );
     if (driverMedical.status === 'expired') {
       throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — ${driverMedical.label}`);
@@ -2637,7 +2655,7 @@ function assertDriversAssignableFromData(
         throw new ConflictError(`${roleLabel} ${driver.name} is already assigned: ${conflictingLeg}`);
       }
 
-      const license = licenseStatus(driver.license_expiry);
+      const license = licenseStatus(driver.license_expiry, legDate);
       if (license.status === 'expired') {
         throw new ConflictError(`${roleLabel} ${driver.name} cannot be assigned — ${license.label}`);
       }
@@ -2994,6 +3012,15 @@ export async function assignLegSlots(
   const totalVehicles = input.slots.length + partnerAssignments.length;
   const reqs = legVehicleRequirements(leg);
   const allowPartial = input.allowPartial === true;
+  // Review fix: allowPartial is only for additive partial fills. An empty
+  // slots array is a deliberate clear and must go through the normal rules
+  // (which require a changeReason and send assignment_changed).
+  if (allowPartial && input.slots.length === 0) {
+    throw new ValidationError([{
+      field: 'slots',
+      message: 'allowPartial cannot be used with an empty slots list',
+    }]);
+  }
 
   // D18: replacing an existing active own-fleet assignment (bus, driver or
   // second driver) requires a reason. First assignments need no reason.
@@ -3544,10 +3571,16 @@ export async function assignLegSlots(
   // B34: a partial fill (leg not fully assigned) sends no work order/message;
   // once the leg is complete the next save emits assignment_changed.
   const hadApprovedPrior = priorOwn.some((a) => (a.approvalStatus ?? 'approved') === 'approved');
+  const priorApprovedCount = priorOwn.filter((a) => (a.approvalStatus ?? 'approved') === 'approved').length;
+  // Removing approved assignments must always notify, even when the leg is
+  // still incomplete (e.g. one of two slots removed).
+  const removedApproved = hadApprovedPrior && input.slots.length < priorApprovedCount;
   let documentEventType: LegDocumentEventType | null = null;
-  if (!approvalRequired && complete) {
+  if (!approvalRequired && (complete || removedApproved)) {
     if (input.slots.length === 0) {
       if (hadApprovedPrior) documentEventType = 'assignment_changed';
+    } else if (removedApproved) {
+      documentEventType = 'assignment_changed';
     } else if (priorOwn.length === 0) {
       documentEventType = 'assignment_approved';
     } else if (!sameAsPrior) {

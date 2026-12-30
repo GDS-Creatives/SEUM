@@ -2,6 +2,9 @@ import { v4 as uuid } from 'uuid';
 import { query, transaction } from '../db';
 import { createAuditLog } from '../middleware/audit';
 import { ValidationError } from '../utils/errors';
+import { emitToTenant, REALTIME_EVENTS } from '../realtime/socket';
+import { syncTripRollup, syncTripScheduleFromEarliestLeg } from './tripLegService';
+import { recalcTripOpsStatus } from './tripLegWorkflowService';
 
 /**
  * D25 — Live operations screen by leg.
@@ -647,14 +650,16 @@ export async function closeOldLegs(
   if (errors.length > 0) throw new ValidationError(errors);
 
   const explicit = legIds !== null && legIds.length > 0;
+  // Closed trips are read-only (same rule as leg save/assign endpoints).
+  // trip_legs has no deleted_at column — only trips/bookings/customers do.
   const targetRows = explicit
     ? await query<any>(
-        `SELECT tl.id
+        `SELECT tl.id, tl.trip_id
            FROM trip_legs tl
            JOIN trips t
              ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
           WHERE tl.tenant_id = $1
-            AND tl.deleted_at IS NULL
+            AND COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')
             AND t.status NOT IN ('cancelled', 'completed')
             AND tl.status NOT IN ('completed', 'cancelled')
             AND tl.id = ANY($2::uuid[])
@@ -662,12 +667,12 @@ export async function closeOldLegs(
         [tenantId, legIds],
       )
     : await query<any>(
-        `SELECT tl.id
+        `SELECT tl.id, tl.trip_id
            FROM trip_legs tl
            JOIN trips t
              ON t.id = tl.trip_id AND t.tenant_id = tl.tenant_id AND t.deleted_at IS NULL
           WHERE tl.tenant_id = $1
-            AND tl.deleted_at IS NULL
+            AND COALESCE(t.closing_status, 'open') NOT IN ('closed', 'locked')
             AND t.status NOT IN ('cancelled', 'completed')
             AND tl.status NOT IN ('completed', 'cancelled')
             AND tl.leg_date < $2::date
@@ -675,9 +680,13 @@ export async function closeOldLegs(
         [tenantId, olderThanDate],
       );
 
-  const targetIds = resultRows(targetRows)
-    .map((row) => (row?.id ? String(row.id) : ''))
-    .filter((id): id is string => id.length > 0);
+  const targetList = resultRows(targetRows)
+    .map((row) => ({
+      id: row?.id ? String(row.id) : '',
+      tripId: row?.trip_id ? String(row.trip_id) : '',
+    }))
+    .filter((row): row is { id: string; tripId: string } => row.id.length > 0);
+  const targetIds = targetList.map((row) => row.id);
   if (targetIds.length === 0) return { closed: 0, legIds: [] };
 
   const closedIds = await transaction(async (client) => {
@@ -752,6 +761,28 @@ export async function closeOldLegs(
     ipAddress: null,
     userAgent: null,
   });
+
+  // Keep the parent trips consistent after their legs were cancelled and the
+  // assignments freed: legacy rollup, operations status and cached schedule
+  // (earliest remaining open leg), then notify connected screens.
+  const closedSet = new Set(closedIds);
+  const tripIds = Array.from(new Set(
+    targetList.filter((row) => closedSet.has(row.id) && row.tripId).map((row) => row.tripId),
+  ));
+  for (const tripId of tripIds) {
+    try {
+      await syncTripRollup(tenantId, tripId);
+      await recalcTripOpsStatus(tenantId, tripId);
+      await syncTripScheduleFromEarliestLeg(tenantId, tripId);
+    } catch {
+      // Best-effort consistency refresh — the legs are already cancelled.
+    }
+    emitToTenant(tenantId, REALTIME_EVENTS.TRIP_STATUS_CHANGED, {
+      tripId,
+      reason: 'legs_bulk_closed',
+      legIds: targetList.filter((row) => closedSet.has(row.id) && row.tripId === tripId).map((row) => row.id),
+    });
+  }
 
   return { closed: closedIds.length, legIds: closedIds };
 }
